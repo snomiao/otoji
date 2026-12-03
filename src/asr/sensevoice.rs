@@ -230,8 +230,27 @@ pub fn parse_ptt_command(line: &str) -> std::result::Result<WorkerMsg, String> {
         _ => Err("invalid or unbounded PTT control command".into()),
     }
 }
+/// A bounded queue-acceptance handshake, not a capture/transcription receipt.
+/// No retry occurs after an absent/ambiguous response.
+pub fn send_ptt_command(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    line: &str,
+) -> std::io::Result<()> {
+    parse_ptt_command(line)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    stream.write_all(format!("{line}\n").as_bytes())?;
+    let mut response = [0u8; 7];
+    stream.read_exact(&mut response)?;
+    if response != *b"QUEUED\n" {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
 pub fn queue_ptt_command(line: &str) -> std::result::Result<(), String> {
-    PTT_COMMANDS.lock().unwrap().enqueue(line)
+    PTT_COMMANDS.lock().unwrap().enqueue(line)?;
+    flush_ptt_commands();
+    Ok(())
 }
 pub fn flush_ptt_commands() {
     let sender = PTT_WORKER_TX.lock().unwrap();
@@ -316,6 +335,8 @@ impl AsrProvider for SenseVoice {
             let mut guard = PTT_WORKER_TX.lock().unwrap();
             *guard = Some(in_tx.clone());
         }
+        // Queue explicit starts/ends before any audio/EOF forwarding begins.
+        flush_ptt_commands();
 
         // Worker thread owns the !Send recognizer.
         let cfg_thread = cfg.clone();
@@ -1090,6 +1111,43 @@ mod correlated_control_tests {
         });
         assert_eq!(count, 64);
     }
+    #[test]
+    fn queue_handshake_is_bounded_and_does_not_retry_unknown_delivery() {
+        struct Duplex {
+            response: std::io::Cursor<Vec<u8>>,
+            writes: Vec<u8>,
+        }
+        impl std::io::Read for Duplex {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                self.response.read(b)
+            }
+        }
+        impl std::io::Write for Duplex {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.writes.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for (response, ok) in [
+            (b"QUEUED\n".to_vec(), true),
+            (b"REJECTED\n".to_vec(), false),
+            (Vec::new(), false),
+        ] {
+            let mut stream = Duplex {
+                response: std::io::Cursor::new(response),
+                writes: Vec::new(),
+            };
+            assert_eq!(
+                send_ptt_command(&mut stream, "PTT_START segment-a").is_ok(),
+                ok
+            );
+            assert_eq!(stream.writes, b"PTT_START segment-a\n");
+        }
+    }
+
     #[test]
     fn final_serialization_preserves_id_and_accepts_legacy_json() {
         let event = AsrEvent::PttFinal {

@@ -442,40 +442,46 @@ fn start_ptt_control_server(addr: String) {
 
 fn handle_ptt_control_conn<R>(stream: R)
 where
-    R: std::io::Read + Send + 'static,
+    R: std::io::Read + std::io::Write + Send + 'static,
 {
-    use otoji::asr::sensevoice::{WorkerMsg, PTT_WORKER_TX};
     use std::io::BufRead;
     std::thread::spawn(move || {
-        let reader = std::io::BufReader::new(stream);
-        for line in reader.lines().map_while(|r| r.ok()) {
+        let mut reader = std::io::BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            if reader
+                .read_line(&mut line)
+                .ok()
+                .filter(|n| *n > 0)
+                .is_none()
+            {
+                break;
+            }
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-            // Parse command.
             if line.split_whitespace().next().is_some_and(|word| {
                 ["PTT_START", "PTT_END", "STANDBY", "RESUME"]
                     .iter()
                     .any(|cmd| word.eq_ignore_ascii_case(cmd))
             }) {
-                if let Err(e) = otoji::asr::sensevoice::queue_ptt_command(line) {
-                    eprintln!("[otoji-ctrl] {e}");
-                }
+                // This acknowledges queue acceptance, never captured speech.
+                let response: &[u8] = match otoji::asr::sensevoice::queue_ptt_command(line) {
+                    Ok(()) => b"QUEUED\n",
+                    Err(e) => {
+                        eprintln!("[otoji-ctrl] {e}");
+                        b"REJECTED\n"
+                    }
+                };
+                let _ = reader.get_mut().write_all(response);
             } else if let Some(ctx) = line.strip_prefix("CONTEXT ") {
-                // Write to the standard context file path so the existing
-                // read path picks it up. Keeps integration simple.
                 if let Ok(path) = std::env::var("OTOJI_PTT_CONTEXT_FILE") {
                     let _ = std::fs::write(path, ctx);
-                    eprintln!("[otoji-ctrl] CONTEXT ({} bytes)", ctx.len());
                 }
             } else {
-                eprintln!("[otoji-ctrl] unknown command: {line:?}");
+                eprintln!("[otoji-ctrl] invalid command");
             }
-            let _ = (
-                PTT_WORKER_TX.lock(),
-                WorkerMsg::PttStart { segment_id: None },
-            ); // silence import warn
         }
     });
 }

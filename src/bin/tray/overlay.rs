@@ -104,18 +104,19 @@ fn otoji_exe() -> std::path::PathBuf {
 /// Verify the connected peer against the live child handle before writing.
 /// Missing/stale sockets never trigger PID discovery or signal fallbacks.
 pub fn send_control(line: &str) -> bool {
-    use std::io::Write;
     use std::os::fd::AsRawFd;
     let mut guard = LISTEN_CHILD.lock().unwrap();
     let Some(child) = guard.as_mut() else { return false; };
     if !matches!(child.try_wait(), Ok(None)) { return false; }
     let Ok(mut stream) = std::os::unix::net::UnixStream::connect(control_socket_path()) else { return false; };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
     let mut pid: libc::pid_t = 0;
     let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
     let result = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len) };
     if result != 0 || len as usize != std::mem::size_of_val(&pid) { return false; }
-    otoji::tray_instance::deliver_to_peer(Some(child.id()), pid as u32, || stream.write_all(format!("{line}\n").as_bytes())).is_ok()
+    otoji::tray_instance::deliver_to_peer(Some(child.id()), pid as u32,
+        || otoji::asr::sensevoice::send_ptt_command(&mut stream, line)).is_ok()
 }
 
 fn set_caption(text: &str, live: bool) {
