@@ -1766,8 +1766,13 @@ mod tray_macos {
                     *PTT_PENDING.lock().unwrap() = Some(std::time::Instant::now());
                 }
                 TrayCmd::PttEnd => {
-                    // Released before listen took the start: nothing to end.
-                    if PTT_PENDING.lock().unwrap().take().is_none() {
+                    if otoji::tray_ctl::release_pending_ptt(
+                        &mut PTT_PENDING.lock().unwrap(),
+                        |notice| {
+                            eprintln!("otoji-tray: {notice}");
+                            overlay::notify(notice);
+                        },
+                    ) {
                         send_ptt("PTT_END", libc::SIGUSR2);
                     }
                     *WAKE_HOLD.lock().unwrap() = None;

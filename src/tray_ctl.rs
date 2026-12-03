@@ -58,6 +58,21 @@ impl TrayCmd {
     }
 }
 
+/// Finish a PTT release. A start that never reached the child cannot have
+/// captured this segment: cancel its retry and display a notice through the
+/// supplied UI callback. Return true only when PTT_END should be delivered.
+pub fn release_pending_ptt(
+    pending: &mut Option<std::time::Instant>,
+    notify: impl FnOnce(&str),
+) -> bool {
+    if pending.take().is_some() {
+        notify("PTT cancelled: speech was not captured because otoji was still starting. Hold again when ready.");
+        false
+    } else {
+        true
+    }
+}
+
 /// Where the tray binds its control socket.
 pub fn socket_path() -> PathBuf {
     crate::notes::data_dir().join("tray-ctl.sock")
@@ -75,6 +90,30 @@ pub fn send(cmd: TrayCmd) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_short_hold_reports_loss_and_cancels_delayed_start() {
+        // No sleeping, microphone or child process: start is still waiting
+        // when release arrives, including start/end in the same drain tick.
+        let mut pending = Some(std::time::Instant::now());
+        let mut notices = Vec::new();
+        let send_end = release_pending_ptt(&mut pending, |text| notices.push(text.to_owned()));
+        assert!(!send_end);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("speech was not captured"));
+        assert!(notices[0].contains("Hold again when ready"));
+        // The next retry tick must not begin recording after key release.
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn delivered_start_releases_normally() {
+        // Successful PTT_START delivery already cleared the pending retry.
+        let mut pending = None;
+        assert!(release_pending_ptt(&mut pending, |_| panic!(
+            "unexpected cancellation"
+        )));
+    }
 
     #[test]
     fn parse_round_trips_and_is_lenient() {
