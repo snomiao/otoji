@@ -87,7 +87,8 @@ static SHOWN: Mutex<(u64, bool)> = Mutex::new((u64::MAX, false));
 
 /// Control socket the tray-owned listen child binds (see `--ptt-control-socket`).
 pub fn control_socket_path() -> std::path::PathBuf {
-    otoji::notes::data_dir().join("ctrl.sock")
+    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| otoji::notes::data_dir().join(format!("ctrl-{}-{}.sock", std::process::id(), &uuid::Uuid::new_v4().simple().to_string()[..8]))).clone()
 }
 
 /// Prefer the `otoji` binary next to this executable (a fresh `cargo build`
@@ -98,6 +99,23 @@ fn otoji_exe() -> std::path::PathBuf {
         .and_then(|p| p.parent().map(|d| d.join("otoji")))
         .filter(|p| p.exists())
         .unwrap_or_else(|| "otoji".into())
+}
+
+/// Verify the connected peer against the live child handle before writing.
+/// Missing/stale sockets never trigger PID discovery or signal fallbacks.
+pub fn send_control(line: &str) -> bool {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let mut guard = LISTEN_CHILD.lock().unwrap();
+    let Some(child) = guard.as_mut() else { return false; };
+    if !matches!(child.try_wait(), Ok(None)) { return false; }
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(control_socket_path()) else { return false; };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
+    let result = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&mut pid as *mut libc::pid_t).cast(), &mut len) };
+    if result != 0 || len as usize != std::mem::size_of_val(&pid) { return false; }
+    otoji::tray_instance::deliver_to_peer(Some(child.id()), pid as u32, || stream.write_all(format!("{line}\n").as_bytes())).is_ok()
 }
 
 fn set_caption(text: &str, live: bool) {
@@ -137,28 +155,36 @@ fn streaming_wav_header() -> [u8; 44] {
 /// macOS grants the Microphone to the app bundle (otoji-tray); a spawned
 /// `otoji listen` opening the mic itself was fed digital silence, so the
 /// process that holds the grant does the capture. Ends when the child exits.
-fn pump_mic(mut stdin: std::process::ChildStdin) {
+fn pump_mic(mut stdin: std::process::ChildStdin, generation: u64) {
     use std::io::Write;
-    let (tx, mut rx) = otoji::audio::channel(64);
-    // cpal streams are !Send on macOS: create and hold it on this thread.
-    let _stream = match otoji::audio::mic::start(None, 20, tx) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("otoji-tray: mic capture failed: {e:#}");
+    use otoji::tray_instance::CaptureStep;
+    if crate::test_mode() {
+        use std::os::fd::AsRawFd;
+        let fd = stdin.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            notify("Test capture refused: listener pipe could not be made nonblocking.");
             return;
         }
-    };
-    eprintln!("otoji-tray: mic capture started");
-    if stdin.write_all(&streaming_wav_header()).is_err() {
-        return;
     }
+    let (tx, mut rx) = otoji::audio::channel(64);
+    if stdin.write_all(&streaming_wav_header()).is_err() { return; }
     // Per 5 s window, classify the level and log only when the class
     // changes, so "no captions" can be told apart from "mic delivers
     // silence" without growing tray.log forever.
     let (mut peak, mut sum_sq, mut n) = (0i32, 0f64, 0u64);
     let mut last_report = Instant::now();
     let mut last_class = "";
-    while let Some(chunk) = rx.blocking_recv() {
+    let result = crate::capture_guard().run_capture(generation, || {
+        let stream = otoji::audio::mic::start(None, 20, tx)?;
+        eprintln!("otoji-tray: mic capture started");
+        Ok::<_, anyhow::Error>(stream)
+    }, |_stream| {
+        let chunk = match rx.try_recv() {
+            Ok(chunk) => chunk,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return CaptureStep::Idle,
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return CaptureStep::Done,
+        };
         let mut chunk_peak = 0u32;
         for s in chunk.pcm.chunks_exact(2) {
             let v = i16::from_le_bytes([s[0], s[1]]) as i32;
@@ -187,10 +213,15 @@ fn pump_mic(mut stdin: std::process::ChildStdin) {
             last_report = Instant::now();
         }
         super::wake::feed(&chunk.pcm);
-        if stdin.write_all(&chunk.pcm).is_err() {
-            break; // listen exited
+        if let Err(e) = stdin.write_all(&chunk.pcm) {
+            if crate::test_mode() && e.kind() == std::io::ErrorKind::WouldBlock {
+                notify("Test capture stopped: listener input is not accepting frames.");
+            }
+            return CaptureStep::Done;
         }
-    }
+        CaptureStep::Frame
+    });
+    if let Err(e) = result { eprintln!("otoji-tray: mic capture failed: {e:#}"); }
     eprintln!("otoji-tray: mic capture stopped");
 }
 
@@ -204,8 +235,20 @@ pub fn listen_env() -> Vec<(String, String)> {
 }
 
 pub fn start_listen() -> bool {
+    if !crate::capture_guard().permits_capture() { return false; }
+    let generation = crate::capture_guard().generation();
+    let executable = otoji_exe();
+    if crate::test_mode() && !executable.is_absolute() {
+        notify("Test listener unavailable: expected the sibling otoji executable; no PATH fallback.");
+        return false;
+    }
     let listen_env = super::graph::listen_env();
     let mut guard = LISTEN_CHILD.lock().unwrap();
+    // A released test segment may still be draining its final events. An
+    // explicit new start replaces only that retained child, never another app.
+    if crate::test_mode() && !WANT_LISTEN.load(Ordering::Acquire) {
+        otoji::tray_instance::stop_owned(&mut *guard);
+    }
     if let Some(child) = guard.as_mut() {
         if matches!(child.try_wait(), Ok(None)) {
             return true; // already running
@@ -218,8 +261,11 @@ pub fn start_listen() -> bool {
     let log = std::fs::File::create(otoji::notes::data_dir().join("listen.log"))
         .map(std::process::Stdio::from)
         .unwrap_or_else(|_| std::process::Stdio::null());
-    let spawned = std::process::Command::new(otoji_exe())
-        .arg("listen")
+    let mut command = std::process::Command::new(executable);
+    if crate::test_mode() {
+        command.env("OTOJI_TRAY_TEST_MODE", "1");
+    }
+    let spawned = command.arg("listen")
         .arg("-")
         .arg("--plain")
         .arg("--ptt-control-socket")
@@ -243,7 +289,7 @@ pub fn start_listen() -> bool {
     if let Some(stdin) = child.stdin.take() {
         std::thread::Builder::new()
             .name("mic-pump".into())
-            .spawn(move || pump_mic(stdin))
+            .spawn(move || pump_mic(stdin, generation))
             .ok();
     }
     *guard = Some(child);
@@ -269,20 +315,24 @@ pub fn start_listen() -> bool {
     true
 }
 
+/// Close test capture on release while allowing queued final events to drain
+/// from the owned child. pump_mic drops its stream and stdin on the next frame;
+/// supervise cannot restart it without another explicit owner start.
+pub fn finish_test_segment() {
+    crate::capture_guard().owner_stop();
+    WANT_LISTEN.store(false, Ordering::Release);
+}
+
 /// Kill the tray-owned listen child, if any. Returns true if one was running.
 pub fn stop_listen() -> bool {
     WANT_LISTEN.store(false, Ordering::Release);
-    let Some(mut child) = LISTEN_CHILD.lock().unwrap().take() else {
-        return false;
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    true
+    otoji::tray_instance::stop_owned(&mut *LISTEN_CHILD.lock().unwrap())
 }
 
 /// Restart the listen child if it exited while the user still wants it on
 /// (at most once per 10 s, so a crash loop can't spin). Logs the exit status.
 pub fn supervise() {
+    if !crate::capture_guard().permits_capture() { return; }
     if !WANT_LISTEN.load(Ordering::Acquire) {
         return;
     }
