@@ -7,6 +7,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/target/release/otoji-tray"
 CLI="$ROOT/target/release/otoji"
+SYSTEM_AUDIO="$ROOT/target/release/otoji-system-audio"
 ICON="$ROOT/assets/icon.icns"
 DEST="${1:-/Applications}"
 APP="$DEST/otoji.app"
@@ -14,6 +15,8 @@ APP="$DEST/otoji.app"
 [ -x "$BIN" ] || { echo "missing $BIN — run: cargo build --release --bin otoji-tray" >&2; exit 1; }
 [ -x "$CLI" ] || { echo "missing $CLI — run: cargo build --release --bin otoji" >&2; exit 1; }
 [ -f "$ICON" ] || { echo "missing $ICON" >&2; exit 1; }
+# Compile the system-only helper before touching the destination bundle.
+bash "$ROOT/scripts/build-system-audio.sh" "$SYSTEM_AUDIO"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -21,6 +24,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # tray spawns the bundled `otoji listen` (inheriting the app's mic grant).
 cp "$BIN" "$APP/Contents/MacOS/otoji-tray"
 cp "$CLI" "$APP/Contents/MacOS/otoji"
+cp "$SYSTEM_AUDIO" "$APP/Contents/MacOS/otoji-system-audio"
 cp "$ICON" "$APP/Contents/Resources/icon.icns"
 
 # Permission guide (Swift, PermissionFlow): floats a "drag otoji into this

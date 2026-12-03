@@ -23,17 +23,23 @@ pub enum TrayCmd {
     PttStart,
     /// End the push-to-talk segment.
     PttEnd,
+    /// Start the independent system source (never changes the mic state).
+    SystemOn,
+    /// Stop only system-source input and drain its local recognizer.
+    SystemOff,
     /// Open the settings window.
     Settings,
 }
 
 impl TrayCmd {
-    pub const ALL: [TrayCmd; 6] = [
+    pub const ALL: [TrayCmd; 8] = [
         TrayCmd::Toggle,
         TrayCmd::On,
         TrayCmd::Off,
         TrayCmd::PttStart,
         TrayCmd::PttEnd,
+        TrayCmd::SystemOn,
+        TrayCmd::SystemOff,
         TrayCmd::Settings,
     ];
 
@@ -45,6 +51,8 @@ impl TrayCmd {
             TrayCmd::Off => "off",
             TrayCmd::PttStart => "ptt-start",
             TrayCmd::PttEnd => "ptt-end",
+            TrayCmd::SystemOn => "sys-on",
+            TrayCmd::SystemOff => "sys-off",
             TrayCmd::Settings => "settings",
         }
     }

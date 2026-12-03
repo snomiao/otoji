@@ -9,6 +9,11 @@ on:
       - "src/main.rs"
       - "src/core.rs"
       - "src/dictation.rs"
+      - "src/dual_audio.rs"
+      - "src/system_audio.rs"
+      - "macos/system-audio/**"
+      - "scripts/build-system-audio.sh"
+      - "scripts/build-tray-app.sh"
       - "src/asr/sensevoice.rs"
       - "tests/ptt_protocol.rs"
       - "test/tray-acceptance.json"
@@ -24,6 +29,7 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - run: rustfmt --edition 2021 --check src/bin/tray/streams.rs
       - name: Mocked process and capture-policy tests only
         run: "cargo test --lib tray_instance::"
       - name: Deterministic early-release feedback tests only
@@ -36,6 +42,12 @@ jobs:
           cargo test --lib correlated_control_tests
           cargo test --test ptt_protocol
           cargo test --lib source_tag_tests
+      - name: Independent source lifecycle and generated PCM transport only
+        run: |
+          cargo test --lib dual_audio::
+          cargo test --lib system_audio::
+      - name: Compile and link ScreenCaptureKit helper without executing it
+        run: bash scripts/build-system-audio.sh "$RUNNER_TEMP/otoji-system-audio"
       - name: Compile and link native tray and child without launching either
         run: |
           cargo check --bin otoji-tray --bin otoji

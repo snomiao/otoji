@@ -1,7 +1,10 @@
 //! Instance boundaries and an opt-in, owner-triggered tray test policy.
 //! These decisions are pure so process/capture failures can be tested offline.
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Condvar, Mutex,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
@@ -156,22 +159,33 @@ impl CaptureGuard {
         &self,
         generation: u64,
         open: impl FnOnce() -> Result<S, E>,
+        step: impl FnMut(&mut S) -> CaptureStep,
+    ) -> Result<bool, E> {
+        self.run_capture_with_cancel(generation, &AtomicBool::new(false), open, step)
+    }
+    /// The per-run cancellation token also applies to production continuous
+    /// mode. It never re-arms an old device task when a new source starts.
+    pub fn run_capture_with_cancel<S, E>(
+        &self,
+        generation: u64,
+        cancelled: &AtomicBool,
+        open: impl FnOnce() -> Result<S, E>,
         mut step: impl FnMut(&mut S) -> CaptureStep,
     ) -> Result<bool, E> {
         let mut stream = {
             let state = self.state.lock().unwrap();
-            if !self.matches(&state, generation) {
+            if cancelled.load(Ordering::Acquire) || !self.matches(&state, generation) {
                 return Ok(false);
             }
             open()?
         };
-        while self.permits_generation(generation) {
+        while !cancelled.load(Ordering::Acquire) && self.permits_generation(generation) {
             match step(&mut stream) {
                 CaptureStep::Done => break,
                 CaptureStep::Frame => {}
                 CaptureStep::Idle => {
                     let state = self.state.lock().unwrap();
-                    if !self.matches(&state, generation) {
+                    if cancelled.load(Ordering::Acquire) || !self.matches(&state, generation) {
                         break;
                     }
                     let _ = self
@@ -425,6 +439,51 @@ mod tests {
         assert!(gate.toggle_target(true));
         gate.owner_start(); // actual Toggle dispatcher arms this target
         assert!(!gate.toggle_target(true));
+    }
+
+    #[test]
+    fn production_stop_cancels_a_zero_frame_run_without_disabling_continuous_policy() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+        let guard = Arc::new(CaptureGuard::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (opened_tx, opened_rx) = mpsc::channel();
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        struct Device(mpsc::Sender<()>);
+        impl Drop for Device {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let worker_guard = guard.clone();
+        let worker_cancel = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            worker_guard
+                .run_capture_with_cancel(
+                    0,
+                    &worker_cancel,
+                    || {
+                        opened_tx.send(()).unwrap();
+                        Ok::<_, ()>(Device(dropped_tx))
+                    },
+                    |_| CaptureStep::Idle,
+                )
+                .unwrap()
+        });
+        opened_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        cancelled.store(true, Ordering::Release);
+        guard.owner_stop();
+        dropped_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+        assert!(guard.permits_capture()); // normal production continuous default survives
+        assert!(!guard
+            .run_capture_with_cancel::<(), ()>(
+                0,
+                &cancelled,
+                || panic!("old run re-opened"),
+                |_| CaptureStep::Done
+            )
+            .unwrap());
     }
 
     #[test]
