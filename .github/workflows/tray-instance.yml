@@ -35,5 +35,8 @@ jobs:
           cargo test --lib dictation::
           cargo test --lib correlated_control_tests
           cargo test --test ptt_protocol
-      - name: Compile native tray and child without launching either
-        run: cargo check --bin otoji-tray --bin otoji
+          cargo test --lib source_tag_tests
+      - name: Compile and link native tray and child without launching either
+        run: |
+          cargo check --bin otoji-tray --bin otoji
+          cargo build --bin otoji-tray --bin otoji

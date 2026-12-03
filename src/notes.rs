@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::core::AudioSource>,
     /// Unix epoch milliseconds.
     pub ts: i64,
     /// Filename stem shared by the `.wav`/`.srt`/`.md` siblings.
@@ -40,6 +42,7 @@ impl Note {
     pub fn new(kind: &str, text: impl Into<String>, lang: Option<String>) -> Self {
         let ts = chrono::Utc::now().timestamp_millis();
         Self {
+            source: None,
             ts,
             stem: stem_from_ts(ts),
             kind: kind.into(),
@@ -305,5 +308,19 @@ mod tests {
     fn srt_format_is_valid() {
         assert_eq!(srt_time(0), "00:00:00,000");
         assert_eq!(srt_time(3_661_500), "01:01:01,500");
+    }
+}
+
+#[cfg(test)]
+mod source_tag_tests {
+    use super::*;
+    #[test]
+    fn source_metadata_is_explicit_and_legacy_notes_remain_readable() {
+        let mut note = Note::new("ptt_final", "Retained speech.", None);
+        note.source = Some(crate::core::AudioSource::Mic);
+        assert_eq!(serde_json::to_value(&note).unwrap()["source"], "mic");
+        let legacy = r#"{"ts":0,"stem":"synthetic","kind":"final","text":"old"}"#;
+        let old: Note = serde_json::from_str(legacy).unwrap();
+        assert_eq!(old.source, None);
     }
 }

@@ -1011,6 +1011,14 @@ fn whisper_cli_upgrade(model: &str, wav: &std::path::Path) -> Option<String> {
     }
 }
 
+fn transcript_source() -> Option<otoji::core::AudioSource> {
+    match std::env::var("OTOJI_TRANSCRIPT_SOURCE").as_deref() {
+        Ok("mic") => Some(otoji::core::AudioSource::Mic),
+        Ok("sys") => Some(otoji::core::AudioSource::System),
+        _ => None,
+    }
+}
+
 async fn run_listen(
     kind: AsrKind,
     device: Option<String>,
@@ -1306,6 +1314,7 @@ async fn drive_plain<P: AsrProvider + 'static>(
         match &ev {
             otoji::core::AsrEvent::Final { text, audio, .. } => {
                 let mut note = otoji::notes::Note::new("final", text, None);
+                note.source = transcript_source();
                 if let Some(samples) = audio {
                     note.duration_ms = Some((samples.len() as u32 * 1000) / 16_000);
                     otoji::notes::save_wav(&note.stem, samples, 16_000);
@@ -1316,6 +1325,7 @@ async fn drive_plain<P: AsrProvider + 'static>(
             }
             otoji::core::AsrEvent::PttFinal { text, audio, .. } => {
                 let mut note = otoji::notes::Note::new("ptt_final", text, None);
+                note.source = transcript_source();
                 // Persist the spoken audio as the `.wav` sibling so the exact
                 // segment can be re-transcribed by other models offline (the
                 // note text is the reference). Best-effort.

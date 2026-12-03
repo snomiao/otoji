@@ -32,6 +32,8 @@ static CAPTION: Mutex<Caption> = Mutex::new(Caption {
     updated: None,
     rev: 0,
 });
+static READER_ID: Mutex<Option<String>> = Mutex::new(None);
+pub fn reader_id() -> Option<String> { if !is_listening() { return None; } READER_ID.lock().unwrap().clone() }
 static LISTEN_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 
 // Live pipeline stats for the tray menu (reset on each listen start).
@@ -273,6 +275,7 @@ pub fn start_listen() -> bool {
         .arg(&sock)
         // Speech-to-text only: never let this child play audio.
         .env("OTOJI_STT_ONLY", "1")
+        .env("OTOJI_TRANSCRIPT_SOURCE", "mic")
         // VAD settings from the pipeline's `vad` line.
         .envs(listen_env.iter().cloned())
         .stdin(std::process::Stdio::piped())
@@ -287,6 +290,11 @@ pub fn start_listen() -> bool {
         }
     };
     let stdout = child.stdout.take();
+    let reader_identity = uuid::Uuid::new_v4().simple().to_string();
+    *READER_ID.lock().unwrap() = Some(reader_identity.clone());
+    // Binding is performed only by an explicit dictation trigger or its
+    // deferred owned-child startup; never by a system/wake transcript.
+    super::cursor::bind_reader(reader_identity.clone());
     if let Some(stdin) = child.stdin.take() {
         std::thread::Builder::new()
             .name("mic-pump".into())
@@ -305,7 +313,7 @@ pub fn start_listen() -> bool {
     if let Some(out) = stdout {
         std::thread::Builder::new()
             .name("listen-events".into())
-            .spawn(move || read_events(out))
+            .spawn(move || read_events(out, reader_identity))
             .ok();
     }
     eprintln!(
@@ -365,7 +373,7 @@ fn events_log_path() -> std::path::PathBuf {
 }
 const EVENTS_LOG_MAX: u64 = 4 * 1024 * 1024;
 
-fn read_events(out: std::process::ChildStdout) {
+fn read_events(out: std::process::ChildStdout, reader_identity: String) {
     use std::io::Write;
     let open_log = || std::fs::File::create(events_log_path()).ok();
     let mut log = open_log();
@@ -382,6 +390,7 @@ fn read_events(out: std::process::ChildStdout) {
         };
         let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").trim();
+        if kind == "ptt_final" { super::cursor::enqueue_final(&reader_identity, otoji::core::AudioSource::Mic, &v); }
         match kind {
             // listen saw only all-zero samples: macOS is feeding silence, so
             // the mic permission is missing or stale. Say so on screen.
@@ -429,6 +438,7 @@ fn read_events(out: std::process::ChildStdout) {
             _ => {}
         }
     }
+    super::cursor::reader_closed(reader_identity);
     eprintln!("otoji-tray: listen event stream closed");
 }
 

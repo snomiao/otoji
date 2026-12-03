@@ -8,12 +8,28 @@ attempt, including an ambiguous failure; unknown outcomes are never retried.
 This is an at-most-once attempt contract, not proof of exactly-once native text
 delivery. Confirmation requires observable evidence from the adapter.
 
-The adapter snapshots and revalidates process incarnation, focused element,
-selection and document state. It must recheck at its mutation boundary. The
-neutral core and fixtures implement dedupe/fail-closed behavior; no native
-insertion mechanism is selected or invoked here. Native PID event routing still
-has a query/post focus race. Whole-value AX replacement has separate formatting
-and undo consequences. Neither is an automatic fallback for the other.
+The macOS adapter snapshots process incarnation, focused AX element, selection
+and readable document state. It rejects unsupported roles, unreadable security
+subroles and secure fields before reading text. A snapshot failure disables
+only cursor output: the independent PTT segment/capture request and source-tagged
+transcript output remain enabled, with a visible cursor-unavailable notice.
+
+The selected native contract posts Unicode key events to the captured PID only.
+Every batch revalidates that process incarnation, frozen element, selection and
+expected value. The native adapter rechecks at the posting boundary; it never
+activates focus, posts globally, changes the clipboard or replaces AXValue.
+This deliberately retains the accepted non-atomic query/post focus race.
+
+Batches do not split UTF-16 surrogate pairs. Before the next batch, the state
+machine must observe the predicted value and collapsed caret at the same target.
+An unexpected state or a 500 ms observation timeout stops the attempt as unknown;
+no retry or rollback occurs. Target reads are bounded to four million UTF-16
+units and queued transcript payloads to 1 MiB. Native calls and real editor
+latencies remain unverified; those limits do not imply a hard OS deadline.
+
+Only explicit mic PTT commands and the PTT hotkey arm a cursor target. Wake-word
+segments use a separate origin marker and no cursor ID, so they cannot inherit
+an earlier explicit target. Continuous/system finals and upgrades never type.
 
 ## PTT identity and ordering
 
@@ -45,6 +61,7 @@ They also exercise control FIFO ordering, lazy-worker retry, queue bounds,
 reply ambiguity and legacy/final JSON compatibility. No real target, keyboard,
 clipboard, microphone, system audio, external process or LLM is used.
 
-Native target capture/insertion, actual app delivery, identity timing and
-end-to-end cursor acceptance remain unfinished until the insertion contract
-is selected and its adapter is implemented and reviewed.
+The adapter is wired but has only been compiled/linked and statically reviewed.
+No AX target was read, native event posted, app launched or real capture run in
+validation. Real editor support, native observed state, OS timing, rapid repeated
+trigger final draining and end-to-end delivery remain unverified.
