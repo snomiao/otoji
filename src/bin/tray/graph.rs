@@ -344,6 +344,7 @@ fn host_of(url: &str) -> &str {
 ///   `o4*`, `claude-*`, anything else (Ollama's `name:tag`) → ollama;
 ///   `provider/model` forces the provider.
 fn resolve_llm(words: &[String]) -> Resolved {
+    if !crate::capture_guard().permits_llm() { return Err("LLM disabled in explicit tray test mode".into()); }
     use otoji::polish::{AnthropicPolisher, GeminiPolisher, OpenAiPolisher};
     let words: Vec<String> = words.iter().map(|w| w.trim_matches('"').to_string()).collect();
     let first = words.first().map(String::as_str).unwrap_or("auto");
