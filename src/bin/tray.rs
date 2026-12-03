@@ -160,6 +160,9 @@ extern "C" {}
 
 #[cfg(target_os = "macos")]
 mod tray_macos {
+    mod streams {
+        include!("tray/streams.rs");
+    }
     mod cursor {
         include!("tray/cursor.rs");
     }
@@ -542,6 +545,12 @@ mod tray_macos {
                 new_cls,
                 sel(b"grantAx:\0"),
                 action_grant_ax as *const c_void,
+                b"v@:@\0".as_ptr() as *const _,
+            );
+            class_addMethod(
+                new_cls,
+                sel(b"toggleSystem:\0"),
+                action_system as *const c_void,
                 b"v@:@\0".as_ptr() as *const _,
             );
             objc_registerClassPair(new_cls);
@@ -945,6 +954,7 @@ mod tray_macos {
     /// Click → Quit. Leaves the quit marker (so launchd's next start, e.g. at
     /// login, exits at once) and unloads the agent for this session.
     unsafe extern "C" fn action_quit(_this: *mut c_void, _cmd: *mut c_void, _sender: *mut c_void) {
+        streams::shutdown();
         overlay::stop_listen();
         let _ = std::fs::write(super::quit_marker(), b"quit from the menu\n");
         if !super::test_mode()
@@ -958,6 +968,16 @@ mod tray_macos {
                 .status();
         }
         std::process::exit(0);
+    }
+
+    unsafe extern "C" fn action_system(
+        _this: *mut c_void,
+        _cmd: *mut c_void,
+        _sender: *mut c_void,
+    ) {
+        let running = matches!(streams::system_state().as_str(), "Starting" | "Running");
+        streams::set_system(!running);
+        rebuild_menu();
     }
 
     /// Click → start a tray-owned `otoji listen --plain` (events feed the
@@ -1272,6 +1292,19 @@ mod tray_macos {
         }
         msg1_ptr(menu, sel(b"addItem:\0"), toggle_item);
 
+        let system_label = format!("System audio: {} — Start/Stop", streams::system_state());
+        let system_item = init_fn(
+            msg0(menuitem_cls, sel(b"alloc\0")),
+            init_sel,
+            nsstring(&system_label),
+            sel(b"toggleSystem:\0"),
+            nsstring(""),
+        );
+        if !target.is_null() {
+            msg1_ptr(system_item, sel(b"setTarget:\0"), target);
+        }
+        msg1_ptr(menu, sel(b"addItem:\0"), system_item);
+
         // The pipeline file, one row per line with a live `# <state> …`
         // status; clicking a node row turns that line on/off.
         if let Some(err) = graph::error() {
@@ -1530,6 +1563,11 @@ mod tray_macos {
         }
         drain_control();
         cursor::tick();
+        if streams::tick() {
+            unsafe {
+                rebuild_menu();
+            }
+        }
         overlay::tick();
         overlay::supervise();
         graph::sample_level();
@@ -1903,6 +1941,8 @@ mod tray_macos {
                         overlay::finish_test_segment();
                     }
                 }
+                TrayCmd::SystemOn => streams::set_system(true),
+                TrayCmd::SystemOff => streams::set_system(false),
                 TrayCmd::Settings => OPEN_SETTINGS_FLAG.store(true, Ordering::SeqCst),
             }
         }
