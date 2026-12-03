@@ -20,7 +20,7 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
       - name: Mocked process and capture-policy tests only
-        run: cargo test --lib tray_instance::
+        run: "cargo test --lib tray_instance::"
       - name: Deterministic early-release feedback tests only
         run: |
           cargo test --lib tray_ctl::tests::cold_short_hold_reports_loss_and_cancels_delayed_start
