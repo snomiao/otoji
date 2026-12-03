@@ -160,6 +160,9 @@ extern "C" {}
 
 #[cfg(target_os = "macos")]
 mod tray_macos {
+    mod cursor {
+        include!("tray/cursor.rs");
+    }
     mod overlay {
         include!("tray/overlay.rs");
     }
@@ -889,6 +892,8 @@ mod tray_macos {
         _cmd: *mut c_void,
         _sender: *mut c_void,
     ) {
+        cursor::cancel("Dictation cancelled by stop.");
+        DICTATION_PRESS.store(false, Ordering::SeqCst);
         super::capture_guard().owner_stop();
         if let Some(n) = graph::pipeline().nodes().find(|n| n.kind == "mic") {
             graph::set_enabled(&n.id.clone(), false);
@@ -1524,6 +1529,7 @@ mod tray_macos {
             wake_tick();
         }
         drain_control();
+        cursor::tick();
         overlay::tick();
         overlay::supervise();
         graph::sample_level();
@@ -1745,7 +1751,7 @@ mod tray_macos {
     // <data>/tray-ctl.sock. The socket thread only queues; refresh_tick runs
     // the commands on the main thread.
 
-    static CTL_QUEUE: std::sync::Mutex<Vec<otoji::tray_ctl::TrayCmd>> =
+    static CTL_QUEUE: std::sync::Mutex<Vec<(otoji::tray_ctl::TrayCmd, bool)>> =
         std::sync::Mutex::new(Vec::new());
     /// A ptt-start not yet delivered (listen may still be starting).
     static PTT_PENDING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -1769,7 +1775,7 @@ mod tray_macos {
                 while let Ok(n) = sock.recv(&mut buf) {
                     let msg = String::from_utf8_lossy(&buf[..n]);
                     match otoji::tray_ctl::TrayCmd::parse(&msg) {
-                        Some(cmd) => CTL_QUEUE.lock().unwrap().push(cmd),
+                        Some(cmd) => CTL_QUEUE.lock().unwrap().push((cmd, true)),
                         None => eprintln!("otoji-tray: unknown control command {msg:?}"),
                     }
                 }
@@ -1786,6 +1792,8 @@ mod tray_macos {
         if on {
             super::capture_guard().owner_start();
         } else {
+            cursor::cancel("Dictation cancelled by stop.");
+            DICTATION_PRESS.store(false, Ordering::SeqCst);
             PTT_PENDING.lock().unwrap().take();
             super::capture_guard().owner_stop();
             overlay::stop_listen();
@@ -1797,10 +1805,17 @@ mod tray_macos {
         }
     }
 
+    static PTT_CURSOR_ARMED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static PTT_EXPLICIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static PTT_SEGMENT_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static DICTATION_PRESS: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
     fn drain_control() {
         use otoji::tray_ctl::TrayCmd;
         let cmds = std::mem::take(&mut *CTL_QUEUE.lock().unwrap());
-        for cmd in cmds {
+        for (cmd, explicit) in cmds {
             eprintln!("otoji-tray: control {}", cmd.as_str());
             match cmd {
                 TrayCmd::Toggle => {
@@ -1809,18 +1824,79 @@ mod tray_macos {
                 TrayCmd::On => set_on(true),
                 TrayCmd::Off => set_on(false),
                 TrayCmd::PttStart => {
-                    set_on(true);
+                    if DICTATION_PRESS.swap(true, Ordering::SeqCst) {
+                        continue;
+                    }
+                    PTT_EXPLICIT.store(explicit, Ordering::SeqCst);
+                    PTT_CURSOR_ARMED.store(false, Ordering::SeqCst);
+                    if explicit {
+                        let trigger = cursor::begin_and_start(|id| {
+                            *PTT_SEGMENT_ID.lock().unwrap() = Some(id.to_owned());
+                            set_on(true);
+                            Ok(())
+                        });
+                        match trigger {
+                            Ok(trigger) => {
+                                PTT_CURSOR_ARMED.store(trigger.cursor_armed, Ordering::SeqCst);
+                                if trigger.cursor_armed {
+                                    if let Some(id) = overlay::reader_id() {
+                                        cursor::bind_reader(id);
+                                    }
+                                }
+                                if let Some(notice) = trigger.cursor_notice {
+                                    overlay::notify(&format!(
+                                        "Cursor input unavailable; transcription output remains enabled: {notice}"
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                DICTATION_PRESS.store(false, Ordering::SeqCst);
+                                overlay::notify(&e);
+                                continue;
+                            }
+                        }
+                    } else {
+                        *PTT_SEGMENT_ID.lock().unwrap() = None;
+                        set_on(true);
+                    }
                     *PTT_PENDING.lock().unwrap() = Some(std::time::Instant::now());
                 }
                 TrayCmd::PttEnd => {
+                    if explicit != PTT_EXPLICIT.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if !DICTATION_PRESS.swap(false, Ordering::SeqCst) {
+                        continue;
+                    }
+                    let mut before_ready = false;
                     if otoji::tray_ctl::release_pending_ptt(
                         &mut PTT_PENDING.lock().unwrap(),
                         |notice| {
                             eprintln!("otoji-tray: {notice}");
+                            before_ready = true;
                             overlay::notify(notice);
                         },
                     ) {
-                        send_ptt("PTT_END");
+                        let accepted = send_ptt("PTT_END");
+                        if PTT_CURSOR_ARMED.load(Ordering::SeqCst) {
+                            if accepted {
+                                cursor::released();
+                            } else {
+                                cursor::cancel(
+                                    "PTT end delivery unknown; no insertion will be attempted.",
+                                );
+                            }
+                        }
+                    }
+                    if before_ready {
+                        // An absent queue ACK is ambiguous: stop any accepted
+                        // start on the verified child, but never retry typing.
+                        let _ = send_ptt("PTT_END");
+                        if PTT_CURSOR_ARMED.load(Ordering::SeqCst) {
+                            cursor::cancel(
+                                "PTT cancelled: speech was not captured before readiness.",
+                            );
+                        }
                     }
                     *WAKE_HOLD.lock().unwrap() = None;
                     if super::test_mode() {
@@ -1832,11 +1908,22 @@ mod tray_macos {
         }
         let mut pending = PTT_PENDING.lock().unwrap();
         if let Some(since) = *pending {
-            if send_ptt("PTT_START") {
+            let line = PTT_SEGMENT_ID
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|id| format!("PTT_START {id}"))
+                .unwrap_or_else(|| "PTT_START".into());
+            if send_ptt(&line) {
                 *pending = None;
             } else if since.elapsed() > std::time::Duration::from_secs(20) {
                 eprintln!("otoji-tray: ptt-start dropped — listen never became ready");
                 *pending = None;
+                if PTT_EXPLICIT.load(Ordering::SeqCst) {
+                    cursor::cancel(
+                        "PTT cancelled: recorder did not become ready; nothing inserted.",
+                    );
+                }
             }
         }
     }
@@ -1850,7 +1937,7 @@ mod tray_macos {
                 CTL_QUEUE
                     .lock()
                     .unwrap()
-                    .push(otoji::tray_ctl::TrayCmd::PttStart);
+                    .push((otoji::tray_ctl::TrayCmd::PttStart, false));
             }
             *hold = Some((now, now));
             return;
@@ -1869,7 +1956,7 @@ mod tray_macos {
             CTL_QUEUE
                 .lock()
                 .unwrap()
-                .push(otoji::tray_ctl::TrayCmd::PttEnd);
+                .push((otoji::tray_ctl::TrayCmd::PttEnd, false));
         } else {
             *hold = Some((woke, last_speech));
         }
@@ -1964,11 +2051,14 @@ mod tray_macos {
                 if mask != 0 && (want_key == u64::MAX || keycode == want_key) {
                     let held = flags & mask != 0;
                     if held != PTT_HELD.swap(held, SeqCst) {
-                        CTL_QUEUE.lock().unwrap().push(if held {
-                            otoji::tray_ctl::TrayCmd::PttStart
-                        } else {
-                            otoji::tray_ctl::TrayCmd::PttEnd
-                        });
+                        CTL_QUEUE.lock().unwrap().push((
+                            if held {
+                                otoji::tray_ctl::TrayCmd::PttStart
+                            } else {
+                                otoji::tray_ctl::TrayCmd::PttEnd
+                            },
+                            true,
+                        ));
                     }
                 }
                 event

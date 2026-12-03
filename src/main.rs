@@ -432,53 +432,56 @@ fn start_ptt_control_server(addr: String) {
             }
 
             // Silence unused-import warning when neither branch uses.
-            let _ = (PTT_WORKER_TX.lock(), WorkerMsg::PttStart);
+            let _ = (
+                PTT_WORKER_TX.lock(),
+                WorkerMsg::PttStart { segment_id: None },
+            );
         })
         .ok();
 }
 
 fn handle_ptt_control_conn<R>(stream: R)
 where
-    R: std::io::Read + Send + 'static,
+    R: std::io::Read + std::io::Write + Send + 'static,
 {
-    use otoji::asr::sensevoice::{
-        WorkerMsg, PTT_SIGNAL_PENDING_END, PTT_SIGNAL_PENDING_RESUME, PTT_SIGNAL_PENDING_STANDBY,
-        PTT_SIGNAL_PENDING_START, PTT_WORKER_TX,
-    };
     use std::io::BufRead;
     std::thread::spawn(move || {
-        let reader = std::io::BufReader::new(stream);
-        for line in reader.lines().map_while(|r| r.ok()) {
+        let mut reader = std::io::BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            if reader
+                .read_line(&mut line)
+                .ok()
+                .filter(|n| *n > 0)
+                .is_none()
+            {
+                break;
+            }
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-            // Parse command.
-            if line.eq_ignore_ascii_case("PTT_START") {
-                // Set the same flag used by the SIGUSR1 poller so the
-                // worker_tx path stays consistent.
-                PTT_SIGNAL_PENDING_START.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] PTT_START");
-            } else if line.eq_ignore_ascii_case("PTT_END") {
-                PTT_SIGNAL_PENDING_END.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] PTT_END");
-            } else if line.eq_ignore_ascii_case("STANDBY") {
-                PTT_SIGNAL_PENDING_STANDBY.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] STANDBY");
-            } else if line.eq_ignore_ascii_case("RESUME") {
-                PTT_SIGNAL_PENDING_RESUME.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] RESUME");
+            if line.split_whitespace().next().is_some_and(|word| {
+                ["PTT_START", "PTT_END", "STANDBY", "RESUME"]
+                    .iter()
+                    .any(|cmd| word.eq_ignore_ascii_case(cmd))
+            }) {
+                // This acknowledges queue acceptance, never captured speech.
+                let response: &[u8] = match otoji::asr::sensevoice::queue_ptt_command(line) {
+                    Ok(()) => b"QUEUED\n",
+                    Err(e) => {
+                        eprintln!("[otoji-ctrl] {e}");
+                        b"REJECTED\n"
+                    }
+                };
+                let _ = reader.get_mut().write_all(response);
             } else if let Some(ctx) = line.strip_prefix("CONTEXT ") {
-                // Write to the standard context file path so the existing
-                // read path picks it up. Keeps integration simple.
                 if let Ok(path) = std::env::var("OTOJI_PTT_CONTEXT_FILE") {
                     let _ = std::fs::write(path, ctx);
-                    eprintln!("[otoji-ctrl] CONTEXT ({} bytes)", ctx.len());
                 }
             } else {
-                eprintln!("[otoji-ctrl] unknown command: {line:?}");
+                eprintln!("[otoji-ctrl] invalid command");
             }
-            let _ = (PTT_WORKER_TX.lock(), WorkerMsg::PttStart); // silence import warn
         }
     });
 }
@@ -714,9 +717,10 @@ async fn main() -> Result<()> {
             .spawn(|| {
                 use std::sync::atomic::Ordering;
                 loop {
+                    otoji::asr::sensevoice::flush_ptt_commands();
                     if PTT_SIGNAL_PENDING_START.swap(false, Ordering::Relaxed) {
                         if let Some(tx) = PTT_WORKER_TX.lock().unwrap().as_ref() {
-                            let _ = tx.send(WorkerMsg::PttStart);
+                            let _ = tx.send(WorkerMsg::PttStart { segment_id: None });
                         }
                     }
                     if PTT_SIGNAL_PENDING_END.swap(false, Ordering::Relaxed) {
@@ -1004,6 +1008,14 @@ fn whisper_cli_upgrade(model: &str, wav: &std::path::Path) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+fn transcript_source() -> Option<otoji::core::AudioSource> {
+    match std::env::var("OTOJI_TRANSCRIPT_SOURCE").as_deref() {
+        Ok("mic") => Some(otoji::core::AudioSource::Mic),
+        Ok("sys") => Some(otoji::core::AudioSource::System),
+        _ => None,
     }
 }
 
@@ -1302,6 +1314,7 @@ async fn drive_plain<P: AsrProvider + 'static>(
         match &ev {
             otoji::core::AsrEvent::Final { text, audio, .. } => {
                 let mut note = otoji::notes::Note::new("final", text, None);
+                note.source = transcript_source();
                 if let Some(samples) = audio {
                     note.duration_ms = Some((samples.len() as u32 * 1000) / 16_000);
                     otoji::notes::save_wav(&note.stem, samples, 16_000);
@@ -1312,6 +1325,7 @@ async fn drive_plain<P: AsrProvider + 'static>(
             }
             otoji::core::AsrEvent::PttFinal { text, audio, .. } => {
                 let mut note = otoji::notes::Note::new("ptt_final", text, None);
+                note.source = transcript_source();
                 // Persist the spoken audio as the `.wav` sibling so the exact
                 // segment can be re-transcribed by other models offline (the
                 // note text is the reference). Best-effort.

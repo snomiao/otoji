@@ -164,15 +164,103 @@ impl SenseVoice {
 }
 
 /// Messages from the async side to the worker thread.
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkerMsg {
     Pcm(Vec<i16>),
     Eof,
     /// Begin a push-to-talk segment — accumulate audio from this point.
-    PttStart,
+    PttStart {
+        segment_id: Option<String>,
+    },
     /// End the push-to-talk segment — transcribe and emit PttFinal.
     PttEnd,
     /// Enter (true) / leave (false) standby — gate the ambient VAD path.
     SetStandby(bool),
+}
+
+/// Explicit socket controls wait in order until the ASR worker exists. This
+/// avoids dropping a correlated start during lazy model/provider startup.
+#[derive(Default)]
+pub struct PttControlQueue {
+    commands: std::collections::VecDeque<WorkerMsg>,
+}
+impl PttControlQueue {
+    pub const fn new() -> Self {
+        Self {
+            commands: std::collections::VecDeque::new(),
+        }
+    }
+    pub fn enqueue(&mut self, line: &str) -> std::result::Result<(), String> {
+        let command = parse_ptt_command(line)?;
+        if self.commands.len() >= 64 {
+            return Err("PTT control queue is full".into());
+        }
+        self.commands.push_back(command);
+        Ok(())
+    }
+    pub fn flush(&mut self, mut send: impl FnMut(WorkerMsg) -> std::result::Result<(), WorkerMsg>) {
+        while let Some(command) = self.commands.pop_front() {
+            if let Err(command) = send(command) {
+                self.commands.push_front(command);
+                break;
+            }
+        }
+    }
+}
+static PTT_COMMANDS: std::sync::Mutex<PttControlQueue> =
+    std::sync::Mutex::new(PttControlQueue::new());
+
+pub fn parse_ptt_command(line: &str) -> std::result::Result<WorkerMsg, String> {
+    let words: Vec<_> = line.split_whitespace().collect();
+    match words.as_slice() {
+        [start] if start.eq_ignore_ascii_case("PTT_START") => {
+            Ok(WorkerMsg::PttStart { segment_id: None })
+        }
+        [start, id]
+            if start.eq_ignore_ascii_case("PTT_START")
+                && crate::dictation::valid_segment_id(id) =>
+        {
+            Ok(WorkerMsg::PttStart {
+                segment_id: Some((*id).into()),
+            })
+        }
+        [end] if end.eq_ignore_ascii_case("PTT_END") => Ok(WorkerMsg::PttEnd),
+        [standby] if standby.eq_ignore_ascii_case("STANDBY") => Ok(WorkerMsg::SetStandby(true)),
+        [resume] if resume.eq_ignore_ascii_case("RESUME") => Ok(WorkerMsg::SetStandby(false)),
+        _ => Err("invalid or unbounded PTT control command".into()),
+    }
+}
+/// A bounded queue-acceptance handshake, not a capture/transcription receipt.
+/// No retry occurs after an absent/ambiguous response.
+pub fn send_ptt_command(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    line: &str,
+) -> std::io::Result<()> {
+    parse_ptt_command(line)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    stream.write_all(format!("{line}\n").as_bytes())?;
+    let mut response = [0u8; 7];
+    stream.read_exact(&mut response)?;
+    if response != *b"QUEUED\n" {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+pub fn queue_ptt_command(line: &str) -> std::result::Result<(), String> {
+    PTT_COMMANDS.lock().unwrap().enqueue(line)?;
+    flush_ptt_commands();
+    Ok(())
+}
+pub fn flush_ptt_commands() {
+    let sender = PTT_WORKER_TX.lock().unwrap();
+    let Some(sender) = sender.as_ref() else {
+        return;
+    };
+    PTT_COMMANDS
+        .lock()
+        .unwrap()
+        .flush(|command| sender.send(command).map_err(|e| e.0));
 }
 
 /// Events from the worker thread to the async side.
@@ -196,6 +284,7 @@ enum WorkerEvt {
         text: String,
     },
     PttFinal {
+        segment_id: Option<String>,
         text: String,
         audio: Option<Vec<f32>>,
         lang: Option<String>,
@@ -246,6 +335,8 @@ impl AsrProvider for SenseVoice {
             let mut guard = PTT_WORKER_TX.lock().unwrap();
             *guard = Some(in_tx.clone());
         }
+        // Queue explicit starts/ends before any audio/EOF forwarding begins.
+        flush_ptt_commands();
 
         // Worker thread owns the !Send recognizer.
         let cfg_thread = cfg.clone();
@@ -289,9 +380,17 @@ impl AsrProvider for SenseVoice {
                     WorkerEvt::Vad(speech) => AsrEvent::Vad { speech },
                     WorkerEvt::Error(message) => AsrEvent::Error { message },
                     WorkerEvt::PttPartial { text } => AsrEvent::PttPartial { text },
-                    WorkerEvt::PttFinal { text, audio, lang } => {
-                        AsrEvent::PttFinal { text, audio, lang }
-                    }
+                    WorkerEvt::PttFinal {
+                        segment_id,
+                        text,
+                        audio,
+                        lang,
+                    } => AsrEvent::PttFinal {
+                        segment_id,
+                        text,
+                        audio,
+                        lang,
+                    },
                     WorkerEvt::LanguageDetected { lang } => AsrEvent::LanguageDetected { lang },
                     WorkerEvt::Closed => break,
                 };
@@ -369,6 +468,7 @@ fn worker_main(
     // Track whether PTT was requested before model loaded, so we can
     // activate it as soon as the main loop starts.
     let mut ptt_pending = false;
+    let mut ptt_segment_id = None;
     // Initial standby (pre-warm) requested via env, possibly overridden by a
     // control message arriving during model load.
     let mut standby_pending = std::env::var_os("OTOJI_START_STANDBY").is_some();
@@ -379,10 +479,21 @@ fn worker_main(
                 return;
             }
             Ok(msg @ WorkerMsg::Pcm(_)) => break msg,
-            Ok(WorkerMsg::PttStart) => {
-                ptt_pending = true;
+            Ok(WorkerMsg::PttStart { segment_id }) => {
+                if !ptt_pending {
+                    ptt_pending = true;
+                    ptt_segment_id = segment_id;
+                }
             }
             Ok(WorkerMsg::PttEnd) => {
+                if ptt_pending {
+                    let _ = out_tx.send(WorkerEvt::PttFinal {
+                        segment_id: ptt_segment_id.take(),
+                        text: String::new(),
+                        audio: None,
+                        lang: None,
+                    });
+                }
                 ptt_pending = false;
             }
             Ok(WorkerMsg::SetStandby(b)) => {
@@ -643,7 +754,11 @@ fn worker_main(
                     eprintln!("[sensevoice] standby = {standby}");
                 }
             }
-            WorkerMsg::PttStart => {
+            WorkerMsg::PttStart { segment_id } => {
+                if ptt_active {
+                    continue;
+                } // repeated start must not reset an active segment
+                ptt_segment_id = segment_id;
                 ptt_active = true;
                 ptt_buf.clear();
                 ptt_samples_since_partial = 0;
@@ -689,7 +804,12 @@ fn worker_main(
                     } else {
                         Some(ptt_buf.clone())
                     };
-                    let _ = out_tx.send(WorkerEvt::PttFinal { text, audio, lang });
+                    let _ = out_tx.send(WorkerEvt::PttFinal {
+                        segment_id: ptt_segment_id.take(),
+                        text,
+                        audio,
+                        lang,
+                    });
                     ptt_buf.clear();
                     ptt_samples_since_partial = 0;
                     ptt_last_partial.clear();
@@ -945,4 +1065,107 @@ fn worker_main(
     }
 
     let _ = out_tx.send(WorkerEvt::Closed);
+}
+
+#[cfg(test)]
+mod correlated_control_tests {
+    use super::*;
+    #[test]
+    fn lazy_worker_controls_retain_identity_order_and_retry_without_reset() {
+        let mut queue = PttControlQueue::new();
+        queue.enqueue("PTT_START segment-a").unwrap();
+        queue.enqueue("PTT_END").unwrap();
+        queue.flush(Err); // no ready worker; keep the start and end
+        let mut delivered = Vec::new();
+        queue.flush(|command| {
+            delivered.push(command);
+            Ok(())
+        });
+        assert_eq!(
+            delivered,
+            [
+                WorkerMsg::PttStart {
+                    segment_id: Some("segment-a".into())
+                },
+                WorkerMsg::PttEnd
+            ]
+        );
+        queue.flush(|_| panic!("already delivered"));
+    }
+    #[test]
+    fn unbounded_or_invalid_controls_fail_without_dropping_existing_end() {
+        let mut queue = PttControlQueue::new();
+        assert!(queue.enqueue("PTT_START bad!id").is_err());
+        assert!(queue
+            .enqueue(&format!("PTT_START {}", "a".repeat(65)))
+            .is_err());
+        for _ in 0..64 {
+            queue.enqueue("PTT_END").unwrap();
+        }
+        assert!(queue.enqueue("PTT_START overflow").is_err());
+        let mut count = 0;
+        queue.flush(|command| {
+            assert_eq!(command, WorkerMsg::PttEnd);
+            count += 1;
+            Ok(())
+        });
+        assert_eq!(count, 64);
+    }
+    #[test]
+    fn queue_handshake_is_bounded_and_does_not_retry_unknown_delivery() {
+        struct Duplex {
+            response: std::io::Cursor<Vec<u8>>,
+            writes: Vec<u8>,
+        }
+        impl std::io::Read for Duplex {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                self.response.read(b)
+            }
+        }
+        impl std::io::Write for Duplex {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.writes.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for (response, ok) in [
+            (b"QUEUED\n".to_vec(), true),
+            (b"REJECTED\n".to_vec(), false),
+            (Vec::new(), false),
+        ] {
+            let mut stream = Duplex {
+                response: std::io::Cursor::new(response),
+                writes: Vec::new(),
+            };
+            assert_eq!(
+                send_ptt_command(&mut stream, "PTT_START segment-a").is_ok(),
+                ok
+            );
+            assert_eq!(stream.writes, b"PTT_START segment-a\n");
+        }
+    }
+
+    #[test]
+    fn final_serialization_preserves_id_and_accepts_legacy_json() {
+        let event = AsrEvent::PttFinal {
+            segment_id: Some("s".into()),
+            text: "雲。".into(),
+            audio: None,
+            lang: None,
+        };
+        let wire = serde_json::to_value(event).unwrap();
+        assert_eq!(wire["segment_id"], "s");
+        let old: AsrEvent =
+            serde_json::from_str(r#"{"type":"ptt_final","text":"old","lang":null}"#).unwrap();
+        assert!(matches!(
+            old,
+            AsrEvent::PttFinal {
+                segment_id: None,
+                ..
+            }
+        ));
+    }
 }
