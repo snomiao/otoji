@@ -432,7 +432,10 @@ fn start_ptt_control_server(addr: String) {
             }
 
             // Silence unused-import warning when neither branch uses.
-            let _ = (PTT_WORKER_TX.lock(), WorkerMsg::PttStart);
+            let _ = (
+                PTT_WORKER_TX.lock(),
+                WorkerMsg::PttStart { segment_id: None },
+            );
         })
         .ok();
 }
@@ -441,10 +444,7 @@ fn handle_ptt_control_conn<R>(stream: R)
 where
     R: std::io::Read + Send + 'static,
 {
-    use otoji::asr::sensevoice::{
-        WorkerMsg, PTT_SIGNAL_PENDING_END, PTT_SIGNAL_PENDING_RESUME, PTT_SIGNAL_PENDING_STANDBY,
-        PTT_SIGNAL_PENDING_START, PTT_WORKER_TX,
-    };
+    use otoji::asr::sensevoice::{WorkerMsg, PTT_WORKER_TX};
     use std::io::BufRead;
     std::thread::spawn(move || {
         let reader = std::io::BufReader::new(stream);
@@ -454,20 +454,14 @@ where
                 continue;
             }
             // Parse command.
-            if line.eq_ignore_ascii_case("PTT_START") {
-                // Set the same flag used by the SIGUSR1 poller so the
-                // worker_tx path stays consistent.
-                PTT_SIGNAL_PENDING_START.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] PTT_START");
-            } else if line.eq_ignore_ascii_case("PTT_END") {
-                PTT_SIGNAL_PENDING_END.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] PTT_END");
-            } else if line.eq_ignore_ascii_case("STANDBY") {
-                PTT_SIGNAL_PENDING_STANDBY.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] STANDBY");
-            } else if line.eq_ignore_ascii_case("RESUME") {
-                PTT_SIGNAL_PENDING_RESUME.store(true, std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[otoji-ctrl] RESUME");
+            if line.split_whitespace().next().is_some_and(|word| {
+                ["PTT_START", "PTT_END", "STANDBY", "RESUME"]
+                    .iter()
+                    .any(|cmd| word.eq_ignore_ascii_case(cmd))
+            }) {
+                if let Err(e) = otoji::asr::sensevoice::queue_ptt_command(line) {
+                    eprintln!("[otoji-ctrl] {e}");
+                }
             } else if let Some(ctx) = line.strip_prefix("CONTEXT ") {
                 // Write to the standard context file path so the existing
                 // read path picks it up. Keeps integration simple.
@@ -478,7 +472,10 @@ where
             } else {
                 eprintln!("[otoji-ctrl] unknown command: {line:?}");
             }
-            let _ = (PTT_WORKER_TX.lock(), WorkerMsg::PttStart); // silence import warn
+            let _ = (
+                PTT_WORKER_TX.lock(),
+                WorkerMsg::PttStart { segment_id: None },
+            ); // silence import warn
         }
     });
 }
@@ -714,9 +711,10 @@ async fn main() -> Result<()> {
             .spawn(|| {
                 use std::sync::atomic::Ordering;
                 loop {
+                    otoji::asr::sensevoice::flush_ptt_commands();
                     if PTT_SIGNAL_PENDING_START.swap(false, Ordering::Relaxed) {
                         if let Some(tx) = PTT_WORKER_TX.lock().unwrap().as_ref() {
-                            let _ = tx.send(WorkerMsg::PttStart);
+                            let _ = tx.send(WorkerMsg::PttStart { segment_id: None });
                         }
                     }
                     if PTT_SIGNAL_PENDING_END.swap(false, Ordering::Relaxed) {

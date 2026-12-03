@@ -4,6 +4,15 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Physical transcript origin; system audio must never be routed to typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioSource {
+    #[serde(rename = "mic")]
+    Mic,
+    #[serde(rename = "sys")]
+    System,
+}
+
 /// PCM audio format used everywhere in the pipeline.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct AudioFormat {
@@ -79,6 +88,8 @@ pub enum AsrEvent {
     /// Push-to-talk: final transcription of the held segment (raw).
     /// Emitted immediately so the consumer can type without waiting for polish.
     PttFinal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segment_id: Option<String>,
         text: String,
         /// Raw PCM audio for the held segment (16kHz mono f32, -1.0..1.0).
         /// Saved as the `.wav` sibling of the note so the exact spoken audio
