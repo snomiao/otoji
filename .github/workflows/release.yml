@@ -153,8 +153,13 @@ jobs:
           echo "Released version: '${version:-<none>}'"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # The version the npm packages get: the one just released, or on a
+      # The version the npm `otoji` gets: the one just released, or on a
       # `force_npm` dispatch the latest tag, as the publish job below does.
+      # A tag whose `otoji` is on npm already (0.1.62 and earlier: the
+      # JavaScript launcher) is left alone: its platform builds would be
+      # published beside a package that does not name them, and would move
+      # the platform dist-tags. A release whose `otoji` did not get out
+      # (`cli-publish` failed) is not on npm, and is built again.
       - id: npm-version
         name: Version for npm
         env:
@@ -165,6 +170,10 @@ jobs:
           version="$RELEASED"
           if [ -z "$version" ] && [ "$FORCE_NPM" = true ]; then
             version=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)
+            if [ -n "$version" ] && [ "$(npm view "otoji@$version" version 2>/dev/null || true)" = "$version" ]; then
+              echo "::notice::otoji@$version is on npm already: the npm otoji is not built or published in this run"
+              version=""
+            fi
           fi
           echo "npm version: '${version:-<none>}'"
           echo "version=$version" >> "$GITHUB_OUTPUT"
