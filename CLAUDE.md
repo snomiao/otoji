@@ -53,7 +53,8 @@ full build+publish cycles/day):
 **The npm `otoji`** (native CLI) goes through the rustify pipeline
 (<https://github.com/snomiao/rustify>, `docs/npm-distribution.md`):
 `rust-npm-release.yml` builds the `otoji` binary for linux-x64/arm64 (gnu, on
-ubuntu-22.04 runners for an old glibc), darwin-x64/arm64 (cargo-zigbuild) and
+ubuntu-22.04 runners: the binary asks for glibc 2.34, `libasound.so.2` and
+`libssl.so.3`), darwin-x64/arm64 (cargo-zigbuild) and
 win32-x64, then rustify's `rust-npm-build.yml` (`prebuilt: true`) packs them
 with `cli/` into `otoji@<v>` + `otoji@<v>-<platform>`, runs `cli/parity.json`
 and install-tests with bun, npm and pnpm on six platforms (win32-arm64 has no

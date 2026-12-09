@@ -93,7 +93,7 @@ jobs:
       matrix:
         include:
           # Linux is built on the oldest runners there are, so that the binary
-          # asks for glibc 2.35 and no later (Ubuntu 22.04, Debian 12 on).
+          # asks for an old glibc: 2.34 (Ubuntu 22.04, Debian 12, RHEL 9 on).
           - { key: linux-x64, host: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { key: linux-arm64, host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           # macOS is cross-built from Linux with cargo-zigbuild, as _build.yml

@@ -12,9 +12,11 @@ The `otoji` command is the native otoji binary (Rust), the same CLI as
 `cargo install otoji`: `listen`, `devices`, `mic`, `kws`, `file`, `server`,
 `signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
 speech recognition. The package installs the build for your platform: Linux, macOS
-and Windows on x64, Linux and macOS on arm64. On Linux it needs glibc 2.35 or
-later (Ubuntu 22.04, Debian 12 and later) and the ALSA library
-(`libasound.so.2`: the `libasound2` or `alsa-lib` package).
+and Windows on x64, Linux and macOS on arm64. On Linux it needs glibc 2.34 or
+later (Ubuntu 22.04, Debian 12, RHEL 9 and later), OpenSSL 3 (`libssl.so.3`)
+and the ALSA library (`libasound.so.2`: the `libasound2` or `alsa-lib`
+package); where one of them is missing, no `otoji` command starts, `otoji
+node` included.
 
 `otoji node` and `otoji gdoc` are the package's JavaScript (Node 22+ or Bun),
 and so is every command line the binary does not know as its own, such as a
