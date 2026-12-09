@@ -93,7 +93,8 @@ jobs:
       matrix:
         include:
           # Linux is built on the oldest runners there are, so that the binary
-          # asks for an old glibc: 2.34 (Ubuntu 22.04, Debian 12, RHEL 9 on).
+          # asks for an old glibc: 2.34. Its libstdc++ is GCC 12's
+          # (GLIBCXX_3.4.30): Ubuntu 22.04, Debian 12, Fedora 36 on; not RHEL 9.
           - { key: linux-x64, host: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { key: linux-arm64, host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           # macOS is cross-built from Linux with cargo-zigbuild, as _build.yml
@@ -185,6 +186,8 @@ jobs:
           ldd "native/$KEY/otoji"
           echo "glibc versions asked for:"
           objdump -T "native/$KEY/otoji" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+          echo "libstdc++ versions asked for:"
+          readelf -V "native/$KEY/otoji" | grep -oE '(GLIBCXX|CXXABI)_[0-9.]+' | sort -uV | tail -3
 
       # (OTOJI_REBUILDING: a binary that finds the checkout it was built from
       # rebuilds itself when the sources look newer; see maybe_rebuild_and_reexec.)

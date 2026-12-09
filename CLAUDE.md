@@ -53,9 +53,10 @@ full build+publish cycles/day):
 **The npm `otoji`** (native CLI) goes through the rustify pipeline
 (<https://github.com/snomiao/rustify>, `docs/npm-distribution.md`):
 `rust-npm-release.yml` builds the `otoji` binary for linux-x64/arm64 (gnu, on
-ubuntu-22.04 runners: the binary asks for glibc 2.34, `libasound.so.2` and
-`libssl.so.3`), darwin-x64/arm64 (cargo-zigbuild) and
-win32-x64, then rustify's `rust-npm-build.yml` (`prebuilt: true`) packs them
+ubuntu-22.04 runners: the binary asks for glibc 2.34, GCC 12's
+`libstdc++.so.6` (`GLIBCXX_3.4.30`), `libasound.so.2` and `libssl.so.3`),
+darwin-x64/arm64 (cargo-zigbuild) and win32-x64 (needs the MSVC runtime,
+`VCRUNTIME140.dll`/`VCRUNTIME140_1.dll`), then rustify's `rust-npm-build.yml` (`prebuilt: true`) packs them
 with `cli/` into `otoji@<v>` + `otoji@<v>-<platform>`, runs `cli/parity.json`
 and install-tests with bun, npm and pnpm on six platforms (win32-arm64 has no
 sherpa-onnx build: there the package runs `otoji-node.mjs`). It runs on PRs

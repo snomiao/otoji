@@ -13,10 +13,14 @@ The `otoji` command is the native otoji binary (Rust), the same CLI as
 `signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
 speech recognition. The package installs the build for your platform: Linux, macOS
 and Windows on x64, Linux and macOS on arm64. On Linux it needs glibc 2.34 or
-later (Ubuntu 22.04, Debian 12, RHEL 9 and later), OpenSSL 3 (`libssl.so.3`)
-and the ALSA library (`libasound.so.2`: the `libasound2` or `alsa-lib`
-package); where one of them is missing, no `otoji` command starts, `otoji
-node` included.
+later and the C++ library of GCC 12 or later (`libstdc++.so.6` with
+`GLIBCXX_3.4.30`): Ubuntu 22.04, Debian 12, Fedora 36 and later, but not RHEL 9
+and its rebuilds or Amazon Linux 2023, whose `libstdc++` is GCC 11's. It also
+needs OpenSSL 3 (`libssl.so.3`) and the ALSA library (`libasound.so.2`: the
+`libasound2` or `alsa-lib` package), and it does not run on musl (Alpine) or
+Android. On Windows it needs the Microsoft Visual C++ Redistributable
+(`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`). Where one of them is missing, no
+`otoji` command starts, `otoji node` included.
 
 `otoji node` and `otoji gdoc` are the package's JavaScript (Node 22+ or Bun),
 and so is every command line the binary does not know as its own, such as a
