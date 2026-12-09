@@ -14,6 +14,16 @@ name: release
 #      version field to the released version, and runs `npm publish
 #      --provenance` for each `@otoji/core-<triple>` plus the umbrella
 #      `@otoji/core` package via OIDC trusted publishing.
+#   5. Beside 3 and 4, the npm package `otoji` (cli/) — the native `otoji`
+#      binary for five platforms, which hands `otoji node` / `otoji gdoc` to
+#      cli/otoji-node.mjs — is built, packed and install-tested by
+#      rust-npm-release.yml (the rustify pipeline), published by `cli-publish`
+#      (platform builds first, then the package users install), and installed
+#      from npm once more on every platform by `cli-verify`.
+#
+# `workflow_dispatch` with `rehearse` builds, packs and install-tests the npm
+# `otoji` at 0.0.0-rehearsal.<run number> and does nothing else: no release
+# PR, no crate, no tag, nothing published.
 #
 # Required secrets:
 #   - CARGO_REGISTRY_TOKEN  (crates.io publish, used by release-plz)
@@ -46,6 +56,10 @@ on:
         description: "Merge the open release PR and publish immediately (don't wait for the daily schedule)"
         type: boolean
         default: false
+      rehearse:
+        description: "Only build, pack and install-test the npm `otoji` (native CLI) at 0.0.0-rehearsal.<run>: no release PR, crate, tag or publish"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -61,15 +75,18 @@ jobs:
   release-plz:
     name: release-plz (crates.io)
     if: |
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
-      || github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch'
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        || github.event_name == 'schedule'
+        || github.event_name == 'workflow_dispatch'
+      ) && !inputs.rehearse
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     outputs:
       released_version: ${{ steps.released.outputs.version }}
+      npm_version: ${{ steps.npm-version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,11 +142,27 @@ jobs:
           echo "Released version: '${version:-<none>}'"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # The version the npm packages get: the one just released, or on a
+      # `force_npm` dispatch the latest tag, as the publish job below does.
+      - id: npm-version
+        name: Version for npm
+        env:
+          RELEASED: ${{ steps.released.outputs.version }}
+          FORCE_NPM: ${{ github.event_name == 'workflow_dispatch' && inputs.force_npm }}
+        run: |
+          set -euo pipefail
+          version="$RELEASED"
+          if [ -z "$version" ] && [ "$FORCE_NPM" = true ]; then
+            version=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)
+          fi
+          echo "npm version: '${version:-<none>}'"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   # ─── Step 2: cross-platform napi build (reusable matrix) ─────────────
   build:
     needs: release-plz
     if: |
-      always() && (
+      always() && !inputs.rehearse && (
         (needs.release-plz.result == 'success' && needs.release-plz.outputs.released_version != '')
         || (github.event_name == 'workflow_dispatch' && inputs.force_npm)
       )
@@ -139,7 +172,7 @@ jobs:
   publish:
     name: publish to npm
     needs: [release-plz, build]
-    if: always() && needs.build.result == 'success'
+    if: always() && needs.build.result == 'success' && !inputs.rehearse
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -160,8 +193,11 @@ jobs:
       # the needed devDependencies install first, so tolerate the failure.
       - run: bun install --no-optional || true
 
+      # Only the napi builds: the run also holds the npm `otoji`'s
+      # (native-*, npm-dist), which are not for these packages.
       - uses: actions/download-artifact@v4
         with:
+          pattern: bindings-*
           path: artifacts
 
       - name: Sync versions to released_version
@@ -189,14 +225,8 @@ jobs:
               pkg.optionalDependencies[k] = v;
             }
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-            // Standalone `otoji` CLI launcher (zero-dep stdio bridge) rides the
-            // same version line.
-            const cliPath = "cli/package.json";
-            if (fs.existsSync(cliPath)) {
-              const cli = JSON.parse(fs.readFileSync(cliPath, "utf8"));
-              cli.version = v;
-              fs.writeFileSync(cliPath, JSON.stringify(cli, null, 2) + "\n");
-            }
+            // The npm `otoji` (cli/) rides the same version line; the
+            // cli-build job below stamps and packs it.
           '
 
       - name: Lay out per-platform npm/<triple>/ dirs
@@ -226,8 +256,8 @@ jobs:
       # ("napi prepublish -t npm && npm run build:release") would otherwise try
       # to re-publish the platform packages (403, already published this run) and
       # rebuild the Rust binary on this publish-only runner — which froze the
-      # umbrella at 0.1.1 while the sub-packages moved ahead. The sub-package and
-      # cli dirs have no lifecycle scripts, so the flag is a no-op for them.
+      # umbrella at 0.1.1 while the sub-packages moved ahead. The sub-package
+      # dirs have no lifecycle scripts, so the flag is a no-op for them.
       - name: Publish to npm with provenance
         run: |
           set -uo pipefail
@@ -249,5 +279,58 @@ jobs:
           }
           for dir in npm/*/; do publish "$dir" || fail=1; done
           publish .   || fail=1   # umbrella @otoji/core
-          publish cli || fail=1   # standalone `otoji` CLI launcher
+          # The npm `otoji` (cli/) is published by cli-publish below.
           exit $fail
+
+  # ─── Step 5: the npm `otoji` — the native CLI, through rustify ────────
+  # Five native builds, packed with cli/otoji-node.mjs, proven and
+  # install-tested on Linux, macOS and Windows (rust-npm-release.yml).
+  cli-build:
+    needs: release-plz
+    if: |
+      always() && (
+        (needs.release-plz.result == 'success' && needs.release-plz.outputs.npm_version != '')
+        || (github.event_name == 'workflow_dispatch' && inputs.rehearse)
+      )
+    uses: ./.github/workflows/rust-npm-release.yml
+    with:
+      version: ${{ needs.release-plz.outputs.npm_version || format('0.0.0-rehearsal.{0}', github.run_number) }}
+
+  # In this file, so that npm's trusted publisher for `otoji` names
+  # release.yml: each platform build (otoji@<v>-<platform>, dist-tag
+  # <platform>), then, once the registry serves them all, otoji@<v> (latest).
+  cli-publish:
+    name: publish otoji (native CLI) to npm
+    needs: [release-plz, cli-build]
+    if: always() && needs.cli-build.result == 'success' && !inputs.rehearse
+    runs-on: ubuntu-latest
+    # The action waits up to 10 minutes for the registry to serve the
+    # platform builds before it publishes the package users install.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  # The install test again, from the real registry, once it serves the release.
+  cli-verify:
+    needs: [cli-build, cli-publish]
+    if: always() && needs.cli-publish.result == 'success'
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: "[2] otoji node"
+      smoke-expect: "usage: otoji node <host/room/nodeId> [-d]"
+      smoke-env: |
+        OTOJI_SIGNAL=ws://192.0.2.1:9
+      smoke-extra: |
+        [native] otoji --version => ${{ needs.cli-build.outputs.version }} (built
+        [native] otoji --help => node  Bridge this terminal's stdio
+        [native] otoji listen --help => Capture from an input device
+        [native] otoji ls => !> usage
+        [2] [handback] otoji => usage: otoji node <host/room/nodeId> [-d]
+        [handback] otoji smoke-room => !> usage
+        [1] [handback] otoji gdoc --chrome ./no-such-chrome => no-such-chrome ENOENT
+      smoke-no-binary: |
+        [2] otoji node => usage: otoji node <host/room/nodeId> [-d]
+        [2] otoji --version => usage: otoji node <host/room/nodeId> [-d]

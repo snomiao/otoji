@@ -59,7 +59,14 @@ fallbacks** you can configure with your own keys, stored only in your browser.
 Resolution order for every component: **local in-process > local server >
 cloud API > disabled**. See [`docs/ROADMAP.md`](./docs/ROADMAP.md).
 
-## CLI: bridge a terminal into a graph
+## CLI
+
+`bun i -g otoji` (or `npm i -g otoji`, `cargo install otoji`) installs the
+native `otoji` command: `listen`, `transcribe`, `say`, `kws`, `server`,
+`signal`, … (`otoji --help`). The npm package also carries `otoji node` and
+`otoji gdoc`, which run its JavaScript ([`cli/`](./cli/README.md)).
+
+### Bridge a terminal into a graph
 
 The **CLI pipe** node bridges any terminal's stdio to the graph over the
 signaling relay (no WebRTC needed) — copy the command shown on the node:
@@ -95,7 +102,7 @@ await session.end();
 | `web/` | The otoji.org app — React Flow voice-graph editor, WebRTC mesh, on-device providers, plus a browser extension + userscript |
 | `signal/` | Cloudflare Worker + `RoomDurableObject` — presence, SDP/ICE relay, authoritative graph state |
 | `src/` | Rust core — SenseVoice ASR, VAD, TTS, LLM polish; `cpal`/`ratatui` desktop CLI; napi bindings |
-| `cli/otoji-node.mjs` | `otoji node` — the stdio↔graph bridge |
+| `cli/` | The npm `otoji` package: the native binary's packaging (`rustify` in `package.json`) and `otoji-node.mjs`, the `otoji node` stdio↔graph bridge and `otoji gdoc` |
 | `docs/` | Architecture rationale, RT-ASR/model benchmarks, roadmap |
 
 See [`TODO.md`](./TODO.md) for the distributed voice-graph design and milestone

@@ -1,7 +1,7 @@
 {
   "name": "otoji",
   "version": "0.1.43",
-  "description": "otoji CLI — bridge a terminal's stdio into an otoji voice graph at otoji.org. Zero-dep launcher: `npx otoji node <room>`.",
+  "description": "音字 — realtime speech ⇄ text. The native otoji CLI (listen, transcribe, say, kws, server, …), and the bridge from a terminal's stdio into an otoji voice graph at otoji.org: `npx otoji node <room>`.",
   "license": "MIT",
   "author": "snomiao <snomiao@gmail.com>",
   "homepage": "https://otoji.org",
@@ -16,11 +16,13 @@
   "keywords": [
     "otoji",
     "cli",
+    "asr",
+    "speech-to-text",
+    "tts",
     "stdio",
     "pipe",
     "voice",
     "transcript",
-    "speech-to-text",
     "webrtc"
   ],
   "type": "module",
@@ -34,5 +36,19 @@
   ],
   "engines": {
     "node": ">=22"
+  },
+  "rustify": {
+    "bins": {
+      "otoji": "otoji"
+    },
+    "mode": "hybrid",
+    "rootEnv": "OTOJI_PACKAGE_ROOT",
+    "platforms": [
+      "linux-x64",
+      "linux-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64"
+    ]
   }
 }

@@ -1,12 +1,33 @@
 # otoji
 
-> CLI bridge for **[otoji.org](https://otoji.org)** — wire any terminal's stdio
-> into a voice graph.
+> 音字 — realtime speech ⇄ text, and the CLI bridge for
+> **[otoji.org](https://otoji.org)**: wire any terminal's stdio into a voice graph.
 
-A zero-dependency launcher for the **CLI pipe** node. Text arriving at a pipe
-node in the graph is written to stdout (one line per message); each line you
-type (or pipe in) on stdin is sent into the graph's pipe node(s). It connects to
-the signaling relay over a plain WebSocket — no WebRTC, no native build.
+```bash
+bun i -g otoji     # or: npm i -g otoji, pnpm add -g otoji
+otoji --help
+```
+
+The `otoji` command is the native otoji binary (Rust), the same CLI as
+`cargo install otoji`: `listen`, `devices`, `mic`, `kws`, `file`, `server`,
+`signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
+speech recognition. The package installs the build for your platform: Linux, macOS
+and Windows on x64, Linux and macOS on arm64. On Linux it needs glibc 2.35 or
+later (Ubuntu 22.04, Debian 12 and later) and the ALSA library
+(`libasound.so.2`: the `libasound2` or `alsa-lib` package).
+
+`otoji node` and `otoji gdoc` are the package's JavaScript (Node 22+ or Bun),
+and so is every command line the binary does not know as its own, such as a
+bare room (`otoji my-room`) or no arguments at all: the binary hands them to
+`otoji-node.mjs` as they are. On Windows on arm64, which has no native build,
+`otoji` is that JavaScript alone, as before.
+
+## `otoji node` — bridge a terminal into a graph
+
+The **CLI pipe** node of the graph. Text arriving at a pipe node in the graph
+is written to stdout (one line per message); each line you type (or pipe in)
+on stdin is sent into the graph's pipe node(s). It connects to the signaling
+relay over a plain WebSocket — no WebRTC.
 
 ```bash
 # Copy the target from the pipe node in the graph (host/room/nodeId):

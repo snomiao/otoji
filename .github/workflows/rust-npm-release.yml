@@ -1,0 +1,253 @@
+# Builds the native `otoji` binary (src/main.rs) for the five platforms the
+# speech libraries ship for, packs it as the npm package `otoji` (cli/), and
+# checks on Linux, macOS and Windows, x64 and arm64, that `bun i -g otoji`,
+# `npm i -g otoji` and `pnpm add -g otoji` give a working `otoji` command:
+# answered by the binary for its own commands, and by cli/otoji-node.mjs for
+# `otoji node`, `otoji gdoc` and every other command line the JavaScript
+# answered before (src/npm.rs). Windows on arm64 has no build (sherpa-onnx
+# ships no library for it): there the package runs cli/otoji-node.mjs, as
+# today.
+#
+# It does not publish. release.yml calls it (workflow_call) to build a release
+# at the version release-plz published, and publishes from a job of its own:
+# npm's trusted publisher for `otoji` names release.yml, the workflow a
+# release starts from.
+#
+# The binaries are built here, not by the pipeline (`prebuilt: true`): they
+# need the prebuilt sherpa-onnx libraries, ALSA on Linux and the macOS SDK,
+# which the pipeline's musl/zig builds do not have. The pipeline packs them,
+# proves who answers what (cli/parity.json), and runs the install test.
+# It lives in https://github.com/snomiao/rustify (docs/npm-distribution.md).
+
+name: rust-npm-release
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "build.rs"
+      - "cli/**"
+      - ".github/workflows/rust-npm-release.yml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without a leading v (default: the version in Cargo.toml). Nothing is published."
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to build, without a leading v (default: the version in Cargo.toml)"
+        required: false
+        type: string
+      npm_tag:
+        description: "npm dist-tag the release is packed for"
+        required: false
+        default: latest
+        type: string
+    outputs:
+      version:
+        description: "The version that was built"
+        value: ${{ jobs.build.outputs.version }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version="$VERSION"
+          if [ -z "$version" ]; then
+            version="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')"
+          fi
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
+            echo "::error::'$version' is not a version npm and cargo both take"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building otoji $version"
+
+  # One artifact per platform, named as the pipeline wants it:
+  # native-<platform key>, the binary at its top level.
+  native:
+    name: native ${{ matrix.key }}
+    needs: version
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux is built on the oldest runners there are, so that the binary
+          # asks for glibc 2.35 and no later (Ubuntu 22.04, Debian 12 on).
+          - { key: linux-x64, host: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { key: linux-arm64, host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          # macOS is cross-built from Linux with cargo-zigbuild, as _build.yml
+          # builds @otoji/core: the image carries zig and the macOS SDK.
+          - { key: darwin-x64, host: ubuntu-latest, target: x86_64-apple-darwin, zig: true }
+          - { key: darwin-arm64, host: ubuntu-latest, target: aarch64-apple-darwin, zig: true }
+          - { key: win32-x64, host: windows-latest, target: x86_64-pc-windows-msvc }
+    env:
+      KEY: ${{ matrix.key }}
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # `otoji --version` prints the version npm installs.
+      - name: Stamp version
+        shell: bash
+        run: |
+          sed -i.bak -E "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          rm -f Cargo.toml.bak
+          grep -m1 '^version = ' Cargo.toml
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.zig }}
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build deps
+        if: runner.os == 'Linux' && !matrix.zig
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake clang libasound2-dev pkg-config
+
+      - name: Install Windows build deps
+        if: runner.os == 'Windows'
+        run: choco install -y cmake --installargs 'ADD_CMAKE_TO_PATH=System'
+        shell: pwsh
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.zig }}
+        with:
+          key: cli-${{ matrix.target }}
+
+      - name: Build
+        if: ${{ !matrix.zig }}
+        shell: bash
+        run: cargo build --release --target "$TARGET" --bin otoji
+
+      # Who answers which command line (src/npm.rs), against the real clap
+      # definitions. The release profile reuses what the build just compiled.
+      - name: Test the command-line routing
+        if: matrix.key == 'linux-x64'
+        run: cargo test --release --target "$TARGET" --bin otoji npm
+
+      - name: Build (cargo-zigbuild)
+        if: matrix.zig
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE":/io -w /io \
+            -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL=0 \
+            ghcr.io/rust-cross/cargo-zigbuild:latest \
+            bash -c "rustup target add $TARGET && cargo zigbuild --release --target $TARGET --bin otoji"
+
+      - name: Collect the binary
+        shell: bash
+        run: |
+          ext=""; case "$KEY" in win32-*) ext=".exe" ;; esac
+          mkdir -p "native/$KEY"
+          cp "target/$TARGET/release/otoji$ext" "native/$KEY/otoji$ext"
+          ls -la "native/$KEY"
+
+      # A cross build that silently produced a host binary would only show up
+      # on a user's machine.
+      - name: Check the binary format
+        if: runner.os == 'Linux'
+        run: |
+          case "$KEY" in
+            linux-x64) want="ELF 64-bit.*x86-64" ;;
+            linux-arm64) want="ELF 64-bit.*aarch64" ;;
+            darwin-x64) want="Mach-O 64-bit.*x86_64" ;;
+            darwin-arm64) want="Mach-O 64-bit.*arm64" ;;
+          esac
+          file "native/$KEY/otoji"
+          file "native/$KEY/otoji" | grep -Eq "$want" || { echo "::error::native/$KEY/otoji is not a $KEY binary"; exit 1; }
+
+      # What a Linux user's machine needs besides the binary.
+      - name: Shared libraries and glibc it asks for
+        if: runner.os == 'Linux' && !matrix.zig
+        run: |
+          ldd "native/$KEY/otoji"
+          echo "glibc versions asked for:"
+          objdump -T "native/$KEY/otoji" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+
+      # (OTOJI_REBUILDING: a binary that finds the checkout it was built from
+      # rebuilds itself when the sources look newer; see maybe_rebuild_and_reexec.)
+      - name: The binary starts and prints its version
+        if: ${{ !matrix.zig }}
+        shell: bash
+        env:
+          OTOJI_REBUILDING: "1"
+        run: |
+          ext=""; case "$KEY" in win32-*) ext=".exe" ;; esac
+          out="$("native/$KEY/otoji$ext" --version)"
+          echo "$out"
+          case "$out" in
+            *" $VERSION (built"*) ;;
+            *) echo "::error::otoji --version printed '$out', not $VERSION"; exit 1 ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.key }}
+          path: native/${{ matrix.key }}
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: [version, native]
+    uses: snomiao/rustify/.github/workflows/rust-npm-build.yml@releases/v1
+    with:
+      prebuilt: true
+      manifest: Cargo.toml
+      package: cli/package.json
+      version: ${{ needs.version.outputs.version }}
+      npm-tag: ${{ inputs.npm_tag || 'latest' }}
+      # Who answers what, on Linux x64, macOS arm64 and Windows x64, each with
+      # the binary built for it (cli/parity.json): the command lines handed
+      # back behave as `node cli/otoji-node.mjs` does, and exactly the cases
+      # marked so reach the JavaScript.
+      parity-platforms: '["linux-x64", "darwin-arm64", "win32-x64"]'
+      parity: >-
+        node "$RUSTIFY_PARITY" --cases cli/parity.json --filter js/
+        --ts "node cli/otoji-node.mjs"
+        --rs "env OTOJI_PACKAGE_ROOT=$GITHUB_WORKSPACE/cli $RUSTIFY_BIN_DIR/otoji"
+        && node "$RUSTIFY_PARITY" --cases cli/parity.json
+        --rs "$RUSTIFY_BIN_DIR/otoji" --handback OTOJI_PACKAGE_ROOT=otoji-node.mjs
+      # The first command is one whose answer is the same whoever gives it:
+      # the binary hands `otoji node` to the JavaScript, and on Windows arm64,
+      # which has no build, the JavaScript answers it directly. It prints its
+      # usage line and exits 2, without connecting anywhere.
+      smoke: "[2] otoji node"
+      smoke-expect: "usage: otoji node <host/room/nodeId> [-d]"
+      # A bridge started by a line below goes nowhere: 192.0.2.1 is an address
+      # for documentation, and stdin ends at once, which ends the bridge.
+      smoke-env: |
+        OTOJI_SIGNAL=ws://192.0.2.1:9
+      smoke-extra: |
+        [native] otoji --version => ${{ needs.version.outputs.version }} (built
+        [native] otoji --help => node  Bridge this terminal's stdio
+        [native] otoji listen --help => Capture from an input device
+        [native] otoji ls => !> usage
+        [2] [handback] otoji => usage: otoji node <host/room/nodeId> [-d]
+        [handback] otoji smoke-room => !> usage
+        [1] [handback] otoji gdoc --chrome ./no-such-chrome => no-such-chrome ENOENT
+      # With the platform package left out, the JavaScript answers, as today.
+      smoke-no-binary: |
+        [2] otoji node => usage: otoji node <host/room/nodeId> [-d]
+        [2] otoji --version => usage: otoji node <host/room/nodeId> [-d]
