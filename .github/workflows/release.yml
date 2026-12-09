@@ -94,6 +94,17 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
 
+      # release-pr runs cargo-semver-checks (release-plz.toml: semver_check),
+      # which builds the crate's rustdoc, build scripts included: alsa-sys
+      # needs ALSA's pkg-config file, sherpa-onnx-sys cmake and clang, as in
+      # ci.yml's lint job. Without them every run since 2026-10-15 stopped
+      # here ("failed to run custom build command for `alsa-sys`"), and
+      # nothing was released.
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake clang libasound2-dev pkg-config
+
       - id: release-pr
         uses: release-plz/action@v0.5
         with:
