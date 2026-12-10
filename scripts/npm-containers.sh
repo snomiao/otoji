@@ -64,11 +64,12 @@ check() {
     *) echo "  FAIL: the output does not say '$text'"; fail=1 ;;
   esac
 }
+# (os-release sets VERSION, among others: the version under test is OTOJI_VERSION.)
 . /etc/os-release
 echo "== $PRETTY_NAME, $(uname -m), node $(node --version), bun: $(command -v bun || echo none)"
-npm i -g "otoji@$VERSION" --registry "$REGISTRY" --no-audit --no-fund > /tmp/install.log 2>&1 || {
+npm i -g "otoji@$OTOJI_VERSION" --registry "$REGISTRY" --no-audit --no-fund > /tmp/install.log 2>&1 || {
   cat /tmp/install.log
-  echo "  FAIL: npm i -g otoji@$VERSION"
+  echo "  FAIL: npm i -g otoji@$OTOJI_VERSION"
   exit 1
 }
 root="$(npm root -g)/otoji"
@@ -104,7 +105,7 @@ case "$ID" in
       check 127 "libasound.so.2" otoji --version
       echo "-- installing libasound2 and libssl3"
       apt-get update -qq > /dev/null && apt-get install -y -qq --no-install-recommends libasound2 libssl3 > /dev/null
-      check 0 "otoji $VERSION (built" otoji --version
+      check 0 "otoji $OTOJI_VERSION (built" otoji --version
       check 0 "Capture from an input device" otoji listen --help
       check 2 "usage: otoji node <host/room/nodeId> [-d]" otoji node --help
     fi
@@ -121,7 +122,7 @@ for image in "${images[@]}"; do
   echo
   echo "=== $image"
   docker run --rm --network host \
-    -e VERSION="$version" -e REGISTRY="$url" \
+    -e OTOJI_VERSION="$version" -e REGISTRY="$url" \
     -e OTOJI_SIGNAL=ws://192.0.2.1:9 \
     "$image" sh -c "$inside" || { echo "FAILED: $image"; status=1; }
 done
