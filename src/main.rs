@@ -10,6 +10,7 @@
 
 // rustify's hand-back helper (v8), as the template has it: rustfmt and clippy
 // are kept off it so that a newer version can be copied over it unchanged.
+// front/ (the npm package's `otoji` command) includes the same file.
 #[rustfmt::skip]
 #[allow(clippy::all)]
 mod js_fallback;
@@ -17,7 +18,7 @@ mod npm;
 mod tui;
 
 use anyhow::{Context, Result};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use otoji::asr::{
     iflytek_rtasr::{IflytekRtasr, IflytekRtasrConfig},
     sensevoice::{SenseVoice, SenseVoiceConfig},
@@ -51,6 +52,9 @@ mod signal_relay;
 #[derive(Parser)]
 #[command(
     name = "otoji",
+    // Usage lines say `otoji` however the binary was started: the npm
+    // package ships it as `otoji-full` (front/ starts it).
+    bin_name = "otoji",
     about = "音字 — realtime speech ⇄ text",
     version = env!("OTOJI_LONG_VERSION"),
     after_help = "Commands of the npm package (npm i -g otoji), run by its JavaScript:\n  \
@@ -669,12 +673,14 @@ fn walkdir(dir: &std::path::Path, threshold: &std::time::SystemTime) -> bool {
 }
 
 fn main() -> Result<()> {
-    // Installed from npm, this binary is the `otoji` command, and the command
-    // lines its JavaScript answered (`otoji node …`, `otoji gdoc …`, a bare
-    // room) still go to cli/otoji-node.mjs: before anything below can change
-    // what that script would see. See src/npm.rs.
+    // The command lines the npm package's JavaScript answered (`otoji node …`,
+    // `otoji gdoc …`, a bare room) go to cli/otoji-node.mjs before anything
+    // below can change what that script would see. From npm, the front
+    // (front/) has routed them already and starts this binary only for its
+    // own commands; this is for the binary started any other way. See
+    // src/npm.rs.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    match npm::route(&args, &npm::native_names(&Cli::command())) {
+    match npm::route(&args, npm::NATIVE_NAMES) {
         // From a binary without its npm package, `run` says it has none.
         npm::Route::JsCommand => js_fallback::run(npm::JS_ENTRY),
         npm::Route::JsBridge if js_fallback::package_root().is_some() => {
@@ -2383,12 +2389,38 @@ async fn ensure_ollama_model(base_url: &str, model: &str) {
 #[cfg(test)]
 mod npm_tests {
     use super::*;
+    use clap::CommandFactory;
+
+    /// The names the command line `command` takes as a subcommand: each
+    /// subcommand's name and aliases, and `help`.
+    fn native_names(command: &clap::Command) -> Vec<String> {
+        let mut names = vec!["help".to_string()];
+        for sub in command.get_subcommands() {
+            names.push(sub.get_name().to_string());
+            names.extend(sub.get_all_aliases().map(str::to_string));
+        }
+        names
+    }
+
+    /// The front routes by `npm::NATIVE_NAMES`, having no clap: it has to be
+    /// what clap takes, no more and no less.
+    #[test]
+    fn the_native_names_are_claps() {
+        let mut clap_names = native_names(&Cli::command());
+        let mut listed: Vec<String> = npm::NATIVE_NAMES
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        clap_names.sort();
+        listed.sort();
+        assert_eq!(listed, clap_names);
+    }
 
     /// The commands the npm package's `otoji` brings natively (docs/otoji.md
     /// in rustify), and the two its JavaScript keeps.
     #[test]
     fn the_binary_has_its_commands_and_no_node_or_gdoc() {
-        let names = npm::native_names(&Cli::command());
+        let names = native_names(&Cli::command());
         for command in [
             "listen",
             "devices",
@@ -2417,10 +2449,9 @@ mod npm_tests {
 
     #[test]
     fn node_and_gdoc_go_to_the_javascript_and_the_commands_do_not() {
-        let names = npm::native_names(&Cli::command());
         let route = |args: &[&str]| {
             let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-            npm::route(&args, &names)
+            npm::route(&args, npm::NATIVE_NAMES)
         };
         assert_eq!(route(&["node", "my-room"]), npm::Route::JsCommand);
         assert_eq!(route(&["gdoc"]), npm::Route::JsCommand);

@@ -1,23 +1,28 @@
 //! Which command lines the npm package's JavaScript answers.
 //!
-//! The npm package `otoji` installs this binary as its `otoji` command,
-//! through the rustify pipeline (<https://github.com/snomiao/rustify>). Until
-//! then that command was `cli/otoji-node.mjs`. It answers `otoji gdoc …` with
-//! the Google Docs bridge, and reads every other command line as
-//! `otoji node …`: a room to bridge stdio into, else `$OTOJI_ROOM`, else its
-//! usage line. Those command lines still go to it, as they are, before this
-//! binary does anything else (load a `.env` file, install signal handlers,
-//! start the async runtime): `js_fallback::run` starts the script with the
+//! The npm package `otoji` installs a small front binary (front/, which
+//! includes this file) as its `otoji` command, through the rustify pipeline
+//! (<https://github.com/snomiao/rustify>), and this crate's binary beside it
+//! as `otoji-full`. Until then that command was `cli/otoji-node.mjs`. It
+//! answers `otoji gdoc …` with the Google Docs bridge, and reads every other
+//! command line as `otoji node …`: a room to bridge stdio into, else
+//! `$OTOJI_ROOM`, else its usage line. Those command lines still go to it, as
+//! they are, before either binary does anything else (load a `.env` file,
+//! install signal handlers, start the async runtime, load the audio and
+//! speech libraries): `js_fallback::run` starts the script with the
 //! arguments and the environment this process was given.
 //!
-//! The binary answers a command line itself when its first word is one of
-//! its subcommands, an alias of one, `help`, or `-h`, `--help`, `-V` or
-//! `--version`. The script read those as a room to bridge into (or, for a
-//! flag, printed its usage line): they are what the native binary brings.
+//! A binary answers a command line itself when its first word is one of the
+//! full binary's subcommands, an alias of one, `help`, or `-h`, `--help`,
+//! `-V` or `--version` (the front starts the full binary for it). The script
+//! read those as a room to bridge into (or, for a flag, printed its usage
+//! line): they are what the native binary brings.
 //!
-//! Without an npm package around it (`cargo install otoji`) the binary
+//! Without an npm package around it (`cargo install otoji`) the full binary
 //! answers everything as before, except `otoji node` and `otoji gdoc`, which
 //! say that they come with the npm package.
+//!
+//! Only std: the front, which loads where node does, has no other crate.
 
 use std::ffi::OsString;
 
@@ -25,12 +30,36 @@ use std::ffi::OsString;
 /// root (`cli/` in this repository).
 pub const JS_ENTRY: &str = "otoji-node.mjs";
 
-/// The commands only the JavaScript has. The binary has no subcommand of
-/// these names (a test below holds it to that).
+/// The commands only the JavaScript has. The full binary has no subcommand
+/// of these names (a test in src/main.rs holds it to that).
 pub const JS_COMMANDS: [&str; 2] = ["node", "gdoc"];
 
 /// The options the binary answers at the top level (clap's).
 const NATIVE_FLAGS: [&str; 4] = ["-h", "--help", "-V", "--version"];
+
+/// The names the full binary takes as a subcommand: each subcommand's name
+/// and aliases, and `help`. A test in src/main.rs holds this to the clap
+/// definitions, so that the front, which has no clap, routes as the full
+/// binary does.
+pub const NATIVE_NAMES: &[&str] = &[
+    "help",
+    "listen",
+    "l",
+    "devices",
+    "mic",
+    "kws",
+    "wake",
+    "file",
+    "server",
+    "signal",
+    "transcribe",
+    "say",
+    "speak",
+    "ls",
+    "list",
+    "read",
+    "r",
+];
 
 /// Who answers a command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,29 +75,18 @@ pub enum Route {
 
 /// Who answers the command line `args` (without the program's name) of a
 /// binary whose subcommands are called `native` (names and aliases).
-pub fn route(args: &[OsString], native: &[String]) -> Route {
+pub fn route(args: &[OsString], native: &[&str]) -> Route {
     // No arguments, or a first one that is not UTF-8: the JavaScript's.
     let Some(first) = args.first().and_then(|arg| arg.to_str()) else {
         return Route::JsBridge;
     };
     if JS_COMMANDS.contains(&first) {
         Route::JsCommand
-    } else if NATIVE_FLAGS.contains(&first) || native.iter().any(|name| name == first) {
+    } else if NATIVE_FLAGS.contains(&first) || native.contains(&first) {
         Route::Native
     } else {
         Route::JsBridge
     }
-}
-
-/// The names the command line `command` takes as a subcommand: each
-/// subcommand's name and aliases, and `help`.
-pub fn native_names(command: &clap::Command) -> Vec<String> {
-    let mut names = vec!["help".to_string()];
-    for sub in command.get_subcommands() {
-        names.push(sub.get_name().to_string());
-        names.extend(sub.get_all_aliases().map(str::to_string));
-    }
-    names
 }
 
 #[cfg(test)]
@@ -79,11 +97,8 @@ mod tests {
         args.iter().map(OsString::from).collect()
     }
 
-    fn names() -> Vec<String> {
-        ["help", "listen", "l", "ls", "list"]
-            .iter()
-            .map(|name| name.to_string())
-            .collect()
+    fn names() -> &'static [&'static str] {
+        &["help", "listen", "l", "ls", "list"]
     }
 
     #[test]
@@ -94,7 +109,7 @@ mod tests {
             &["gdoc"],
             &["gdoc", "--port", "8992"],
         ] {
-            assert_eq!(route(&words(args), &names()), Route::JsCommand, "{args:?}");
+            assert_eq!(route(&words(args), names()), Route::JsCommand, "{args:?}");
         }
     }
 
@@ -113,7 +128,7 @@ mod tests {
             &["--version"],
             &["--version", "my-room"],
         ] {
-            assert_eq!(route(&words(args), &names()), Route::Native, "{args:?}");
+            assert_eq!(route(&words(args), names()), Route::Native, "{args:?}");
         }
     }
 
@@ -130,7 +145,19 @@ mod tests {
             &["--"],
             &[""],
         ] {
-            assert_eq!(route(&words(args), &names()), Route::JsBridge, "{args:?}");
+            assert_eq!(route(&words(args), names()), Route::JsBridge, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn every_native_name_is_native_and_none_is_the_javascripts() {
+        for name in NATIVE_NAMES {
+            assert!(!JS_COMMANDS.contains(name), "{name}");
+            assert_eq!(
+                route(&words(&[name]), NATIVE_NAMES),
+                Route::Native,
+                "{name}"
+            );
         }
     }
 
@@ -139,6 +166,6 @@ mod tests {
     fn a_first_word_that_is_not_utf8_is_read_as_a_bridge() {
         use std::os::unix::ffi::OsStringExt;
         let args = vec![OsString::from_vec(b"list\xff".to_vec())];
-        assert_eq!(route(&args, &names()), Route::JsBridge);
+        assert_eq!(route(&args, names()), Route::JsBridge);
     }
 }
