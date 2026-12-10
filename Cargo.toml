@@ -10,7 +10,7 @@ description = "音字 — realtime speech ⇄ text. SenseVoice / iFlytek ASR + T
 readme = "README.md"
 keywords = ["asr", "speech", "tts", "realtime", "sensevoice"]
 categories = ["command-line-utilities", "multimedia::audio"]
-exclude = ["*.pcm", "test_*.md", "16k_*.md", "docs/", "scripts/"]
+exclude = ["*.pcm", "test_*.md", "16k_*.md", "docs/", "scripts/", "front/"]
 
 [lib]
 name = "otoji"

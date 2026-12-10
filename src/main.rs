@@ -8,6 +8,13 @@
 //! Auth: set IFLYTEK_APP_ID / IFLYTEK_API_KEY (and TTS_* for `speak`).
 //! Polish: set ANTHROPIC_API_KEY to enable LLM tidy-up of finals.
 
+// rustify's hand-back helper (v8), as the template has it: rustfmt and clippy
+// are kept off it so that a newer version can be copied over it unchanged.
+// front/ (the npm package's `otoji` command) includes the same file.
+#[rustfmt::skip]
+#[allow(clippy::all)]
+mod js_fallback;
+mod npm;
 mod tui;
 
 use anyhow::{Context, Result};
@@ -45,8 +52,14 @@ mod signal_relay;
 #[derive(Parser)]
 #[command(
     name = "otoji",
+    // Usage lines say `otoji` however the binary was started: the npm
+    // package ships it as `otoji-full` (front/ starts it).
+    bin_name = "otoji",
     about = "音字 — realtime speech ⇄ text",
     version = env!("OTOJI_LONG_VERSION"),
+    after_help = "Commands of the npm package (npm i -g otoji), run by its JavaScript:\n  \
+                  node  Bridge this terminal's stdio into an otoji graph: otoji node <host/room/nodeId> [-d]\n  \
+                  gdoc  Realtime Google Docs bridge for the web app's Google Doc node",
 )]
 struct Cli {
     #[command(subcommand)]
@@ -659,8 +672,26 @@ fn walkdir(dir: &std::path::Path, threshold: &std::time::SystemTime) -> bool {
     false
 }
 
+fn main() -> Result<()> {
+    // The command lines the npm package's JavaScript answered (`otoji node …`,
+    // `otoji gdoc …`, a bare room) go to cli/otoji-node.mjs before anything
+    // below can change what that script would see. From npm, the front
+    // (front/) has routed them already and starts this binary only for its
+    // own commands; this is for the binary started any other way. See
+    // src/npm.rs.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match npm::route(&args, npm::NATIVE_NAMES) {
+        // From a binary without its npm package, `run` says it has none.
+        npm::Route::JsCommand => js_fallback::run(npm::JS_ENTRY),
+        npm::Route::JsBridge if js_fallback::package_root().is_some() => {
+            js_fallback::run(npm::JS_ENTRY)
+        }
+        _ => cli_main(),
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn cli_main() -> Result<()> {
     // Load .env / .env.local (manifest dir, then cwd). Silent if absent.
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let _ = dotenvy::from_path(manifest.join(".env.local"));
@@ -2353,4 +2384,104 @@ async fn ensure_ollama_model(base_url: &str, model: &str) {
         .stderr(std::process::Stdio::null())
         .status()
         .await;
+}
+
+#[cfg(test)]
+mod npm_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The names the command line `command` takes as a subcommand: each
+    /// subcommand's name and aliases, and `help`.
+    fn native_names(command: &clap::Command) -> Vec<String> {
+        let mut names = vec!["help".to_string()];
+        for sub in command.get_subcommands() {
+            names.push(sub.get_name().to_string());
+            names.extend(sub.get_all_aliases().map(str::to_string));
+        }
+        names
+    }
+
+    /// The front routes by `npm::NATIVE_NAMES`, having no clap: it has to be
+    /// what clap takes, no more and no less.
+    #[test]
+    fn the_native_names_are_claps() {
+        let mut clap_names = native_names(&Cli::command());
+        let mut listed: Vec<String> = npm::NATIVE_NAMES
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        clap_names.sort();
+        listed.sort();
+        assert_eq!(listed, clap_names);
+    }
+
+    /// The commands the npm package's `otoji` brings natively (docs/otoji.md
+    /// in rustify), and the two its JavaScript keeps.
+    #[test]
+    fn the_binary_has_its_commands_and_no_node_or_gdoc() {
+        let names = native_names(&Cli::command());
+        for command in [
+            "listen",
+            "devices",
+            "mic",
+            "kws",
+            "file",
+            "server",
+            "signal",
+            "transcribe",
+            "say",
+            "ls",
+            "read",
+        ] {
+            assert!(
+                names.iter().any(|name| name == command),
+                "{command} in {names:?}"
+            );
+        }
+        for command in npm::JS_COMMANDS {
+            assert!(
+                !names.iter().any(|name| name == command),
+                "{command} in {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn node_and_gdoc_go_to_the_javascript_and_the_commands_do_not() {
+        let route = |args: &[&str]| {
+            let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            npm::route(&args, npm::NATIVE_NAMES)
+        };
+        assert_eq!(route(&["node", "my-room"]), npm::Route::JsCommand);
+        assert_eq!(route(&["gdoc"]), npm::Route::JsCommand);
+        assert_eq!(route(&[]), npm::Route::JsBridge);
+        assert_eq!(route(&["my-room"]), npm::Route::JsBridge);
+        for native in [
+            "listen",
+            "l",
+            "kws",
+            "wake",
+            "say",
+            "speak",
+            "ls",
+            "list",
+            "read",
+            "r",
+            "help",
+            "--version",
+        ] {
+            assert_eq!(route(&[native]), npm::Route::Native, "{native}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_the_javascript_commands() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(
+            help.contains("node  Bridge this terminal's stdio"),
+            "{help}"
+        );
+        assert!(help.contains("gdoc  Realtime Google Docs bridge"), "{help}");
+    }
 }

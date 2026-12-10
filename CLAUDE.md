@@ -22,9 +22,19 @@ This repo uses **bun** for local install/build, **not npm**.
 - napi bindings ship as **`@otoji/core`** (umbrella) + per-triple
   `@otoji/core-<triple>` subpackages. Umbrella `main.js` is a hand-written
   fallback wrapper that requires the napi-generated `index.js` loader.
-- `cli/` — standalone **zero-dep `otoji` CLI** (`bin otoji` → `otoji-node.mjs`),
-  a stdio↔graph bridge over the signaling WebSocket. Published as the bare
-  `otoji` npm package so `npx otoji node <room>` works.
+- `cli/` — the bare **`otoji` npm package**: the native `otoji` CLI (built
+  by `rust-npm-release.yml`, one platform package per target) plus
+  `otoji-node.mjs`, the zero-dep stdio↔graph bridge over the signaling
+  WebSocket. The npm command `otoji` is the **front** (`front/`, a crate of
+  its own, std only, not published): a static binary that hands `otoji node`,
+  `otoji gdoc` and every command line the CLI does not know as its own to that
+  script (`src/npm.rs`, `src/js_fallback.rs`, both included by path), and
+  starts the full binary, shipped beside it as `otoji-full`, for the rest. So
+  `npx otoji node <room>` needs only node, wherever the full binary cannot
+  load. `cli/parity.json` proves which command lines go where. Keep
+  `npm::NATIVE_NAMES` equal to the clap subcommands and aliases (a test in
+  `src/main.rs` checks it). `cargo install otoji` still installs the full
+  binary as `otoji`.
 - `web/` (React Flow app), `signal/` (Cloudflare Worker + Durable Object).
 
 ## Release & publishing
@@ -45,6 +55,30 @@ full build+publish cycles/day):
   admin rights on the token; a plain `gh` token may get HTTP 403).
 - Conventional commits drive bumps: `feat`=minor, `fix`=patch; `docs/chore/ci`
   appear in the changelog but don't bump.
+
+**The npm `otoji`** (native CLI) goes through the rustify pipeline
+(<https://github.com/snomiao/rustify>, `docs/npm-distribution.md`):
+`rust-npm-release.yml` builds the full `otoji` binary for linux-x64/arm64
+(gnu, on ubuntu-22.04 runners: it asks for glibc 2.34, GCC 12's
+`libstdc++.so.6` (`GLIBCXX_3.4.30`), `libasound.so.2` and `libssl.so.3`),
+darwin-x64/arm64 (cargo-zigbuild) and win32-x64 (needs the MSVC runtime,
+`VCRUNTIME140.dll`/`VCRUNTIME140_1.dll`), and the front for each (static musl
+on Linux, `+crt-static` on Windows: it needs none of that). Each platform
+package holds `bin/otoji` (the front) and `bin/otoji-full` (`rustify.extra`).
+Then rustify's `rust-npm-build.yml` (`prebuilt: true`) packs them
+with `cli/` into `otoji@<v>` + `otoji@<v>-<platform>`, runs `cli/parity.json`
+and install-tests with bun, npm and pnpm on six platforms (win32-arm64 has no
+sherpa-onnx build: there the package runs `otoji-node.mjs`), and the
+`containers` job (`scripts/npm-containers.sh`) installs it with npm in
+node:22-bookworm-slim (no ALSA), node:22-bullseye-slim (glibc 2.31) and
+node:22-alpine, where `otoji node` has to work. It runs on PRs that touch
+`src/`, `front/`, `Cargo.toml`, `build.rs` or `cli/`. In `release.yml`,
+`cli-build` calls it at the released version, `cli-publish` publishes
+(rustify's `actions/publish`: platform builds first, then the main package,
+OIDC, so npm's trusted publisher for `otoji` keeps naming `release.yml`), and
+`cli-verify` installs it from npm on six platforms. Rehearse without
+publishing: `gh workflow run release.yml -f rehearse=true` (builds
+`0.0.0-rehearsal.<run>`; no release-plz, no publish).
 
 **`_build.yml`** is the reusable napi matrix (5 targets incl. native
 `ubuntu-24.04-arm` for aarch64-linux). It also has `workflow_dispatch` so you can
@@ -91,7 +125,8 @@ for p in "" -darwin-arm64 -darwin-x64 -linux-x64-gnu -linux-arm64-gnu -win32-x64
 npm view otoji version            # the CLI
 ```
 All `@otoji/core*` versions (incl. the umbrella) should match. `otoji` rides the
-same version line.
+same version line; `npm view otoji dist-tags` also lists one dist-tag per
+platform build (`linux-x64`, …, each `<v>-<platform>`).
 
 ## CI cost
 

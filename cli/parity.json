@@ -1,0 +1,60 @@
+{
+  "//": [
+    "Which command lines of the npm `otoji` command the native binary answers, and which it hands to otoji-node.mjs (src/npm.rs).",
+    "Cases named js/... are handed back: run against `node cli/otoji-node.mjs` and against the binary (with --filter js/), they must behave the same.",
+    "Cases named native/... are the binary's own commands, which the JavaScript never had (it read them as a room, or printed its usage line): only the --handback check runs them.",
+    "No case reaches a network: OTOJI_SIGNAL names a documentation address (192.0.2.1), and stdin ends at once, which ends a bridge before it could connect.",
+    "OTOJI_REBUILDING keeps a binary built from this checkout from rebuilding itself when the sources look newer (maybe_rebuild_and_reexec)."
+  ],
+  "env": {
+    "OTOJI_SIGNAL": "ws://192.0.2.1:9",
+    "OTOJI_REBUILDING": "1"
+  },
+  "cases": [
+    { "name": "js/no arguments prints the usage line", "args": [], "handback": "the JavaScript's usage line" },
+    { "name": "js/node without a room", "args": ["node"], "handback": "otoji node" },
+    { "name": "js/node -d without a room", "args": ["node", "-d"], "handback": "otoji node" },
+    { "name": "js/--debug before node", "args": ["--debug", "node"], "handback": "a first word the binary does not have" },
+    {
+      "name": "js/a .env file is not read before the hand-back",
+      "args": [],
+      "files": { ".env": "OTOJI_ROOM=from-dotenv\n", ".env.local": "OTOJI_ROOM=from-dotenv-local\n" },
+      "handback": "the JavaScript's usage line; node reads no .env"
+    },
+    { "name": "js/node with a room", "args": ["node", "smoke-room"], "handback": "otoji node" },
+    { "name": "js/node with host, room and node", "args": ["node", "otoji.org/blue-otter-7x2k/pipe-ab12"], "handback": "otoji node" },
+    { "name": "js/a bare room", "args": ["smoke-room"], "handback": "the JavaScript reads a bare room as otoji node's" },
+    { "name": "js/a bare room spelt like a command in capitals", "args": ["LISTEN"], "handback": "commands are matched as written" },
+    { "name": "js/the room from OTOJI_ROOM", "args": [], "env": { "OTOJI_ROOM": "smoke-room" }, "handback": "the JavaScript bridges to $OTOJI_ROOM" },
+    { "name": "js/stdin lines are queued for the room", "args": ["node", "smoke-room"], "stdin": "one\ntwo\n", "handback": "otoji node" },
+    {
+      "name": "js/gdoc with a Chrome that is not there",
+      "args": ["gdoc", "--chrome", "./no-such-chrome"],
+      "handback": "otoji gdoc"
+    },
+
+    { "name": "native/--version", "args": ["--version"] },
+    { "name": "native/-V", "args": ["-V"] },
+    { "name": "native/--help", "args": ["--help"] },
+    { "name": "native/-h", "args": ["-h"] },
+    { "name": "native/help", "args": ["help"] },
+    { "name": "native/help listen", "args": ["help", "listen"] },
+    { "name": "native/listen --help", "args": ["listen", "--help"] },
+    { "name": "native/l --help", "args": ["l", "--help"] },
+    { "name": "native/devices --help", "args": ["devices", "--help"] },
+    { "name": "native/mic --help", "args": ["mic", "--help"] },
+    { "name": "native/kws --help", "args": ["kws", "--help"] },
+    { "name": "native/wake --help", "args": ["wake", "--help"] },
+    { "name": "native/file --help", "args": ["file", "--help"] },
+    { "name": "native/server --help", "args": ["server", "--help"] },
+    { "name": "native/signal --help", "args": ["signal", "--help"] },
+    { "name": "native/transcribe --help", "args": ["transcribe", "--help"] },
+    { "name": "native/say --help", "args": ["say", "--help"] },
+    { "name": "native/speak --help", "args": ["speak", "--help"] },
+    { "name": "native/ls in an empty home", "args": ["ls"] },
+    { "name": "native/list in an empty home", "args": ["list"] },
+    { "name": "native/read --help", "args": ["read", "--help"] },
+    { "name": "native/r --help", "args": ["r", "--help"] },
+    { "name": "native/an unknown option of a command", "args": ["ls", "--no-such-option"] }
+  ]
+}

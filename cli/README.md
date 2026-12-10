@@ -1,12 +1,51 @@
 # otoji
 
-> CLI bridge for **[otoji.org](https://otoji.org)** — wire any terminal's stdio
-> into a voice graph.
+> 音字 — realtime speech ⇄ text, and the CLI bridge for
+> **[otoji.org](https://otoji.org)**: wire any terminal's stdio into a voice graph.
 
-A zero-dependency launcher for the **CLI pipe** node. Text arriving at a pipe
-node in the graph is written to stdout (one line per message); each line you
-type (or pipe in) on stdin is sent into the graph's pipe node(s). It connects to
-the signaling relay over a plain WebSocket — no WebRTC, no native build.
+```bash
+bun i -g otoji     # or: npm i -g otoji, pnpm add -g otoji
+otoji --help
+```
+
+The `otoji` command is the native otoji CLI (Rust), the same as
+`cargo install otoji`: `listen`, `devices`, `mic`, `kws`, `file`, `server`,
+`signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
+speech recognition. The package installs the build for your platform: Linux,
+macOS and Windows on x64, Linux and macOS on arm64.
+
+`otoji node` and `otoji gdoc` are the package's JavaScript, and so is every
+command line the native CLI does not know as its own, such as a bare room
+(`otoji my-room`) or no arguments at all: they go to `otoji-node.mjs` as they
+are. They need Node 22 or later (or Bun) and nothing else, as before: the
+`otoji` command is a small static binary that starts wherever node does,
+also on Alpine (musl), Android, an old glibc, a container without ALSA, and
+Windows without the Visual C++ Redistributable. On Windows on arm64, which has
+no native build, `otoji` is that JavaScript alone.
+
+The native commands run a second binary that the package installs beside it,
+`otoji-full`, and that needs more:
+
+- on Linux, glibc 2.34 or later and the C++ library of GCC 12 or later
+  (`libstdc++.so.6` with `GLIBCXX_3.4.30`): Ubuntu 22.04, Debian 12, Fedora 36
+  and later, but not RHEL 9 and its rebuilds or Amazon Linux 2023, whose
+  `libstdc++` is GCC 11's; OpenSSL 3 (`libssl.so.3`) and the ALSA library
+  (`libasound.so.2`: the `libasound2` or `alsa-lib` package). It does not run
+  on musl (Alpine) or Android;
+- on Windows, the Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`,
+  `VCRUNTIME140_1.dll`).
+
+Where one of them is missing, a native command fails: with the system's own
+message (`error while loading shared libraries: libasound.so.2`), and on musl
+and Windows with a line of `otoji`'s that says what is missing. `otoji node`
+and `otoji gdoc` still work.
+
+## `otoji node` — bridge a terminal into a graph
+
+The **CLI pipe** node of the graph. Text arriving at a pipe node in the graph
+is written to stdout (one line per message); each line you type (or pipe in)
+on stdin is sent into the graph's pipe node(s). It connects to the signaling
+relay over a plain WebSocket — no WebRTC.
 
 ```bash
 # Copy the target from the pipe node in the graph (host/room/nodeId):

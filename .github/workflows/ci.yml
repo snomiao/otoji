@@ -37,6 +37,10 @@ jobs:
           key: lint
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --no-deps
+      # front/, the npm package's `otoji` command, is a crate of its own
+      # (rust-npm-release.yml builds and tests it on every platform).
+      - run: cargo fmt --manifest-path front/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path front/Cargo.toml --all-targets
       # `check --all-targets` validates the bin compiles too, so we don't
       # need a dedicated bin job.
       - run: cargo check --all-targets

@@ -31,3 +31,6 @@ web/dist-extension/
 web/dist-userscript/
 web/node_modules/
 .rechrome/
+
+# The front (the npm otoji command) builds in its own directory.
+/front/target
