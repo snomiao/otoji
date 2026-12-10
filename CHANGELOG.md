@@ -4,6 +4,200 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.2.0] - 2026-12-10
+
+### Bug Fixes
+- Preserve speech offsets and stitch CJK transcript overlaps
+- A bare scale name on a melodic line is its scale; glide= slides the leaps and only some of the steps *(demos)*
+- Double reeds (zurna, suona, shawm, chirimía) sound as reeds, not noise *(demos)*
+- Quit stays quit; the LaunchAgent restarts only after a crash *(tray)*
+- 琵琶行 sounds again; live reload, a speaker meter, help in a fixed corner *(demos)*
+- One catalog entry per instrument and per node name *(demos)*
+- A local name shadowed the culture matcher, breaking every gather piece *(demos)*
+- Learn tune tracks pitch instead of loudness, snaps to the line's scale *(demos)*
+- Inline empty favicon so the patchbay console is clean *(demos)*
+- Refresh the menu after Start/Stop otoji listen *(tray)*
+- Quit unloads the LaunchAgent instead of being relaunched *(tray)*
+- Restart listen if it dies; accept Alt+F18 as Alt+CapsLock *(tray)*
+- Scale samples to i16 range for RNNoise — cpal capture was all zeros *(mic)*
+- Overlay crash, tray-side mic capture, precise listen match *(tray)*
+- Never self-rebuild inside an .app bundle *(listen)*
+
+### CI
+- Match browser SDK lockfile with pinned Bun version
+- Redeploy when the Patchbay changes (it is served at otoji.org/editor/) *(web)*
+
+### Chores
+- Drop toggle-key diagnostics now that the hotkey is verified *(tray)*
+
+### Documentation
+- Track humming and MIDI notation backlog ([#170](https://github.com/snomiao/otoji/pull/170))
+- Homepage as an editor landing page (proposal)
+- Finish the kind@name wording *(pipeline)*
+
+### Features
+- The npm otoji is the native CLI, behind a small front that keeps otoji node on node alone ([#174](https://github.com/snomiao/otoji/pull/174)) *(cli)*
+- Reconcile meeting and private audio browser SDKs
+- Validate private word audio bindings and bounded archive output ([#168](https://github.com/snomiao/otoji/pull/168))
+- Add bounded dynamic transcript glossary ([#167](https://github.com/snomiao/otoji/pull/167))
+- Add continuous meeting transcript and speaker turn SDK
+- Add consent-gated browser voiceprint SDK spike
+- Chant engine=tract sings on CHIMERA's simulated vocal tract; the dust-bowl singer's words now come through *(demos)*
+- The Thracian catch, the hafız's and psaltis's runs, andolan and kampitam, longer lament slides in their scores *(demos)*
+- Latin chant stressed and scooped as Solesmes sings it; brass bands blow forte; the mobed back on his pitch *(demos)*
+- Runs inside a syllable, gamak and andolan, the sob and the Thracian trembling, longer laments' glides *(demos)*
+- Balkan, Caucasian, West and South Asian singers glide, press, turn and shade as on their recordings *(demos)*
+- Korean court reeds shade their held notes (piri and daegeum shake=, measured on the Jongmyo and Cheoyongmu recordings) *(demos)*
+- Winds shade their held notes too (shake= on reed and flute: the piri's nonghyeon, the hichiriki's swells) *(demos)*
+- Scores sing and blow with the new voice and brass; scoops start at the vowel, swell=, brass vib= *(demos)*
+- Brass that buzzes and bites, a voice that scoops, glides, breaks and shakes *(demos)*
+- Hand-written scores breathe too (a gentle sway unless the score sets its own) *(demos)*
+- Music that breathes: free openings, each tradition's own tempo shape, an ensemble sway; 24 more scenes *(demos)*
+- Drum kits the scores asked for: janggu, thavil, khol, davul, noh, mande, orthodox *(demos)*
+- The sung voice is open and full like the recordings (wider formants, a stronger second formant) *(demos)*
+- 14 West Asian and African scenes from their own music; winds speak on the first note, double reeds hold their register *(demos)*
+- 69 more scenes rebuilt from their peoples' own music; engine fixes they asked for *(demos)*
+- Bulgarian and Byzantine scenes from village and psaltic recordings; the chant voice ornaments *(demos)*
+- Scenes rebuilt from their people's own recordings; drag to play an area of the player *(demos)*
+- Fire sounds like fire; the Fire scene burns, spreads and is fought *(demos)*
+- 琵琶行 is heard on the river (space river) instead of a generic reverb *(demos)*
+- Instruments ring through their own soundbox; a space node for where they're heard *(demos)*
+- Serve the Patchbay at otoji.org/editor/ *(web)*
+- Play all, by group, or by keyword in the player and the instrument page *(demos)*
+- Fixed-length renders and −14 LUFS loudness for ● Rec *(demos)*
+- ● Rec saves lossless WAV, and the captions as an .lrc *(demos)*
+- Chant — a voice sung from IPA (吟唱), and 吟诵 · 静夜思 *(demos)*
+- 琵琶行: the guests hush at the pipa; 大弦 roars, 小弦 whispers *(demos)*
+- 银瓶乍破 at 138 bpm with rapid 扫拂 sweeps; upstroke strums *(demos)*
+- 琵琶行 on the night river, with the poem as subtitles *(demos)*
+- A screen node: shared tab, window or screen audio as a source *(demos)*
+- ● Rec saves what the patch plays *(demos)*
+- 秦王破阵乐 breathes too, and its gagaku section is heard again *(demos)*
+- 琵琶行 breathes: section tempos, dynamics and a player's touch *(demos)*
+- ↺ Reset puts an edited example back (and can undo that) *(demos)*
+- The instrument page in 简体中文 *(demos)*
+- An edited example's link carries only the edits *(demos)*
+- Tunes in three keep their meter *(demos)*
+- Every example has its own link *(demos)*
+- 97 reconstructions analysed offline (median pulse 75 bpm; Tang ensembles ~71 bpm, mostly on F# or B): each reference shows its measured pulse and pitch centre; the Sui–Tang–Song Han row moves to F# *(demos)*
+- References list 97 recordings of reconstructed ancient music (古樂尋蹤's Dunhuang, Gogen-fu and Tang ensemble series; 伶楽舎, 唐代礼乐复原组, 上元燕楽舍 …), links only *(demos)*
+- 秦王破阵乐 demo follows the 古樂尋蹤 reconstruction's tempo and key (about 70 bpm, F#), credits it and the HCYCO concerto by URL; recordings listed in the references *(demos)*
+- ?ex=<example> opens an example directly *(demos)*
+- 琵琶行 — 白居易's description of Tang pipa playing, passage by passage: 江州's 山歌与村笛, 拢捻抹挑, 大弦嘈嘈, 小弦切切, 大珠小珠, 无声胜有声, 银瓶乍破, 四弦一声如裂帛, 江心秋月 *(demos)*
+- 秦王破阵乐 at two tempos — as gagaku plays Tang music today, and at a Tang tempo (Picken) with five-string pipa, bili, hengdi, jiegu, fangxiang and paiban; its survival in the 五絃琵琶譜 and gagaku noted *(demos)*
+- Enriched fields for the 73 instruments of Northern, Central and Eastern Europe and Byzantium — every instrument now has sound, construction, playing, context and history *(demos)*
+- Enriched fields for the 67 instruments of Western Europe *(demos)*
+- Enriched fields for the 97 instruments of the Middle East, the steppe and Africa *(demos)*
+- Enriched fields for the 119 instruments of the ancient world and the Americas *(demos)*
+- Sound, range, tuning, acoustics, making, role, players, repertoire, notation, meaning, earliest finds, variants, today, relatives and Hornbostel–Sachs numbers for the 183 instruments of Asia *(demos)*
+- ✎ demo on every instrument opens an editable patch written from its data: its people's tune, the tune with each of its techniques, then with a partner's drone *(demos)*
+- The instrument search box looks through every field and technique *(demos)*
+- Instrument cards lead with sound and range; construction, playing, context and history fold away; new fields (sound, range, tuning, acoustics, making, role, players, repertoire, notation, meaning, finds, variants, today, relatives, Hornbostel–Sachs, uncertain ⓘ) *(demos)*
+- Physical models for flutes (air jet against the edge) and reeds (a reed valve on a cylindrical or conical bore: suona, zurna, shehnai, hichiriki…), tuned to within a few cents; playing techniques for all 539 instruments *(demos)*
+- One melody through each piece (起承转合): motif, answer, the motif a step up, a new phrase, the answer turned back, a half cadence, a climb to the peak, the opening slowed home; a long bass line arching to bar 9 underneath *(demos)*
+- Throat singing sounds like a voice: a glottal pulse with jitter through gliding vowel formants (u-o-a), breath, the kargyraa sub-octave and the sygyt whistle; 183 instruments of Asia; Kâtibim and Lammā badā as well-known music *(demos)*
+- Playing techniques in 简谱 phrases — (3)5 grace, 5~6 slide, 5x body tap, 5h harmonic, 5m mute, 5p pizzicato, 5s spiccato, 5c col legno, 5r tremolo, 5o overblow, 5f flutter, 1+3+5/ strum, tech= per line; spiccato and col legno on bowed strings; references at the end of the instrument page; instruments of N/E Europe, the ancient world and the Americas *(pipeline-demo)*
+- Playing techniques: body tap (golpe, col legno), harmonics, palm mute, slides and bends, pizzicato, tremolo, glissando, strums, flutter-tongue, overblowing, rolls — in the string models and on the instrument page; 67 Western European instruments *(demos)*
+- Well-known music for European scenes (Nos Galan, Scarborough Fair, Londonderry Air, Dies irae, Frère Jacques, Ein feste Burg, Chopin's Funeral March, Korobeiniki, Vltava…); 97 instruments of the Middle East, the steppe and Africa in the catalog *(demos)*
+- Well-known music re-arranged for scenes: Sakura Sakura, Kōjō no tsuki (Taki 1901), Arirang, 茉莉花, When the Saints Go Marching In, Amazing Grace, Jingle Bells *(demos)*
+- Instrument page grouped by type (Hornbostel–Sachs class → family) or by region → people, in folding sections; search opens matching sections *(demos)*
+- Named pieces in the Northern and Eastern European stories (Bogurodzica, Hejnał, Ordo Virtutum, the Akathist…; Nun danket alle Gott with its melody) *(demos)*
+- Named pieces in the ancient and Americas stories (Lament for Ur, Rabinal Achí, Seikilos epitaph…; Auld Lang Syne with its melody) *(demos)*
+- Named pieces in the East Asian and Western European stories (大风歌, 秦王破阵乐, 霓裳羽衣曲, 高砂, Sumer is icumen in, Te Deum…; Greensleeves with its melody); a table of well-known public-domain music per scene, re-arranged by the composer *(demos)*
+- Named pieces in the Middle Eastern, steppe and African stories (Chakrulo, Lazare, Kochari, Barbad's Khosrovani, the Sunjata epic…) *(demos)*
+- Named pieces in the South & Southeast Asian stories (Megh Malhar, Gita Govinda, Tevaram, Mahagita…; their melodies are lost, chanted or not reliably known) *(demos)*
+- Instrument page (?instruments): shapes, origin, history, materials, playing, techniques, occasions and partners; play by clicking, keys A–K or its people's tune; Esc / ■ stop; named pieces in stories lead with their surviving melody and are marked ♫ *(demos)*
+- 简体中文 stories for East Asia and the steppe — every story now readable in Chinese *(demos)*
+- Physical models for plucked strings (extended Karplus-Strong: pluck position, ring time, body formants, sitar buzz) and bowed strings (waveguide with bow friction, vibrato, legato glides), in an AudioWorklet; ?pm=0 compares with the old voices *(demos)*
+- 简体中文 stories for South & Southeast Asia, Western Europe, the Middle East, the steppe and Africa *(demos)*
+- Uncertain endonyms carry an ⓘ that explains why on hover *(demos)*
+- 简体中文 stories for the ancient world and the Americas *(demos)*
+- 简体中文 stories for Northern, Central and Eastern Europe and Byzantium *(demos)*
+- Endonyms for the ancient world, the Americas and Northern & Eastern Europe (Ἕλληνες, Mēxihcah, Lakȟóta, 𐌲𐌿𐍄𐌸𐌹𐌿𐌳𐌰, Ῥωμαῖοι…) *(demos)*
+- Endonyms for the Middle East, the steppe and Africa (Ērān, Hayk‘, Kartvelni, Imaziɣen, Ḥabäša, Mandenka…) *(demos)*
+- Endonyms for the peoples of Asia (華夏, 漢人 · ᠮᠠᠨᠵᡠ, 大和, ខ្មែរ…); attested-only names marked *(demos)*
+- Endonyms for Western European peoples (Cymry, Goídil, Castellanos, Maltin…) *(demos)*
+- 简体中文 for the player's short texts (intros, eras, regions, scene descriptions, featured reasons) *(demos)*
+- Stories for Zhou–Han and Sui–Tang–Song Han, Heian Japan and Silla–Goryeo Korea; Ming–Qing, Edo and Joseon re-sorted by era; endonyms shown under names *(demos)*
+- Stories for late Egypt (Cairo tarab), the living Maya and Andean Quechua; early-era stories re-sorted *(demos)*
+- Choose the display language (English / 简体中文) in the player; translations in cultures/i18n/<lang>/ fall back to English; story blocks carry a language tag ("""zh-CN) *(demos)*
+- Stories for Sasanian Persia, and the later Persian row re-sorted by era *(demos)*
+- 楽 music histories for the ancient world and the Americas *(demos)*
+- 楽 music histories for the Middle East, the steppe and Africa *(demos)*
+- Han in two eras (Zhou–Han 雅乐 with bianzhong and qin; Sui–Tang–Song 燕乐 with pipa and bili), Ming–Qing 明清 as its own row, Heian gagaku and Edo, Silla–Goryeo court and Joseon folk *(demos)*
+- Egypt, Maya and Quechua in two eras (Cairo tarab with oud and qanun; the living Maya marimba; Andean huayno with charango); 楽 music histories for Northern and Eastern Europe *(demos)*
+- Persians in two eras: Sasanian (barbat, chang, Barbad's court; a reconstruction) and the later dastgah tradition *(demos)*
+- 楽 music histories for Western Europe *(demos)*
+- 楽 music histories for Asia (early, middle, late; reconstructions say so); 楽 patches open with the history; era labels and parent matching for peoples with several rows *(demos)*
+- Native scripts for names in the Middle East, steppe and African stories (Persian, Old Persian, Arabic, Old Turkic, Armenian, Georgian, Ge'ez, Tifinagh, N'Ko…) *(demos)*
+- Native scripts for names in the Northern, Central and Eastern European stories (Greek, Old East Slavic, Cyrillic, Old Norse, native Latin spellings) *(demos)*
+- Fact-checked ancient and American instruments: Egypt leads with the memet double reed in a kemet scale (honestly a reconstruction), Greek modes named the Greek way, double pipes as reeds, Muisca clay flutes, Jalisco arpa grande; signatures and intros *(demos)*
+- Fact-checked Asian instruments (gayageum and rudra veena lead, ancient ruan, Ba-Shu guqin, Gojoseon harp and horn, Khmer khyang…), signatures and intros; reconstructions say so *(demos)*
+- Native scripts for names in the ancient and Americas stories (cuneiform, hieroglyphs, Phoenician, Greek, Nahuatl, Quechua, Lakota…); 楽 shows the people's intro *(demos)*
+- Battles by people (horse archers, war elephants, chariots, sea battles, gunpowder, ambush, single combat, phalanx) with horses, elephants and guns kits; 楽 instrument showcase; full-width player with an intro column; fact-checked instruments, signature and intro for Europe, the Middle East, the steppe and Africa *(demos)*
+- Stories for the 11 new scenes: Middle East & Africa, the ancient world & the Americas, Northern & Eastern Europe *(demos)*
+- Easy hunts and pageants still meet a predator: bars 7–8 turn dark (stalking line, tremolo, heartbeat), then relief; East Asian and steppe stories for the 11 new scenes *(demos)*
+- Hunts differ by people (tense by default; a pageant with falcons and hounds; easy where game is plenty); stories for the 11 new scenes in South & Southeast Asia and Western Europe, names in native scripts *(demos)*
+- Hunt is tense: stalking in silence over tremolo and a heartbeat, a sudden 16th-note chase, the strike *(demos)*
+- The player crossfades: the playing piece fades out before the next fades in; stop fades out *(demos)*
+- Pieces drawn from recorded history are marked teal (imagined scenes stay plain); the player says which a story is *(demos)*
+- Featured pieces highlighted (special voices, instruments, modes, moods); a player view (?player) with every piece as a play button and its story, no code *(demos)*
+- Every culture plays its own instruments; cultural names; reed, bagpipe, jaw harp, hurdy-gurdy, daf *(demos)*
+- Stories for the Middle East, the steppe and Africa *(demos)*
+- Stories for Northern, Central and Eastern Europe and Byzantium *(demos)*
+- Throat singing (khöömii) — a drone with a whistled overtone melody; Mongols lead with it; stories for East Asia, the ancient world, the Americas and Western Europe *(demos)*
+- 22 activities in the matrix, culture moods, gathering re-themed per people *(demos)*
+- """ story blocks (free text, kept verbatim, ignored by the graph); matrix pieces open with their story *(pipeline)*
+- Crowd voices (formant synthesis: shouts, chants, ululation, murmur), war cries and chatter in the matrix; fire, thunder and birth activities *(demos)*
+- 99 civilizations in the matrix; own melodies per activity, funeral styles, battle clashes and shields, war drums, storm weather *(demos)*
+- Civilization × activity matrix composer, scale@name definitions with Fork, brass, timpani, orch kit, wind *(demos)*
+- Name nodes kind@name *(pipeline)*
+- Kind@name, bare 简谱 phrases, tighter song form, laments; 唐 in the five modes *(demos)*
+- Pick mic and MIDI devices by number, name, wildcard or alias *(demos)*
+- World music as five-section songs; 7 more cultures; arrange and rain nodes *(demos)*
+- Side panels stay at the sides as drawers; Alt shortcuts *(demos)*
+- Midi-in and midi-out nodes in the patchbay *(demos)*
+- Learn shows its result live while recording *(demos)*
+- Learn shows what it learnt in the status *(demos)*
+- Explain the word under the cursor, flatter layout, resizable panels *(demos)*
+- App layout with a left examples nav and a right help panel *(demos)*
+- Use the full page width; editor height follows the window *(demos)*
+- Examples as a collapsible tree (Basics, Voice, Instruments, World music, Effects) *(demos)*
+- Instruments, world scales, drum kits, effects and envelopes *(demos)*
+- *> takes every fitting, unused output of its group *(pipeline)*
+- Learn node records your voice and rewrites a drums/piano line *(demos)*
+- Control refs ^x ?x !x (on/while/unless) and CSS-style shorthand *(pipeline)*
+- Speech-triggered drums, autocomplete; bare > skips broken lines *(demos)*
+- Otoji Patchbay, a live pipeline-language editor with music nodes *(demos)*
+- Vad node *(pipeline)*
+- Llm environment nodes with openai/ollama providers *(pipeline)*
+- Polish/translate take a model name *(tray)*
+- Optional names, auto-numbered duplicates, partial graphs *(pipeline)*
+- Drive the menu and runtime from pipeline.otoji *(tray)*
+- Emit {"type":"decode","ms":N} after each SenseVoice pass *(listen)*
+- Line-based pipeline language with formatter and status *(pipeline)*
+- Click the mic row to toggle it; checkmark shows state *(tray)*
+- Live per-stage status in the pipeline menu *(tray)*
+- Mark pipeline stages ~ streaming or - chunked *(tray)*
+- Index parallel audio sources as 1a/1b in the pipeline menu *(tray)*
+- Show the live pipeline in the menu, linked to Settings *(tray)*
+- Fn+/ or Alt+CapsLock toggles otoji on/off *(tray)*
+- PermissionFlow guide for granting Accessibility *(tray)*
+- Events.log + silent-mic warning; keep TCC grants across rebuilds *(tray)*
+- Ask for microphone/Accessibility with native UI *(tray)*
+- OTOJI_STT_ONLY=1 kill-switch for TTS playback *(listen)*
+- Caption overlay fed by a tray-owned otoji listen child *(tray)*
+
+### Testing
+- Track synthetic native voiceprint reference
+
+### Build
+- Install otoji.app as a KeepAlive LaunchAgent *(macos)*
+- Local self-signed identity so TCC grants survive rebuilds *(macos)*
+
+### Style
+- Rustfmt *(tray)*
+
 ## [0.1.62] - 2026-07-28
 
 ### Features
