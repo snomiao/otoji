@@ -8,25 +8,37 @@ bun i -g otoji     # or: npm i -g otoji, pnpm add -g otoji
 otoji --help
 ```
 
-The `otoji` command is the native otoji binary (Rust), the same CLI as
+The `otoji` command is the native otoji CLI (Rust), the same as
 `cargo install otoji`: `listen`, `devices`, `mic`, `kws`, `file`, `server`,
 `signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
-speech recognition. The package installs the build for your platform: Linux, macOS
-and Windows on x64, Linux and macOS on arm64. On Linux it needs glibc 2.34 or
-later and the C++ library of GCC 12 or later (`libstdc++.so.6` with
-`GLIBCXX_3.4.30`): Ubuntu 22.04, Debian 12, Fedora 36 and later, but not RHEL 9
-and its rebuilds or Amazon Linux 2023, whose `libstdc++` is GCC 11's. It also
-needs OpenSSL 3 (`libssl.so.3`) and the ALSA library (`libasound.so.2`: the
-`libasound2` or `alsa-lib` package), and it does not run on musl (Alpine) or
-Android. On Windows it needs the Microsoft Visual C++ Redistributable
-(`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`). Where one of them is missing, no
-`otoji` command starts, `otoji node` included.
+speech recognition. The package installs the build for your platform: Linux,
+macOS and Windows on x64, Linux and macOS on arm64.
 
-`otoji node` and `otoji gdoc` are the package's JavaScript (Node 22+ or Bun),
-and so is every command line the binary does not know as its own, such as a
-bare room (`otoji my-room`) or no arguments at all: the binary hands them to
-`otoji-node.mjs` as they are. On Windows on arm64, which has no native build,
-`otoji` is that JavaScript alone, as before.
+`otoji node` and `otoji gdoc` are the package's JavaScript, and so is every
+command line the native CLI does not know as its own, such as a bare room
+(`otoji my-room`) or no arguments at all: they go to `otoji-node.mjs` as they
+are. They need Node 22 or later (or Bun) and nothing else, as before: the
+`otoji` command is a small static binary that starts wherever node does,
+also on Alpine (musl), Android, an old glibc, a container without ALSA, and
+Windows without the Visual C++ Redistributable. On Windows on arm64, which has
+no native build, `otoji` is that JavaScript alone.
+
+The native commands run a second binary that the package installs beside it,
+`otoji-full`, and that needs more:
+
+- on Linux, glibc 2.34 or later and the C++ library of GCC 12 or later
+  (`libstdc++.so.6` with `GLIBCXX_3.4.30`): Ubuntu 22.04, Debian 12, Fedora 36
+  and later, but not RHEL 9 and its rebuilds or Amazon Linux 2023, whose
+  `libstdc++` is GCC 11's; OpenSSL 3 (`libssl.so.3`) and the ALSA library
+  (`libasound.so.2`: the `libasound2` or `alsa-lib` package). It does not run
+  on musl (Alpine) or Android;
+- on Windows, the Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`,
+  `VCRUNTIME140_1.dll`).
+
+Where one of them is missing, a native command fails: with the system's own
+message (`error while loading shared libraries: libasound.so.2`), and on musl
+and Windows with a line of `otoji`'s that says what is missing. `otoji node`
+and `otoji gdoc` still work.
 
 ## `otoji node` — bridge a terminal into a graph
 
