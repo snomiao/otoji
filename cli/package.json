@@ -41,6 +41,9 @@
     "bins": {
       "otoji": "otoji"
     },
+    "extra": [
+      "otoji-full"
+    ],
     "mode": "hybrid",
     "rootEnv": "OTOJI_PACKAGE_ROOT",
     "platforms": [
