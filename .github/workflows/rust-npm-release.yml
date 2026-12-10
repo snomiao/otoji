@@ -1,21 +1,28 @@
 # Builds the native `otoji` binary (src/main.rs) for the five platforms the
-# speech libraries ship for, packs it as the npm package `otoji` (cli/), and
-# checks on Linux, macOS and Windows, x64 and arm64, that `bun i -g otoji`,
+# speech libraries ship for, and the small front binary that is the npm
+# command (front/), packs them as the npm package `otoji` (cli/), and checks
+# on Linux, macOS and Windows, x64 and arm64, that `bun i -g otoji`,
 # `npm i -g otoji` and `pnpm add -g otoji` give a working `otoji` command:
-# answered by the binary for its own commands, and by cli/otoji-node.mjs for
-# `otoji node`, `otoji gdoc` and every other command line the JavaScript
-# answered before (src/npm.rs). Windows on arm64 has no build (sherpa-onnx
-# ships no library for it): there the package runs cli/otoji-node.mjs, as
-# today.
+# answered by the full binary for its own commands, and by cli/otoji-node.mjs
+# for `otoji node`, `otoji gdoc` and every other command line the JavaScript
+# answered before (src/npm.rs). Then, in containers with node and none of
+# what the full binary needs (no ALSA, an old glibc, musl), that those still
+# reach the JavaScript (scripts/npm-containers.sh). Windows on arm64 has no
+# build (sherpa-onnx ships no library for it): there the package runs
+# cli/otoji-node.mjs, as today.
 #
 # It does not publish. release.yml calls it (workflow_call) to build a release
 # at the version release-plz published, and publishes from a job of its own:
 # npm's trusted publisher for `otoji` names release.yml, the workflow a
 # release starts from.
 #
-# The binaries are built here, not by the pipeline (`prebuilt: true`): they
-# need the prebuilt sherpa-onnx libraries, ALSA on Linux and the macOS SDK,
-# which the pipeline's musl/zig builds do not have. The pipeline packs them,
+# The binaries are built here, not by the pipeline (`prebuilt: true`): the
+# full one needs the prebuilt sherpa-onnx libraries, ALSA on Linux and the
+# macOS SDK, which the pipeline's musl/zig builds do not have. Each platform
+# package holds two: bin/otoji, the front (front/: std only, static musl on
+# Linux, the C runtime linked in on Windows), which is the command and starts
+# wherever node does; and bin/otoji-full, the full binary, which the front
+# starts for the native commands (rustify.extra in cli/package.json). The pipeline packs them,
 # proves who answers what (cli/parity.json), and runs the install test.
 # It lives in https://github.com/snomiao/rustify (docs/npm-distribution.md).
 
@@ -25,9 +32,11 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "front/**"
       - "Cargo.toml"
       - "build.rs"
       - "cli/**"
+      - "scripts/npm-containers.sh"
       - ".github/workflows/rust-npm-release.yml"
       - ".github/workflows/release.yml"
   workflow_dispatch:
@@ -82,7 +91,8 @@ jobs:
           echo "Building otoji $version"
 
   # One artifact per platform, named as the pipeline wants it:
-  # native-<platform key>, the binary at its top level.
+  # native-<platform key>, the binaries at its top level: otoji (the front)
+  # and otoji-full.
   native:
     name: native ${{ matrix.key }}
     needs: version
@@ -92,19 +102,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux is built on the oldest runners there are, so that the binary
-          # asks for an old glibc: 2.34. Its libstdc++ is GCC 12's
+          # Linux is built on the oldest runners there are, so that the full
+          # binary asks for an old glibc: 2.34. Its libstdc++ is GCC 12's
           # (GLIBCXX_3.4.30): Ubuntu 22.04, Debian 12, Fedora 36 on; not RHEL 9.
-          - { key: linux-x64, host: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { key: linux-arm64, host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          # The front is a static musl binary, for glibc and musl alike.
+          - { key: linux-x64, host: ubuntu-22.04, target: x86_64-unknown-linux-gnu, front: x86_64-unknown-linux-musl }
+          - { key: linux-arm64, host: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, front: aarch64-unknown-linux-musl }
           # macOS is cross-built from Linux with cargo-zigbuild, as _build.yml
           # builds @otoji/core: the image carries zig and the macOS SDK.
-          - { key: darwin-x64, host: ubuntu-latest, target: x86_64-apple-darwin, zig: true }
-          - { key: darwin-arm64, host: ubuntu-latest, target: aarch64-apple-darwin, zig: true }
-          - { key: win32-x64, host: windows-latest, target: x86_64-pc-windows-msvc }
+          - { key: darwin-x64, host: ubuntu-latest, target: x86_64-apple-darwin, front: x86_64-apple-darwin, zig: true }
+          - { key: darwin-arm64, host: ubuntu-latest, target: aarch64-apple-darwin, front: aarch64-apple-darwin, zig: true }
+          # The front links the C runtime in (front/.cargo/config.toml).
+          - { key: win32-x64, host: windows-latest, target: x86_64-pc-windows-msvc, front: x86_64-pc-windows-msvc }
     env:
       KEY: ${{ matrix.key }}
       TARGET: ${{ matrix.target }}
+      FRONT: ${{ matrix.front }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -120,7 +133,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: ${{ !matrix.zig }}
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},${{ matrix.front }}
 
       - name: Install Linux build deps
         if: runner.os == 'Linux' && !matrix.zig
@@ -155,14 +168,25 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE":/io -w /io \
             -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL=0 \
             ghcr.io/rust-cross/cargo-zigbuild:latest \
-            bash -c "rustup target add $TARGET && cargo zigbuild --release --target $TARGET --bin otoji"
+            bash -c "rustup target add $TARGET && cargo zigbuild --release --target $TARGET --bin otoji && cd front && cargo zigbuild --release --target $FRONT"
 
-      - name: Collect the binary
+      # The front is its own crate, built from its directory so that
+      # front/.cargo/config.toml applies. Its tests include src/npm.rs's.
+      - name: Build and test the front
+        if: ${{ !matrix.zig }}
+        shell: bash
+        working-directory: front
+        run: |
+          cargo build --release --target "$FRONT"
+          cargo test --release --target "$FRONT"
+
+      - name: Collect the binaries
         shell: bash
         run: |
           ext=""; case "$KEY" in win32-*) ext=".exe" ;; esac
           mkdir -p "native/$KEY"
-          cp "target/$TARGET/release/otoji$ext" "native/$KEY/otoji$ext"
+          cp "front/target/$FRONT/release/otoji$ext" "native/$KEY/otoji$ext"
+          cp "target/$TARGET/release/otoji$ext" "native/$KEY/otoji-full$ext"
           ls -la "native/$KEY"
 
       # A cross build that silently produced a host binary would only show up
@@ -176,22 +200,52 @@ jobs:
             darwin-x64) want="Mach-O 64-bit.*x86_64" ;;
             darwin-arm64) want="Mach-O 64-bit.*arm64" ;;
           esac
-          file "native/$KEY/otoji"
-          file "native/$KEY/otoji" | grep -Eq "$want" || { echo "::error::native/$KEY/otoji is not a $KEY binary"; exit 1; }
+          for f in otoji otoji-full; do
+            file "native/$KEY/$f"
+            file "native/$KEY/$f" | grep -Eq "$want" || { echo "::error::native/$KEY/$f is not a $KEY binary"; exit 1; }
+          done
 
-      # What a Linux user's machine needs besides the binary.
-      - name: Shared libraries and glibc it asks for
+      # The front has to start where node does: no loader, no library.
+      - name: The front is static
         if: runner.os == 'Linux' && !matrix.zig
         run: |
-          ldd "native/$KEY/otoji"
-          echo "glibc versions asked for:"
-          objdump -T "native/$KEY/otoji" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
-          echo "libstdc++ versions asked for:"
-          readelf -V "native/$KEY/otoji" | grep -oE '(GLIBCXX|CXXABI)_[0-9.]+' | sort -uV | tail -3
+          front="native/$KEY/otoji"
+          readelf -lW "$front" | grep -E 'INTERP|interpreter' && { echo "::error::$front asks for a dynamic loader"; exit 1; }
+          readelf -dW "$front" | grep NEEDED && { echo "::error::$front needs shared libraries"; exit 1; }
+          echo "$front: no program interpreter, no shared library"
 
+      # And on a Windows without the Visual C++ Redistributable.
+      - name: The front needs no Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
+          foreach ($f in 'otoji', 'otoji-full') {
+            Write-Host "== $f.exe imports"
+            $deps = & $dumpbin /nologo /dependents "native\$env:KEY\$f.exe" | Out-String
+            Write-Host $deps
+            if ($f -eq 'otoji' -and $deps -match '(?i)vcruntime|msvcp|ucrtbase|api-ms-win-crt') {
+              Write-Error "native\$env:KEY\otoji.exe (the front) needs the Visual C++ runtime"
+              exit 1
+            }
+          }
+
+      # What a Linux user's machine needs besides the full binary.
+      - name: Shared libraries and glibc the full binary asks for
+        if: runner.os == 'Linux' && !matrix.zig
+        run: |
+          ldd "native/$KEY/otoji-full"
+          echo "glibc versions asked for:"
+          objdump -T "native/$KEY/otoji-full" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+          echo "libstdc++ versions asked for:"
+          readelf -V "native/$KEY/otoji-full" | grep -oE '(GLIBCXX|CXXABI)_[0-9.]+' | sort -uV | tail -3
+
+      # Through the front, which starts the full binary beside it.
       # (OTOJI_REBUILDING: a binary that finds the checkout it was built from
       # rebuilds itself when the sources look newer; see maybe_rebuild_and_reexec.)
-      - name: The binary starts and prints its version
+      - name: The binaries start and print their version
         if: ${{ !matrix.zig }}
         shell: bash
         env:
@@ -222,9 +276,10 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       npm-tag: ${{ inputs.npm_tag || 'latest' }}
       # Who answers what, on Linux x64, macOS arm64 and Windows x64, each with
-      # the binary built for it (cli/parity.json): the command lines handed
-      # back behave as `node cli/otoji-node.mjs` does, and exactly the cases
-      # marked so reach the JavaScript.
+      # the binaries built for it (cli/parity.json), through the front
+      # ($RUSTIFY_BIN_DIR/otoji, which starts otoji-full beside it): the
+      # command lines handed back behave as `node cli/otoji-node.mjs` does,
+      # and exactly the cases marked so reach the JavaScript.
       parity-platforms: '["linux-x64", "darwin-arm64", "win32-x64"]'
       parity: >-
         node "$RUSTIFY_PARITY" --cases cli/parity.json --filter js/
@@ -254,3 +309,42 @@ jobs:
       smoke-no-binary: |
         [2] otoji node => usage: otoji node <host/room/nodeId> [-d]
         [2] otoji --version => usage: otoji node <host/room/nodeId> [-d]
+
+  # Where the full binary cannot load, `otoji node` and `otoji gdoc` still
+  # work with node alone: the packed release, installed with npm inside
+  # node:22-bookworm-slim (no ALSA, no OpenSSL 3), node:22-bullseye-slim
+  # (glibc 2.31, GCC 10's libstdc++) and node:22-alpine (musl), on x64 and
+  # arm64. On bookworm, with libasound2 and libssl3 installed, the native
+  # `otoji --version` answers too.
+  containers:
+    name: node only, in containers (${{ matrix.key }})
+    needs: build
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: linux-x64, host: ubuntu-latest }
+          - { key: linux-arm64, host: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      # The registry and the publisher of the pipeline this workflow calls.
+      - uses: actions/checkout@v4
+        with:
+          repository: snomiao/rustify
+          ref: releases/v1
+          path: .rustify
+          sparse-checkout: templates/npm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-dist
+          path: npm-dist
+      # Artifacts do not keep the executable bit.
+      - run: chmod +x npm-dist/*/bin/*
+      - run: scripts/npm-containers.sh npm-dist .rustify/templates/npm
