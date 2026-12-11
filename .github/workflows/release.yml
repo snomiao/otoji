@@ -15,7 +15,7 @@ name: release
 #      --provenance` for each `@otoji/core-<triple>` plus the umbrella
 #      `@otoji/core` package via OIDC trusted publishing.
 #   5. Beside 3 and 4, the npm package `otoji` (cli/) — the native `otoji`
-#      CLI for five platforms, whose front (front/) hands `otoji node` /
+#      CLI for six platforms, whose front (front/) hands `otoji node` /
 #      `otoji gdoc` to cli/otoji-node.mjs — is built, packed and install-tested by
 #      rust-npm-release.yml (the rustify pipeline), published by `cli-publish`
 #      (platform builds first, then the package users install), and installed
@@ -303,7 +303,7 @@ jobs:
           exit $fail
 
   # ─── Step 5: the npm `otoji` — the native CLI, through rustify ────────
-  # Five native builds, packed with cli/otoji-node.mjs, proven and
+  # Six native builds, packed with cli/otoji-node.mjs, proven and
   # install-tested on Linux, macOS and Windows (rust-npm-release.yml).
   cli-build:
     needs: release-plz

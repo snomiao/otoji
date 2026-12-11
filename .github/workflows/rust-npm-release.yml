@@ -1,15 +1,13 @@
-# Builds the native `otoji` binary (src/main.rs) for the five platforms the
-# speech libraries ship for, and the small front binary that is the npm
-# command (front/), packs them as the npm package `otoji` (cli/), and checks
-# on Linux, macOS and Windows, x64 and arm64, that `bun i -g otoji`,
+# Builds the native `otoji` binary (src/main.rs) for six platforms, Linux,
+# macOS and Windows on x64 and arm64, and the small front binary that is the
+# npm command (front/), packs them as the npm package `otoji` (cli/), and
+# checks on each of them that `bun i -g otoji`,
 # `npm i -g otoji` and `pnpm add -g otoji` give a working `otoji` command:
 # answered by the full binary for its own commands, and by cli/otoji-node.mjs
 # for `otoji node`, `otoji gdoc` and every other command line the JavaScript
 # answered before (src/npm.rs). Then, in containers with node and none of
 # what the full binary needs (no ALSA, an old glibc, musl), that those still
-# reach the JavaScript (scripts/npm-containers.sh). Windows on arm64 has no
-# build (sherpa-onnx ships no library for it): there the package runs
-# cli/otoji-node.mjs, as today.
+# reach the JavaScript (scripts/npm-containers.sh).
 #
 # It does not publish. release.yml calls it (workflow_call) to build a release
 # at the version release-plz published, and publishes from a job of its own:
@@ -114,6 +112,11 @@ jobs:
           - { key: darwin-arm64, host: ubuntu-latest, target: aarch64-apple-darwin, front: aarch64-apple-darwin, zig: true }
           # The front links the C runtime in (front/.cargo/config.toml).
           - { key: win32-x64, host: windows-latest, target: x86_64-pc-windows-msvc, front: x86_64-pc-windows-msvc }
+          # Windows on arm64 is built on an arm64 runner, so that the tests
+          # and the start below run the binaries that ship. sherpa-onnx-sys
+          # links its win-arm64-static-MT-Release-lib there, as it links the
+          # win-x64 one on x64.
+          - { key: win32-arm64, host: windows-11-arm, target: aarch64-pc-windows-msvc, front: aarch64-pc-windows-msvc }
     env:
       KEY: ${{ matrix.key }}
       TARGET: ${{ matrix.target }}
@@ -214,15 +217,27 @@ jobs:
           readelf -dW "$front" | grep NEEDED && { echo "::error::$front needs shared libraries"; exit 1; }
           echo "$front: no program interpreter, no shared library"
 
-      # And on a Windows without the Visual C++ Redistributable.
+      # And on a Windows without the Visual C++ Redistributable. Each binary
+      # is also checked to be built for its platform: Windows on arm64 runs
+      # an x64 binary too, emulated, and no other check here would notice.
       - name: The front needs no Visual C++ runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          if (-not $dumpbin) { Write-Error "dumpbin.exe not found"; exit 1 }
+          $hostTools = if ($env:RUNNER_ARCH -eq 'ARM64') { 'Hostarm64\arm64' } else { 'Hostx64\x64' }
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\*\bin\$hostTools\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { Write-Error "dumpbin.exe ($hostTools) not found"; exit 1 }
+          $machine = @{ 'win32-x64' = '8664 machine \(x64\)'; 'win32-arm64' = 'AA64 machine \(ARM64\)' }[$env:KEY]
+          if (-not $machine) { Write-Error "no machine type known for $env:KEY"; exit 1 }
           foreach ($f in 'otoji', 'otoji-full') {
+            $headers = & $dumpbin /nologo /headers "native\$env:KEY\$f.exe" | Out-String
+            $line = ($headers -split "`r?`n" | Select-String -Pattern ' machine \(' | Select-Object -First 1)
+            Write-Host "== $f.exe: $line"
+            if ($headers -notmatch $machine) {
+              Write-Error "native\$env:KEY\$f.exe is not a $env:KEY binary"
+              exit 1
+            }
             Write-Host "== $f.exe imports"
             $deps = & $dumpbin /nologo /dependents "native\$env:KEY\$f.exe" | Out-String
             Write-Host $deps
@@ -275,12 +290,12 @@ jobs:
       package: cli/package.json
       version: ${{ needs.version.outputs.version }}
       npm-tag: ${{ inputs.npm_tag || 'latest' }}
-      # Who answers what, on Linux x64, macOS arm64 and Windows x64, each with
-      # the binaries built for it (cli/parity.json), through the front
+      # Who answers what, on Linux x64, macOS arm64 and Windows x64 and arm64,
+      # each with the binaries built for it (cli/parity.json), through the front
       # ($RUSTIFY_BIN_DIR/otoji, which starts otoji-full beside it): the
       # command lines handed back behave as `node cli/otoji-node.mjs` does,
       # and exactly the cases marked so reach the JavaScript.
-      parity-platforms: '["linux-x64", "darwin-arm64", "win32-x64"]'
+      parity-platforms: '["linux-x64", "darwin-arm64", "win32-x64", "win32-arm64"]'
       parity: >-
         node "$RUSTIFY_PARITY" --cases cli/parity.json --filter js/
         --ts "node cli/otoji-node.mjs"
@@ -288,8 +303,8 @@ jobs:
         && node "$RUSTIFY_PARITY" --cases cli/parity.json
         --rs "$RUSTIFY_BIN_DIR/otoji" --handback OTOJI_PACKAGE_ROOT=otoji-node.mjs
       # The first command is one whose answer is the same whoever gives it:
-      # the binary hands `otoji node` to the JavaScript, and on Windows arm64,
-      # which has no build, the JavaScript answers it directly. It prints its
+      # the binary hands `otoji node` to the JavaScript, and without the
+      # platform package the JavaScript answers it directly. It prints its
       # usage line and exits 2, without connecting anywhere.
       smoke: "[2] otoji node"
       smoke-expect: "usage: otoji node <host/room/nodeId> [-d]"

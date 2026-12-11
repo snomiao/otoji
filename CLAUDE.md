@@ -61,14 +61,15 @@ full build+publish cycles/day):
 `rust-npm-release.yml` builds the full `otoji` binary for linux-x64/arm64
 (gnu, on ubuntu-22.04 runners: it asks for glibc 2.34, GCC 12's
 `libstdc++.so.6` (`GLIBCXX_3.4.30`), `libasound.so.2` and `libssl.so.3`),
-darwin-x64/arm64 (cargo-zigbuild) and win32-x64 (needs the MSVC runtime,
+darwin-x64/arm64 (cargo-zigbuild) and win32-x64/arm64 (win32-arm64 natively on
+`windows-11-arm`; both need the MSVC runtime,
 `VCRUNTIME140.dll`/`VCRUNTIME140_1.dll`), and the front for each (static musl
 on Linux, `+crt-static` on Windows: it needs none of that). Each platform
 package holds `bin/otoji` (the front) and `bin/otoji-full` (`rustify.extra`).
 Then rustify's `rust-npm-build.yml` (`prebuilt: true`) packs them
 with `cli/` into `otoji@<v>` + `otoji@<v>-<platform>`, runs `cli/parity.json`
-and install-tests with bun, npm and pnpm on six platforms (win32-arm64 has no
-sherpa-onnx build: there the package runs `otoji-node.mjs`), and the
+(linux-x64, darwin-arm64, win32-x64, win32-arm64)
+and install-tests with bun, npm and pnpm on six platforms, and the
 `containers` job (`scripts/npm-containers.sh`) installs it with npm in
 node:22-bookworm-slim (no ALSA), node:22-bullseye-slim (glibc 2.31) and
 node:22-alpine, where `otoji node` has to work. It runs on PRs that touch

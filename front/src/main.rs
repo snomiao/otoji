@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(key_of("macos", "aarch64").as_deref(), Some("darwin-arm64"));
         assert_eq!(key_of("macos", "x86_64").as_deref(), Some("darwin-x64"));
         assert_eq!(key_of("windows", "x86_64").as_deref(), Some("win32-x64"));
+        assert_eq!(key_of("windows", "aarch64").as_deref(), Some("win32-arm64"));
         assert_eq!(key_of("freebsd", "x86_64"), None);
         assert_eq!(key_of("linux", "riscv64"), None);
         assert!(
