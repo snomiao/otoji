@@ -86,6 +86,13 @@ jobs:
         shell: bash
         run: rm -rf target/sherpa-onnx-prebuilt target/*/{build,.fingerprint}/sherpa-onnx-sys-* target/*/*/{build,.fingerprint}/sherpa-onnx-sys-*
 
+      # rust-cache can restore the Rust wrapper without the downloaded native
+      # archives it linked. Rebuild this small wrapper so its build script
+      # revalidates/downloads Sherpa libraries before native linking.
+      - name: Refresh Sherpa native library discovery
+        if: ${{ !matrix.zig }}
+        run: cargo clean --package sherpa-onnx-sys
+
       # The package's own platform binaries (@otoji/core-*) are self-referential
       # optionalDependencies not yet in the registry during this build; bun
       # attempts and fails them even with --no-optional ("Failed to install 5
