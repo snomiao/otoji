@@ -77,6 +77,14 @@ jobs:
         if: ${{ !matrix.zig }}
         with:
           key: napi-${{ matrix.target }}
+      # A restored cache has target/sherpa-onnx-prebuilt without its files,
+      # and sherpa-onnx-sys's old build-script output pointing there: the
+      # link fails. Remove both, so that the libraries are downloaded again
+      # (see rust-npm-release.yml).
+      - name: Let sherpa-onnx-sys download its libraries again
+        if: ${{ !matrix.zig }}
+        shell: bash
+        run: rm -rf target/sherpa-onnx-prebuilt target/*/{build,.fingerprint}/sherpa-onnx-sys-* target/*/*/{build,.fingerprint}/sherpa-onnx-sys-*
 
       # The package's own platform binaries (@otoji/core-*) are self-referential
       # optionalDependencies not yet in the registry during this build; bun

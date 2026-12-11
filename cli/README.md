@@ -12,7 +12,7 @@ The `otoji` command is the native otoji CLI (Rust), the same as
 `cargo install otoji`: `listen`, `devices`, `mic`, `kws`, `file`, `server`,
 `signal`, `transcribe`, `say`, `ls` and `read`, with on-device SenseVoice
 speech recognition. The package installs the build for your platform: Linux,
-macOS and Windows on x64, Linux and macOS on arm64.
+macOS and Windows, on x64 and on arm64.
 
 `otoji node` and `otoji gdoc` are the package's JavaScript, and so is every
 command line the native CLI does not know as its own, such as a bare room
@@ -20,8 +20,7 @@ command line the native CLI does not know as its own, such as a bare room
 are. They need Node 22 or later (or Bun) and nothing else, as before: the
 `otoji` command is a small static binary that starts wherever node does,
 also on Alpine (musl), Android, an old glibc, a container without ALSA, and
-Windows without the Visual C++ Redistributable. On Windows on arm64, which has
-no native build, `otoji` is that JavaScript alone.
+Windows without the Visual C++ Redistributable.
 
 The native commands run a second binary that the package installs beside it,
 `otoji-full`, and that needs more:
@@ -32,8 +31,8 @@ The native commands run a second binary that the package installs beside it,
   `libstdc++` is GCC 11's; OpenSSL 3 (`libssl.so.3`) and the ALSA library
   (`libasound.so.2`: the `libasound2` or `alsa-lib` package). It does not run
   on musl (Alpine) or Android;
-- on Windows, the Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`,
-  `VCRUNTIME140_1.dll`).
+- on Windows, the Microsoft Visual C++ Redistributable of its architecture
+  (`VCRUNTIME140.dll`, and on x64 also `VCRUNTIME140_1.dll`).
 
 Where one of them is missing, a native command fails: with the system's own
 message (`error while loading shared libraries: libasound.so.2`), and on musl
