@@ -220,7 +220,7 @@ jobs:
       # And on a Windows without the Visual C++ Redistributable. Each binary
       # is also checked to be built for its platform: Windows on arm64 runs
       # an x64 binary too, emulated, and no other check here would notice.
-      - name: The front needs no Visual C++ runtime
+      - name: The binaries are for their platform, and the front needs no Visual C++ runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
