@@ -31,8 +31,8 @@ The native commands run a second binary that the package installs beside it,
   `libstdc++` is GCC 11's; OpenSSL 3 (`libssl.so.3`) and the ALSA library
   (`libasound.so.2`: the `libasound2` or `alsa-lib` package). It does not run
   on musl (Alpine) or Android;
-- on Windows, the Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`,
-  `VCRUNTIME140_1.dll`), for x64 or, on arm64, for ARM64.
+- on Windows, the Microsoft Visual C++ Redistributable of its architecture
+  (`VCRUNTIME140.dll`, and on x64 also `VCRUNTIME140_1.dll`).
 
 Where one of them is missing, a native command fails: with the system's own
 message (`error while loading shared libraries: libasound.so.2`), and on musl

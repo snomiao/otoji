@@ -89,9 +89,16 @@ fn start_full(args: Vec<OsString>) -> ! {
                 let code = status.code().unwrap_or(1);
                 // STATUS_DLL_NOT_FOUND: the loader found no DLL it needs.
                 if cfg!(windows) && code as u32 == 0xC000_0135 {
+                    // The runtime of the full binary's architecture: an
+                    // arm64 build needs the ARM64 one.
+                    let arch = if cfg!(target_arch = "aarch64") {
+                        "arm64"
+                    } else {
+                        "x64"
+                    };
                     eprintln!(
                         "{PACKAGE}: {} did not start: a DLL it needs is missing, most likely the Microsoft Visual C++ \
-                         runtime (VCRUNTIME140.dll): https://aka.ms/vs/17/release/vc_redist.x64.exe. \
+                         runtime (VCRUNTIME140.dll): https://aka.ms/vs/17/release/vc_redist.{arch}.exe. \
                          `{PACKAGE} node` and `{PACKAGE} gdoc` work without it.",
                         full.display()
                     );
