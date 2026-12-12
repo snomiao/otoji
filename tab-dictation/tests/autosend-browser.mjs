@@ -65,6 +65,7 @@ try {
       const key=headers['X-TD-Target']
       const enabled=store.get(LOCK)?.target === key
       const old=url.endsWith('/release')
+      if (!old) f.lastFocus = headers
       const version=enabled && !old ? f.version : 0
       const text=enabled && !old ? f.text : ''
       if (enabled && !old) f.requests.push(headers)
@@ -153,6 +154,36 @@ try {
     await value(text)
     await wait(i=>window.fixture.acks.some(r=>r.result==='preview' && r.index===i),index)
   }
+  // A protected focus must emit only a mask. Treating it as an unassigned
+  // utterance would still put private speech into the microphone journal.
+  await page.evaluate(()=>{
+    const section = document.createElement('section')
+    section.id = 'privacy-cases'
+    section.innerHTML = `
+      <div data-private><textarea id="marked"></textarea></div>
+      <input id="described" aria-description="One-time code">
+      <span id="note">Editor</span><span hidden id="pay">Payment PIN</span>
+      <input id="reference" aria-describedby="note pay">
+      <form id="external" data-private></form><input form="external" id="outside">
+      <div id="box" data-no-dictation></div>
+      <div id="slot-parent"><input id="projected"></div>`
+    document.body.appendChild(section)
+    section.querySelector('#box').attachShadow({mode:'open'}).innerHTML = '<textarea id="nested"></textarea>'
+    section.querySelector('#slot-parent').attachShadow({mode:'open'}).innerHTML =
+      '<div data-private><slot></slot></div>'
+  })
+  for (const id of ['marked','described','reference','outside','nested','projected']) {
+    const previous = await page.evaluate(()=>window.fixture.lastFocus?.['X-TD-Target'])
+    await page.locator('#'+id).focus()
+    await wait(last=>window.fixture.lastFocus?.['X-TD-Target'] !== last, previous)
+    const masked = await page.evaluate(()=>window.fixture.lastFocus)
+    assert.equal(masked['X-TD-Mode'],'sensitive',id)
+    const keys = ['X-TD-At','X-TD-Mode','X-TD-Start','X-TD-Target','X-TD-Version']
+    if (!hosted) keys.push('X-TD-Session') // Loopback transport authentication.
+    assert.deepEqual(Object.keys(masked).sort(),keys.sort())
+  }
+  await page.locator('#privacy-cases').evaluate(section=>section.remove())
+  console.log('Private fields, accessible descriptions, form owners, shadow hosts and slots send anonymous masks')
   await field.focus()
   await page.evaluate(()=>{
     const event=new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,ctrlKey:true,bubbles:true,cancelable:true})
@@ -252,6 +283,18 @@ try {
   assert.equal(await page.evaluate(()=>window.fixture.acks.at(-1).result),'interrupted')
   assert.equal((await sent()).length,4)
   console.log('A closed, finished or silent interval cancels the preview and preserves the draft')
+
+  await start()
+  await hear('Private draft')
+  await reply('Private draft')
+  await preview('Private draft.')
+  await page.locator('#chat').evaluate(form=>form.setAttribute('data-private',''))
+  await locked(false)
+  await page.waitForTimeout(1500)
+  assert.equal(await field.inputValue(),'Private draft.')
+  assert.equal((await sent()).length,4)
+  await page.locator('#chat').evaluate(form=>form.removeAttribute('data-private'))
+  console.log('Marking a composer private during preview cancels delivery and keeps the draft')
 
   await page.evaluate(()=>{window.fixture.skipClear=true})
   await start()

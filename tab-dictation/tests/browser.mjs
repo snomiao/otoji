@@ -234,6 +234,8 @@ try {
       '<button id=icon aria-label="AstraPeony" aria-description="UlmoDrift">+</button>' +
       '<button aria-labelledby="name-ref">?</button><span style="position:absolute;left:-9000px" id="name-ref">RavenQuill</span>' +
       '<button hidden aria-label="HiddenUnicorn">!</button><input type=password aria-label="SecretZebra">' +
+      '<span data-private><span id=private-name>SecretMarble</span><button aria-label="SecretAzure">!</button></span>' +
+      '<button aria-labelledby="private-name">?</button><input id=description aria-description="Verification code">' +
       '<textarea id="draft">Before X after</textarea><input id="other"><input id="limited" maxlength="3">' +
       '<input type=password id=pw><input autocomplete="one-time-code" id=otp>' +
       '<input autocomplete="cc-number" id=card><input readonly id=ro>' +
@@ -277,7 +279,7 @@ try {
   let view = await tree(a)
   assert.ok(view.includes('Otoji') && view.includes('Kaka') && view.includes('張凌嶸') && !view.includes('HiddenZebra'))
   for (const name of ['AstraPeony','RavenQuill','UlmoDrift']) assert.ok(view.includes(name),'missing ARIA term ' + name)
-  for (const hidden of ['SecretZebra','HiddenUnicorn']) assert.ok(!view.includes(hidden),'sensitive label ' + hidden)
+  for (const hidden of ['SecretZebra','HiddenUnicorn','SecretMarble','SecretAzure']) assert.ok(!view.includes(hidden),'sensitive label ' + hidden)
   for(const common of ['Test','Hello','Windows','学院','输入','語音','學院','測試']) {
     assert.ok(!view.includes('"nodeValue":"' + common + '"'), 'common term should not be included: '+common)
   }
@@ -339,7 +341,7 @@ try {
     assert.ok(calls.some(c=>c.context.includes('FjordZebra')))
     for (const item of calls) {
       assert.deepEqual(Object.keys(item).sort(),['context','history','text'])
-      assert.doesNotMatch(JSON.stringify(item),/Otoji|Kaka|HiddenZebra|SecretZebra|\.invalid|Before X/)
+      assert.doesNotMatch(JSON.stringify(item),/Otoji|Kaka|HiddenZebra|SecretZebra|SecretMarble|SecretAzure|\.invalid|Before X/)
     }
     console.log('Mock Worker received visible terms, isolated turns and verified final text only')
   }
@@ -354,7 +356,7 @@ try {
   await until(async()=> await short.count() === 1, 'journal did not show the accepted prefix')
   assert.equal(calls.length,proofread ? 2 : 0)
   console.log('Journal names both destinations and shows only the accepted ASR substring')
-  for(const selector of ['#pw','#otp','#card','#ro','#ghost','#offscreen','#labelled','#clipped','#excluded']) {
+  for(const selector of ['#pw','#otp','#card','#ro','#ghost','#offscreen','#labelled','#description','#clipped','#excluded']) {
     await a.locator(selector).evaluate(el=>el.focus({preventScroll:true}))
     await delay(130)
     assert.ok(!(await tree(a)).includes('听写调试信息'), selector+' must not receive speech')

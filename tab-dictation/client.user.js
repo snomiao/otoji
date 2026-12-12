@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.10.0
+// @version      1.10.1
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -242,12 +242,53 @@
 
   const sensitive = /(?:password|passcode|passphrase|one[-_ ]?time|(?:^|[\W_])(?:otp|pin|cvv|cvc|cc|2fa|mfa)(?:$|[\W_])|security[-_ ]?code|verification[-_ ]?code|card[-_ ]?(?:holder|number|no|exp|code|name)|credit[-_ ]?card|bank[-_ ]?account|iban|routing[-_ ]?number|payment|billing|pin[-_ ]?code|cvv2|cvc2|secret[-_ ]?key|api[-_ ]?key|access[-_ ]?token|current-password|new-password|密码|密碼|口令|验证码|驗證碼|校验码|动态码|信用卡|银行卡|銀行卡|卡号|卡號|支付|付款|暗証|パスワード|認証コード|カード番号)/i
 
+  const privateRegions = '[data-private],[data-no-dictation]'
+  const unavailable = privateRegions + ',[hidden],[inert],[aria-hidden="true" i],[aria-disabled="true" i],[aria-readonly="true" i]'
+  const sensitiveFields = 'input[type="password"], [autocomplete*="cc-" i], [autocomplete~="one-time-code" i]'
+
+  // closest() ends at a shadow root. Include the host and assigned slot, while
+  // retaining opt-outs on the original light-DOM ancestors of a slotted field.
+  function protectedTree(el) {
+    for (let node = el; node;) {
+      if (node.matches(unavailable)) return true
+      if (node.assignedSlot) {
+        if (node.closest(unavailable)) return true
+        node = node.assignedSlot
+      } else if (node.parentElement) node = node.parentElement
+      else {
+        const root = node.getRootNode()
+        node = root.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? root.host : null
+      }
+    }
+    return false
+  }
+
+  function privateEditor(el) {
+    if (protectedTree(el)) return true
+    const form = el.form || el.closest('form')
+    if (form && (form.closest(privateRegions) || form.querySelector(sensitiveFields))) return true
+    // A hidden description can be the only indication of a verification or
+    // payment field. Inspect it locally without adding it to the vocabulary.
+    for (const attr of ['aria-labelledby','aria-describedby']) {
+      const ids = (el.getAttribute(attr) || '').split(/\s+/).filter(Boolean)
+      if (ids.length > 32) return true
+      for (const id of ids) {
+        const label = el.getRootNode().getElementById(id)
+        if (label && (label.closest(privateRegions) || sensitive.test(label.textContent))) return true
+      }
+    }
+    const tags = ['id','name','autocomplete','aria-label','aria-description','aria-roledescription','placeholder','title','data-testid']
+      .map(key => el.getAttribute(key) || '').join(' ')
+    return sensitive.test(tags) || Array.from(el.labels || []).some(label =>
+      label.closest(privateRegions) || sensitive.test(label.textContent))
+  }
+
   // Only follow an embedded editor when the embedding frame itself can be
   // checked. A cross-origin frame cannot prove that its parent is visible.
   function frameVisible() {
     for (let view = window; view !== view.top; view = view.parent) {
       const frame = view.frameElement
-      if (!frame || frame.closest('[hidden],[inert],[aria-hidden="true"],[data-no-dictation]')) return false
+      if (!frame || protectedTree(frame)) return false
       if (frame.checkVisibility && !frame.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) return false
       const r = frame.getBoundingClientRect()
       if (r.width < 6 || r.height < 6 || r.top >= view.parent.innerHeight || r.bottom <= 0 ||
@@ -263,14 +304,7 @@
     if (el.tagName === 'INPUT') {
       if (!['text', 'search', 'url', 'email', 'tel'].includes(el.type)) return false
     } else if (el.tagName !== 'TEXTAREA' && !el.isContentEditable) return false
-    if (el.readOnly || el.closest('[data-no-dictation]') || el.matches(':disabled') || el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],[aria-readonly="true"]')) return false
-    if (el.form?.querySelector('input[type="password"], [autocomplete^="cc-"], [autocomplete="one-time-code"]')) return false
-    if (!frameVisible()) return false
-    const labels = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-    if (labels.some(id => sensitive.test(el.getRootNode().getElementById(id)?.textContent || ''))) return false
-    const tags = ['id','name','autocomplete','aria-label','placeholder','title','data-testid']
-      .map(key => el.getAttribute(key) || '').join(' ')
-    if (sensitive.test(tags) || Array.from(el.labels || []).some(label => sensitive.test(label.textContent))) return false
+    if (el.readOnly || el.matches(':disabled') || privateEditor(el) || !frameVisible()) return false
     if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true})) return false
     const style = getComputedStyle(el)
     if (style.visibility !== 'visible' || style.opacity === '0' ||
@@ -463,7 +497,9 @@
   function pageWords(viewport = scope === 'viewport', cloud = false) {
     if (!useContext || !document.body || local || !document.hasFocus() || document.hidden) return []
     const words = new Map()
-    const hidden = '[hidden],[inert],[aria-hidden=true],script,style,noscript,code,pre,[data-no-dictation]'
+    const hidden = privateRegions + ',[hidden],[inert],[aria-hidden="true" i],script,style,noscript,code,pre'
+    // TreeWalker does not apply its filter to the root itself.
+    if (document.body.closest(hidden)) return []
     const skip = 'input,textarea,select,form,[contenteditable],' + hidden
     const range = document.createRange()
     function visible(el, r) {
@@ -496,9 +532,9 @@
     let checked = 0
     for (const el of accessible) {
       if (++checked > 4000) break
-      if (cloud && el.closest('form,input,textarea,select,[contenteditable],[data-private]')) continue
+      if (cloud && el.closest('form,input,textarea,select,[contenteditable]')) continue
       if (el.closest(hidden) || el.isContentEditable || el.matches('input[type=password],input[type=hidden]')) continue
-      if (el.form?.querySelector('input[type=password],[autocomplete^="cc-"],[autocomplete="one-time-code"]')) continue
+      if (el.form && (el.form.closest(privateRegions) || el.form.querySelector(sensitiveFields))) continue
       if (el.checkVisibility && !el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) continue
       const box = el.getBoundingClientRect()
       if (!box.width || !box.height || (viewport && !visible(el,box))) continue
@@ -510,7 +546,7 @@
           for (const ref of label.trim().split(/\s+/).slice(0,8)) {
             const source = el.getRootNode().getElementById(ref)
             if (!source || source.closest(skip) || source.querySelector(skip)) continue
-            if (cloud && (source.closest('[data-private]') || !visible(source,source.getBoundingClientRect()))) continue
+            if (cloud && !visible(source,source.getBoundingClientRect())) continue
             names.add(source.textContent.trim())
           }
         } else names.add(label.trim())
@@ -524,7 +560,7 @@
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT
-        if (node.matches(skip) || (cloud && node.matches('[data-private]'))) return NodeFilter.FILTER_REJECT
+        if (node.matches(skip)) return NodeFilter.FILTER_REJECT
         if (viewport && node.matches('div,section,article,li,tr,p,aside,nav')) {
           const r = node.getBoundingClientRect()
           if (r.width && r.height && !inView(r)) return NodeFilter.FILTER_REJECT
@@ -643,7 +679,7 @@
     })
     observer.observe(document.body, {
       subtree:true, childList:true, characterData:true, attributes:true,
-      attributeFilter:['hidden','aria-hidden','style','class','open','inert','id',...ariaAttrs]
+      attributeFilter:['hidden','aria-hidden','style','class','open','inert','id','data-private','data-no-dictation',...ariaAttrs]
     })
     const options = {passive:true, capture:true, signal:controller.signal}
     for (const type of ['scroll','resize','transitionend','animationend','popstate','hashchange']) {
@@ -915,7 +951,7 @@
         document.visibilityState !== 'visible' || (relay && !crypto.subtle)) return ''
     if (blocked) return 'paused'
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ||
-        el.isContentEditable || el.matches?.('[role="textbox"], [data-no-dictation]'))) return 'sensitive'
+        el.isContentEditable || el.matches?.('[role="textbox"]') || el.closest?.(privateRegions))) return 'sensitive'
     return ''
   }
 

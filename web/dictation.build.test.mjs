@@ -100,6 +100,25 @@ test("production emits only the eight static assets, with no development grants 
   }
 });
 
+test("the public installer omits routing metadata when masking a protected editor", async () => {
+  const assets = {};
+  await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
+  const body = assets["dictation/tab-dictation.user.js"];
+  const source = body.match(/^([ \t]*)function headersFor\(slice, stamp\) \{[\s\S]*?^\1\}/m)?.[0];
+  assert.ok(source);
+  const headers = runInNewContext(source + "\nheadersFor", {
+    tabId: "fixture-tab", location: { hostname: "private.invalid" },
+  });
+  const target = { id: "opaque", start: 10, version: 0, page: "fixture-page", field: "textarea" };
+  assert.equal(headers(target, 20)["X-TD-Site"], "private.invalid");
+  for (const mode of ["sensitive", "paused"]) {
+    const result = headers({ ...target, mode, written: 1, length: 13, reason: "written" }, 20);
+    assert.deepEqual({ ...result }, {
+      "X-TD-Target": "opaque", "X-TD-Start": "10", "X-TD-At": "20", "X-TD-Version": "0", "X-TD-Mode": mode,
+    });
+  }
+});
+
 test("Vite routes JS, worker and HTML changes through the hot module without full reload", async (t) => {
   // A no-op watcher and unbound HTTP server exercise Vite's change pipeline in memory.
   const server = await createServer({
