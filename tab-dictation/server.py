@@ -26,6 +26,8 @@ from timeline import Timeline, now_ms
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 PORT = 17860
+# Preserve a warm recognizer across short reconnects and Vite module swaps.
+LAZY_IDLE_SECONDS = 30
 ORIGIN = f"http://{HOST}:{PORT}"
 PUBLIC = {
     "/": ("index.html", "text/html"),
@@ -97,6 +99,8 @@ class Hub:
         self.polish = False
         self.models = models
         self.load_models = load_models
+        self.lazy = models is None and load_models is not None
+        self.idle_release = None
         self.dev = dev
         self.precise = bool(models.precise) if models is not None else precise
         self.clock = 0
@@ -111,6 +115,18 @@ class Hub:
         self.socket = None
         self.capability = ""
 
+    def cancel_idle_release(self):
+        if self.idle_release is not None:
+            self.idle_release.cancel()
+            self.idle_release = None
+
+    def release_idle_models(self):
+        self.idle_release = None
+        if not self.lazy or self.socket is not None or self.models is None:
+            return
+        models, self.models = self.models, None
+        models.close()
+
     def stop(self):
         self.manual = ()
         self.context = False
@@ -122,6 +138,11 @@ class Hub:
         if self.socket:
             asyncio.create_task(self.socket.close())
         self.socket = None
+        self.cancel_idle_release()
+        if self.lazy and self.models is not None:
+            self.idle_release = asyncio.get_running_loop().call_later(
+                LAZY_IDLE_SECONDS, self.release_idle_models
+            )
 
     async def request(self, conn, request):
         host = header(request, "Host")
@@ -283,6 +304,7 @@ class Hub:
         if self.socket is not None:
             await ws.close(1008, "one microphone at a time")
             return
+        self.cancel_idle_release()
         self.socket = ws
         last_status = 0
         try:
@@ -362,7 +384,7 @@ async def main():
     parser.add_argument("--fast-only", action="store_true", help="Use SenseVoice only to reduce memory use")
     parser.add_argument("--public-url", default="", help="Trusted HTTPS reverse proxy including path")
     parser.add_argument("--dev", action="store_true", help="Enable the private Vite update channel")
-    parser.add_argument("--lazy", action="store_true", help="Load models only when a microphone connects")
+    parser.add_argument("--lazy", action="store_true", help="Load on microphone connection and release models after 30 idle seconds")
     args = parser.parse_args()
     build_client()
     def load_models():

@@ -38,6 +38,8 @@ uv pip install --python .venv/bin/python -r requirements.txt
 3. Click **听写中** in the lower-right corner to inspect the connection, echo cancellation setting, revision count and active vocabulary. Opening the panel preserves the editor focus.
 4. End the session with **关闭麦克风**, close the microphone page, or choose the stop command in the userscript menu. The menu can also pause the current page.
 
+To release idle model memory, run with `--lazy` or `-Lazy` on Windows. The service loads the recognizers on the first microphone connection. After 30 seconds with no microphone connection, it drops the models and closes their inference pools. A short reconnect or live update reuses the warm models. The next session after eviction waits for a fresh load. Audio and session data are cleared at disconnect, independently of the model retention window.
+
 For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both Python commands. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
 
 ## Context and routing
@@ -144,7 +146,7 @@ To test the public site, build the Otoji web app in the sibling `web/` directory
 
 For a lightweight interface test, run `bun run test:dashboard` after building the site, with `CHROME_PATH` set. It uses an isolated Chromium page, a synthetic input device and scripted delivery events. `bun run test:site --polish` also tests the userscript and the complete focus flow. Both tests intercept Worker requests locally, use a disposable token and leave the system clipboard untouched.
 
-For a focused chat regression, run `bun run test:chat` after `python prepare_words.py`. This requires Chromium and does not need an extension or a live server. It uses a disposable profile and a synthetic chat with deterministic replies, tests both shortcuts and cancellation, and checks that the simulated manager receives no plaintext messages.
+For a focused chat regression, run `bun run test:chat` after `python prepare_words.py`. This requires Chromium and does not need an extension or a live server. It uses a disposable profile and a synthetic chat with deterministic replies, tests both shortcuts and cancellation, and checks that the simulated manager receives no plaintext messages. Use `bun run test:chat --site` to exercise the built public installer and its encrypted reply channel. With a real extension installed in the disposable profile, `bun run test:site --polish` also verifies a complete spoken sentence, a simulated Worker suggestion and exactly one click in the test chat.
 
 For an optional offline model check, provide two distinct short 16 kHz mono PCM16 WAV clips to `python tests/asr_smoke.py first.wav second.wav`. It prints both transcripts to your terminal.
 
