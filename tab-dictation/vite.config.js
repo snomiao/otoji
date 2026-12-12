@@ -1,0 +1,35 @@
+import { defineConfig } from 'vite'
+import monkey from 'vite-plugin-monkey'
+import { dictationHot } from './vite-hot.js'
+
+// Build only the installer. The ASR server supplies the latest client on demand.
+// Use Vite's bundle watcher instead of injecting a privileged ESM bridge into
+// every website's page realm. Neither Vite's filesystem nor its HMR server is
+// exposed on the network.
+export default defineConfig({
+  publicDir: false,
+  build: { outDir: 'dist', minify: false },
+  server: {
+    host:'127.0.0.1', port:17863, strictPort:true, open:false, cors:false,
+    fs:{deny:['**/.run/**','**/models/**','**/.venv/**','**/.git/**','**/.env*','**/*.pem']},
+    watch:{ignored:['**/.run/**','**/.venv/**','**/models/**','**/dist/**','**/public/tab-dictation.user.js']},
+  },
+  plugins: [dictationHot(), monkey({
+    entry: 'loader.js',
+    userscript: {
+      name: '随页听写 · Tab Dictation [Dev]',
+      namespace: 'http://127.0.0.1:17860/',
+      description: '开发版。接收 Vite 更新并原位替换听写代码，保留页面与草稿。请勿和正式版同时启用。',
+      'run-at': 'document-start',
+      'inject-into': 'content',
+      sandbox: 'DOM',
+      match: ['https://*/*', 'http://*/*'],
+      connect: ['127.0.0.1'],
+      grant: ['GM_getValue','GM_setValue','GM_addValueChangeListener','GM_xmlhttpRequest',
+        'GM_registerMenuCommand','GM_openInTab','GM_unregisterMenuCommand',
+        'GM_removeValueChangeListener','GM_deleteValue'],
+    },
+    server: {open: false, mountGmApi: false},
+    build: {fileName: 'tab-dictation.dev.user.js', autoGrant: false},
+  })],
+})

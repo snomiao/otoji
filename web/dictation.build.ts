@@ -1,0 +1,209 @@
+import { build } from "esbuild";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Connect, Plugin } from "vite";
+
+const root = fileURLToPath(new URL("../tab-dictation/", import.meta.url));
+const out = fileURLToPath(new URL("./dist/dictation/", import.meta.url));
+const production = "https://otoji.org/dictation";
+const source = (name: string) => readFileSync(join(root, name), "utf8");
+
+// Fail the build if a template changed. Replacement text may itself contain JS
+// replacement patterns, so always return it from a function.
+function inject(text: string, marker: string | RegExp, value: string) {
+  let found = false;
+  const result = text.replace(marker, () => {
+    found = true;
+    return value;
+  });
+  if (!found) throw new Error(`Dictation template is missing ${marker}`);
+  return result;
+}
+
+function dashboard() {
+  const app = '<script defer src="./app.js"></script>';
+  const html = inject(source("public/index.html"), "<html ", '<html data-browser="true" ');
+  return inject(html, app, `<script defer src="./engine.js"></script>\n  ${app}`);
+}
+
+const normalize = (file: string) => resolve(file).replaceAll("\\", "/");
+const web = fileURLToPath(new URL("./", import.meta.url));
+const bridge = normalize(join(web, "dictation.hot.js"));
+const watchFiles = new Map<string, string>();
+for (const name of [
+  "client.user.js", "loader.js", "common-words.bloom",
+  "browser/engine.js", "browser/relay.js", "browser/worker.js",
+  "public/index.html", "public/app.js", "public/meter.js", "public/style.css",
+]) watchFiles.set(normalize(join(root, name)), name);
+
+// The worker is built by esbuild, outside Vite's normal module graph. A change
+// to a shared recognizer input invalidates the worker as a single unit.
+for (const input of [
+  "providers/stt/sensevoice.ts", "providers/stt/sensevoice-models.ts",
+  "lib/fbank.ts", "lib/onnx-meta.ts", "lib/backoff.ts", "lib/mic-vad.ts",
+]) watchFiles.set(normalize(join(web, "src", input)), "browser/worker.js");
+
+function devDashboard() {
+  const html = inject(dashboard(), "<html ", '<html data-dev="true" ');
+  // Our middleware returns raw HTML before Vite can transform it.
+  return inject(html, "</head>", `  <script type="module" src="/@vite/client"></script>
+  <script type="module" src="/dictation.hot.js"></script>
+</head>`);
+}
+
+function devLoader(hub: string) {
+  const loader = inject(source("loader.js"), "__TAB_DICTATION_BASE__", hub);
+  const version = JSON.parse(source("package.json")).version;
+  if (!/^\d+(?:\.\d+){1,3}$/.test(version)) throw new Error("Invalid dictation loader version");
+  return `// ==UserScript==
+// @name         Otoji 随页听写 · Browser [Dev]
+// @namespace    ${hub}/
+// @version      ${version}
+// @description  开发版。使用当前本机 Vite 服务更新听写客户端。
+// @match        https://*/*
+// @match        http://*/*
+// @run-at       document-start
+// @inject-into  content
+// @sandbox      DOM
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
+// @grant        GM_deleteValue
+// @grant        GM_openInTab
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
+// @grant        GM_xmlhttpRequest
+// @connect      ${new URL(hub).hostname}
+// ==/UserScript==
+
+(() => {
+  'use strict'
+${loader}
+})()
+`;
+}
+
+function installer(hub: string) {
+  if (hub !== production && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?\/dictation$/.test(hub)) {
+    throw new Error("Expected the production or a loopback dictation URL");
+  }
+  const filter = readFileSync(join(root, "common-words.bloom"));
+  if (filter.length !== 256 * 1024) throw new Error("Invalid dictation word filter");
+  let client = source("client.user.js");
+  client = inject(client, /^\/\/[ \t]+@name[ \t]+[^\r\n]+/m, "// @name         Otoji 随页听写 · Browser");
+  client = inject(client, /^\/\/[ \t]+@namespace[ \t]+[^\r\n]+/m, `// @namespace    ${hub}/`);
+  client = inject(client, /^\/\/[ \t]+@connect[ \t]+[^\r\n]+\r?\n/m, "");
+  const extra = ["GM_deleteValue", "GM_removeValueChangeListener"]
+    .filter((api) => !new RegExp("^//[ \\t]+@grant[ \\t]+" + api + "\\b", "m").test(client))
+    .map((api) => "// @grant        " + api + "\n").join("");
+  client = inject(client, /^\/\/[ \t]+@grant[ \t]+GM_xmlhttpRequest[ \t]*\r?\n/m, extra);
+  client = inject(client, "const HUB = 'http://127.0.0.1:17860'", `const HUB = '${hub}'`);
+  client = inject(client, "const relay = null", `const relay = (\n${source("browser/relay.js")}\n)(local, () => session, id)`);
+  return inject(client, "__COMMON_WORDS_BLOOM__", filter.toString("base64"));
+}
+
+async function worker() {
+  const result = await build({
+    entryPoints: [join(root, "browser/worker.js")],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    target: "es2022",
+    conditions: ["onnxruntime-web-use-extern-wasm"],
+    minify: true,
+    write: false,
+  });
+  return result.outputFiles[0].text;
+}
+
+// Production and preview share this allowlist. Only the loopback development
+// middleware can add the hot module and privileged development installer.
+const assets: Record<string, (hub: string) => string | Promise<string>> = {
+  "index.html": dashboard,
+  "app.js": () => source("public/app.js"),
+  "meter.js": () => source("public/meter.js"),
+  "style.css": () => source("public/style.css"),
+  "engine.js": () => source("browser/engine.js"),
+  "worker.js": worker,
+  "tab-dictation.user.js": installer,
+};
+
+export async function buildDictation({ hub = production } = {}) {
+  mkdirSync(out, { recursive: true });
+  for (const [name, render] of Object.entries(assets)) {
+    writeFileSync(join(out, name), await render(hub));
+  }
+}
+
+function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
+  return async (req, res, next) => {
+    const url = req.url ?? "";
+    const path = url.split("?")[0];
+    if (path === "/dictation") {
+      res.writeHead(301, { Location: "/dictation/" + url.slice(path.length) });
+      return res.end();
+    }
+    if (!path.startsWith("/dictation/")) return next();
+    const file = path.slice("/dictation/".length) || "index.html";
+    const devLoaderRequest = !preview && file === "tab-dictation.dev.user.js";
+    if (!devLoaderRequest && !Object.hasOwn(assets, file)) {
+      res.statusCode = 404;
+      return res.end();
+    }
+    if (preview && file !== "tab-dictation.user.js") return next();
+    const host = req.headers.host;
+    if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host)) {
+      if (preview) return next();
+      res.statusCode = 403;
+      return res.end();
+    }
+    const hub = `${secure ? "https" : "http"}://${host}/dictation`;
+    try {
+      let body: string;
+      if (preview) body = readFileSync(join(out, file), "utf8").replaceAll(production, hub);
+      else if (devLoaderRequest) body = devLoader(hub);
+      else if (file === "index.html") body = devDashboard();
+      else body = await assets[file](hub);
+      const mime = file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
+      res.writeHead(200, { "Content-Type": mime + "; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : body);
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+let lastRevision = 0;
+
+export const dictationPages: Plugin = {
+  name: "dictation-pages",
+  async generateBundle() {
+    for (const [name, render] of Object.entries(assets)) {
+      this.emitFile({ type: "asset", fileName: "dictation/" + name, source: await render(production) });
+    }
+  },
+  configureServer(server) {
+    server.watcher.add([...watchFiles.keys()]);
+    server.middlewares.use(serve(!!server.config.server.https, false));
+  },
+  handleHotUpdate({ file, timestamp, server }) {
+    const name = watchFiles.get(normalize(file));
+    if (!name) return;
+    lastRevision = Math.max(timestamp, lastRevision + 1);
+    server.ws.send({
+      type: "custom",
+      event: "tab-dictation:update",
+      data: { revision: String(lastRevision), files: [name] },
+    });
+    const client = server.moduleGraph.getModuleById(bridge);
+    if (!client?.isSelfAccepting) return;
+    // An empty update list for an HTML file triggers Vite's full-page reload.
+    // Give that update a real, self-accepting module boundary instead.
+    return name === "public/index.html" ? [client] : [];
+  },
+  configurePreviewServer(server) {
+    server.middlewares.use(serve(!!server.config.preview.https, true));
+  },
+};

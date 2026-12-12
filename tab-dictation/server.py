@@ -1,0 +1,350 @@
+"""Single loopback origin for the microphone page, installer and local recognition."""
+from __future__ import annotations
+
+import argparse
+import base64
+import asyncio
+import hmac
+import json
+import logging
+import math
+from pathlib import Path
+import re
+import secrets
+import struct
+from urllib.parse import urlsplit
+
+from websockets.asyncio.server import serve
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Response
+
+from prepare_words import build as build_client
+from timeline import Timeline, now_ms
+
+ROOT = Path(__file__).resolve().parent
+HOST = "127.0.0.1"
+PORT = 17860
+ORIGIN = f"http://{HOST}:{PORT}"
+PUBLIC = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/meter.js": ("meter.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+    "/tab-dictation.user.js": ("tab-dictation.user.js", "text/javascript"),
+    "/tab-dictation.dev.user.js": ("tab-dictation.dev.user.js", "text/javascript"),
+    "/__vite-plugin-monkey.install.user.js": ("tab-dictation.dev.user.js", "text/javascript"),
+}
+SHARED_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+}
+
+
+def reply(status, body, content_type="application/json"):
+    if not isinstance(body, bytes):
+        body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    headers = Headers({**SHARED_HEADERS, "Content-Type": content_type + "; charset=utf-8",
+                       "Content-Length": str(len(body)), "Connection": "close"})
+    return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden",
+                             404: "Not Found", 409: "Conflict", 410: "Gone"}[status], headers, body)
+
+
+def header(request, name):
+    values = request.headers.get_all(name)
+    return values[0] if len(values) == 1 else ""
+
+
+def vocabulary(words):
+    """Bound prompt size. Never interpret markup or arbitrary page instructions."""
+    result = []
+    seen = set()
+    remaining = 256
+    if not isinstance(words, (tuple, list)):
+        return ()
+    for term in words:
+        if not isinstance(term, str):
+            continue
+        term = term.strip()
+        if not re.fullmatch(r"[\w][\w .+#-]{0,23}", term) or not any(c.isalpha() for c in term):
+            continue
+        if term.casefold() in seen or len(term) > remaining:
+            continue
+        result.append(term)
+        seen.add(term.casefold())
+        remaining -= len(term) + 1
+        if len(result) == 48:
+            break
+    return tuple(result)
+
+
+class Hub:
+    def __init__(self, models, public_url="", port=PORT, *, load_models=None, dev=False, precise=True):
+        self.port = port
+        self.manual = ()
+        self.context = False
+        self.models = models
+        self.load_models = load_models
+        self.dev = dev
+        self.precise = bool(models.precise) if models is not None else precise
+        self.clock = 0
+        self.synced = False
+        self.external = urlsplit(public_url.rstrip("/"))
+        if public_url and (self.external.scheme != "https" or
+                not re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?", self.external.netloc) or
+                not re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)*", self.external.path) or
+                self.external.query or self.external.fragment):
+            raise ValueError("Expected an HTTPS origin and optional path prefix")
+        self.timeline = None
+        self.socket = None
+        self.capability = ""
+
+    def stop(self):
+        self.manual = ()
+        self.context = False
+        self.capability = ""
+        if self.timeline:
+            self.timeline.close()
+        self.timeline = None
+        if self.socket:
+            asyncio.create_task(self.socket.close())
+        self.socket = None
+
+    async def request(self, conn, request):
+        host = header(request, "Host")
+        path = request.path.split("?", 1)[0]
+        external = self.external.netloc and host == self.external.netloc
+        if external:
+            origin = "https://" + host
+            prefix = self.external.path
+            if prefix and path == prefix:
+                return Response(308, "Permanent Redirect", Headers({"Location": prefix + "/",
+                                "Content-Length": "0", "Connection": "close"}), b"")
+            if not path.startswith(prefix + "/"):
+                return reply(404, {"error": "unknown path"})
+            path = path[len(prefix):]
+        elif host == f"{HOST}:{self.port}":
+            origin = "http://" + host
+            prefix = ""
+        else:
+            return reply(403, {"error": "invalid host"})
+        if path == "/live" or (self.dev and path == "/__hot"):
+            if (header(request, "Origin") != origin or
+                    header(request, "Upgrade").lower() != "websocket"):
+                return reply(403, {"error": "local microphone page only"})
+            if path == "/__hot":
+                return None
+            if self.socket is not None:
+                return reply(409, {"error": "already recording"})
+            return None
+        if path in PUBLIC:
+            name, mime = PUBLIC[path]
+            loader = name == "tab-dictation.dev.user.js"
+            file = ROOT / ("dist" if loader else "public") / name
+            if name == "tab-dictation.user.js":
+                file = build_client()
+            if not file.is_file():
+                return reply(404, {"error": "Run bun run build to create the optional developer loader"})
+            body = file.read_bytes()
+            if loader:
+                body = body.replace(b"__TAB_DICTATION_BASE__", (origin + prefix).encode())
+            if name.endswith(".user.js"):
+                source = body.decode().replace("const HUB = '" + ORIGIN + "'",
+                                               "const HUB = '" + origin + prefix + "'")
+                body = source.replace("@connect      127.0.0.1",
+                                      "@connect      " + (self.external.hostname if external else HOST)).encode()
+            if self.dev and name == "index.html":
+                body = body.replace(b"<html ", b'<html data-dev="true" ', 1)
+            if external and name == "index.html":
+                body = body.decode().replace("仅在本机识别", "私网设备识别").encode()
+            if name == "index.html" and not (ROOT / "dist/tab-dictation.dev.user.js").is_file():
+                body = body.replace(b'id="dev"', b'id="dev" hidden')
+            response = reply(200, body, mime)
+            if external or self.port != PORT:
+                del response.headers["Content-Security-Policy"]
+                response.headers["Content-Security-Policy"] = SHARED_HEADERS["Content-Security-Policy"].replace(
+                    "ws://127.0.0.1:17860", ("wss://" if external else "ws://") + host)
+            return response
+        if path == "/health":
+            return reply(200, {"ok": True, "service": "tab-dictation",
+                               "model": "SenseVoice + Qwen3 ASR" if self.precise else "SenseVoice",
+                               "active": bool(self.socket), "vocabulary": self.precise,
+                               "loaded": self.models is not None, "dev": self.dev,
+                               "loader": (ROOT / "dist/tab-dictation.dev.user.js").is_file()})
+        if path not in ("/tick", "/release", "/stop"):
+            return reply(404, {"error": "unknown path"})
+        # Only the isolated script manager receives the in-memory session key.
+        # No ordinary page gets a CORS grant or a credential in its URL.
+        token = header(request, "X-TD-Session")
+        if (not self.timeline or not re.fullmatch("[0-9a-f]{48}", token)
+                or not hmac.compare_digest(token, self.capability)):
+            return reply(403, {"error": "session ended"})
+        if path == "/stop":
+            self.stop()
+            return reply(200, {"stopped": True})
+        key = header(request, "X-TD-Target")
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            return reply(400, {"error": "target required"})
+        try:
+            start, at, since = [int(header(request, "X-TD-" + name))
+                                for name in ("Start", "At", "Version")]
+            target = self.timeline.tick(key, start, at, path == "/release", now_ms() + self.clock)
+            engine = target.engine
+            if not target.released and self.models.precise:
+                raw = header(request, "X-TD-Words")
+                if self.context and raw and len(raw) <= 2400:
+                    try:
+                        words = json.loads(base64.b64decode(raw, validate=True))
+                        engine.page_words = vocabulary(words)
+                    except (ValueError, TypeError):
+                        engine.page_words = ()
+                page = getattr(engine, "page_words", ()) if self.context else ()
+                engine.hotwords = vocabulary([*self.manual, *page])
+                engine.word_source = len(self.manual)
+            return reply(200, dict(target.snapshot(since), hotwords=engine.hotwords,
+                                   manual=engine.word_source,
+                                   speech=bool(engine.live), refining=bool(engine.jobs) and not engine.live))
+        except ValueError:
+            return reply(410, {"error": "target expired"})
+
+    def sync_clock(self, stamp, now):
+        # A cold browser or congested link can delay the first packet. Use the
+        # best observed lower bound on the client's clock as fresher packets
+        # arrive. Otherwise one late packet can invalidate every later tick.
+        if not isinstance(stamp, (int, float)) or abs(stamp - now) >= 86_400_000 or not math.isfinite(stamp):
+            return False
+        delta = round(stamp) - now
+        if not self.synced or delta > self.clock:
+            self.clock = delta
+            self.synced = True
+        return True
+
+    async def hot_events(self, ws):
+        # Only the trusted dev dashboard may subscribe. The Vite hook writes
+        # file revisions atomically, never executable source or URLs.
+        revisions = ROOT / ".run" / "vite-hot.json"
+        private = ROOT / ".run" / "personal-words.json"
+        seen = None
+        versions = {}
+        try:
+            while True:
+                stamp = tuple(p.stat().st_mtime_ns if p.is_file() else 0 for p in (revisions, private))
+                if stamp != seen:
+                    try:
+                        current = json.loads(revisions.read_text("utf-8")) if stamp[0] else {}
+                        words = vocabulary(json.loads(private.read_text("utf-8-sig"))) if stamp[1] else ()
+                        files = [name for name, rev in current.items() if versions.get(name) != rev]
+                        await ws.send(json.dumps({"revision": str(max(stamp)), "files": files,
+                                                  "personal": words, "initial": seen is None}))
+                        versions, seen = current, stamp
+                    except (ValueError, OSError, AttributeError):
+                        pass  # The next valid save repairs an interrupted edit.
+                try:
+                    await asyncio.wait_for(ws.wait_closed(), timeout=.45)
+                    return
+                except TimeoutError:
+                    pass
+        except ConnectionClosed:
+            pass
+
+    async def live(self, ws):
+        if self.dev and ws.request.path.split("?", 1)[0].endswith("/__hot"):
+            return await self.hot_events(ws)
+        if self.socket is not None:
+            await ws.close(1008, "one microphone at a time")
+            return
+        self.socket = ws
+        last_status = 0
+        try:
+            if self.models is None:
+                await ws.send(json.dumps({"type": "loading"}))
+                self.models = await asyncio.to_thread(self.load_models)
+                self.precise = bool(self.models.precise)
+            from recognizer import Recognizer
+            self.timeline = Timeline(lambda: Recognizer(self.models))
+            self.capability = secrets.token_hex(24)
+            self.clock = 0
+            self.synced = False
+            await ws.send(json.dumps({"type": "ready", "key": self.capability,
+                                      "vocabulary": bool(self.models.precise), "timing": True}))
+            async for packet in ws:
+                if packet == "stop":
+                    break
+                if ws is not self.socket:
+                    return
+                if isinstance(packet, str):
+                    try:
+                        prefs = json.loads(packet)
+                        if isinstance(prefs, dict) and prefs.get("type") == "clock":
+                            self.sync_clock(prefs.get("at"), now_ms())
+                            continue
+                        if isinstance(prefs, dict) and prefs.get("type") == "vocabulary":
+                            self.manual = vocabulary(prefs.get("manual"))
+                            self.context = prefs.get("context") is True
+                            if not self.context:
+                                for target in self.timeline.targets.values():
+                                    target.engine.page_words = ()
+                            continue
+                    except ValueError:
+                        pass
+                if not isinstance(packet, bytes) or len(packet) != 648:
+                    await ws.close(1003, "expected 20ms of 16kHz mono PCM16LE")
+                    return
+                now = now_ms()
+                stamp = struct.unpack_from("<d", packet)[0]
+                if not self.sync_clock(stamp + 20, now):
+                    continue
+                now += self.clock
+                self.timeline.frame(stamp, packet[8:], now)
+                if now - last_status >= 200:
+                    last_status = now
+                    current = [t for t in self.timeline.targets.values() if
+                               not t.released and not t.engine.closed and now - t.confirmed < 600]
+                    await ws.send(json.dumps({"type": "status", "target": bool(current),
+                                              "speech": any(t.engine.live for t in current)}))
+        except ConnectionClosed:
+            pass
+        finally:
+            if ws is self.socket:
+                self.stop()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--threads", type=int, default=3)
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--fast-only", action="store_true", help="Use SenseVoice only to reduce memory use")
+    parser.add_argument("--public-url", default="", help="Trusted HTTPS reverse proxy including path")
+    parser.add_argument("--dev", action="store_true", help="Enable the private Vite update channel")
+    parser.add_argument("--lazy", action="store_true", help="Load models only when a microphone connects")
+    args = parser.parse_args()
+    build_client()
+    def load_models():
+        from recognizer import Models
+        return Models(ROOT / "models", args.threads, args.fast_only)
+
+    models = None if args.lazy else load_models()
+    hub = Hub(models, args.public_url, args.port, load_models=load_models, dev=args.dev,
+              precise=not args.fast_only and (ROOT / "models/qwen3-asr-0.6b/decoder.int8.onnx").is_file())
+    async with serve(hub.live, HOST, args.port, process_request=hub.request,
+                     max_size=4096, compression=None, ping_interval=10, ping_timeout=15,
+                     server_header=None):
+        print(f"Tab Dictation ready at http://{HOST}:{args.port}/", flush=True)
+        await asyncio.Future()
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

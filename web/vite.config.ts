@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { rguiAlias, rguiAliases } from "./rgui-alias";
+import { dictationPages } from "./dictation.build";
 
 // onnxruntime-web ships a ~26MB wasm that Vite would emit into dist/. We load
 // the wasm from the jsdelivr CDN at runtime (ort.env.wasm.wasmPaths), so the
@@ -42,6 +43,7 @@ export default defineConfig({
     react(),
     dropWasmAssets,
     copyEditor,
+    dictationPages,
     VitePWA({
       registerType: "autoUpdate",
       injectRegister: "auto",
@@ -65,8 +67,8 @@ export default defineConfig({
       workbox: {
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
         navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
-        globIgnores: ["editor/**"], // the Patchbay loads its own files; don't precache them with the app
+        navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
+        globIgnores: ["editor/**", "dictation/**"], // Standalone pages load their own assets.
         // NOTE: no huggingface.co route here on purpose — HF `resolve` URLs
         // 302 to cdn-lfs, and a CacheFirst replay of a redirected response
         // makes the SECOND fetch throw "Failed to fetch" (hit live). Model

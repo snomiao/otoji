@@ -1,0 +1,131 @@
+// Run with node --import tsx --test dictation.build.test.mjs from web/.
+// No real microphone, model download, source edits or open network port.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer as httpServer } from "node:http";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Script, runInNewContext } from "node:vm";
+import { createServer } from "vite";
+import { dictationPages } from "./dictation.build.ts";
+
+const file = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+function requests(preview = false) {
+  let route, watched;
+  const configure = preview ? dictationPages.configurePreviewServer : dictationPages.configureServer;
+  configure({
+    config: { server: {}, preview: {} },
+    watcher: { add: (paths) => { watched = paths; } },
+    middlewares: { use: (fn) => { route = fn; } },
+  });
+  const get = async (url, host = "127.0.0.1:5173") => {
+    const response = {
+      writeHead(status, headers) { this.statusCode = status; this.headers = headers; },
+      end(body) { this.body = body; },
+    };
+    await route({ url, host, method: "GET", headers: { host } }, response, (err) => {
+      if (err) throw err;
+      response.next = true;
+    });
+    return response;
+  };
+  return { get, watched };
+}
+
+test("development dashboard uses the native Vite client and a loopback-only loader", async () => {
+  const { get, watched } = requests();
+  assert.ok(watched.some((name) => name.endsWith("/tab-dictation/client.user.js")));
+  assert.ok(watched.some((name) => name.endsWith("/web/src/providers/stt/sensevoice.ts")));
+  assert.ok(!watched.some((name) => /(?:\.env|models\/|\.run\/|node_modules\/)/.test(name)));
+  const redirect = await get("/dictation?test=1");
+  assert.equal(redirect.statusCode, 301);
+  assert.equal(redirect.headers.Location, "/dictation/?test=1");
+  const { body } = await get("/dictation/");
+  for (const marker of ['data-browser="true"', 'data-dev="true"', 'src="/@vite/client"', 'src="/dictation.hot.js"']) {
+    assert.ok(body.includes(marker));
+  }
+  const url = "/dictation/tab-dictation.dev.user.js";
+  const installer = await get(url);
+  new Script(installer.body);
+  assert.equal(installer.headers["Cache-Control"], "no-store");
+  assert.match(installer.body, /@grant\s+GM_unregisterMenuCommand/);
+  assert.equal(installer.body.includes("__TAB_DICTATION_BASE__"), false);
+  assert.ok(installer.body.includes("http://127.0.0.1:5173/dictation"));
+  assert.deepEqual(installer.body.match(/^\/\/ @connect\s+.+$/gm), ["// @connect      127.0.0.1"]);
+  assert.ok((await get(url, "localhost:5151")).body.includes("@connect      localhost"));
+  assert.equal((await get(url, "elsewhere.test")).statusCode, 403);
+  assert.equal((await requests(true).get(url)).statusCode, 404);
+  assert.equal((await get("/dictation/.env")).statusCode, 404);
+  assert.ok((await get("/editor/")).next);
+});
+
+test("production emits only the seven static assets, with no development grants or loader", async () => {
+  const assets = {};
+  await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
+  assert.deepEqual(Object.keys(assets).sort(), [
+    "dictation/app.js", "dictation/engine.js", "dictation/index.html", "dictation/meter.js",
+    "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+  ]);
+  assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
+  const script = assets["dictation/tab-dictation.user.js"];
+  new Script(script);
+  assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);
+  assert.doesNotMatch(script, /@connect|@grant\s+GM_(?:xmlhttpRequest|unregisterMenuCommand)|new Function\(|__COMMON_WORDS_BLOOM__/);
+  for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener"]) {
+    assert.equal(script.match(new RegExp("@grant\\s+" + grant + "\\b", "g"))?.length, 1);
+  }
+});
+
+test("Vite routes JS, worker and HTML changes through the hot module without full reload", async (t) => {
+  // A no-op watcher and unbound HTTP server exercise Vite's change pipeline in memory.
+  const server = await createServer({
+    root: file("./"), configFile: false, envFile: false, logLevel: "silent", publicDir: false,
+    plugins: [dictationPages], appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: { server: httpServer() }, watch: null },
+  });
+  t.after(() => server.close());
+  const module = await server.transformRequest("/dictation.hot.js");
+  assert.match(module.code, /@vite\/client/);
+  const messages = [];
+  server.ws.send = (data) => { messages.push(data); };
+  for (const [input, expected] of [
+    ["../tab-dictation/client.user.js", "client.user.js"],
+    ["../tab-dictation/browser/relay.js", "browser/relay.js"],
+    ["./src/providers/stt/sensevoice.ts", "browser/worker.js"],
+    ["../tab-dictation/public/index.html", "public/index.html"],
+  ]) {
+    const before = messages.length;
+    server.watcher.emit("change", file(input));
+    await new Promise((resolve) => setImmediate(resolve));
+    const events = messages.slice(before).filter((event) => event.type === "custom");
+    assert.equal(events.length, 1, input);
+    assert.equal(events[0].event, "tab-dictation:update");
+    assert.match(events[0].data.revision, /^\d+$/);
+    assert.deepEqual(events[0].data.files, [expected]);
+    assert.ok(messages.every((event) => event.type !== "full-reload"));
+  }
+  const revisions = messages.filter((event) => event.type === "custom").map((event) => event.data.revision);
+  assert.equal(new Set(revisions).size, revisions.length);
+  const count = messages.length;
+  server.watcher.emit("change", file("../tab-dictation/.run/dev.log"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(messages.length, count);
+});
+
+test("the development bridge forwards revision metadata only", () => {
+  let receive;
+  const events = [];
+  const hot = { accept() {}, on(name, fn) { assert.equal(name, "tab-dictation:update"); receive = fn; } };
+  const document = { dispatchEvent: (event) => events.push(event) };
+  const source = readFileSync(file("./dictation.hot.js"), "utf8");
+  runInNewContext(source.replaceAll("import.meta.hot", "hot"), { hot, document, CustomEvent });
+  const data = { revision: "1234", files: ["client.user.js"] };
+  receive({ ...data, code: "ignored", origin: "ignored" });
+  receive({ ...data, revision: "not code" });
+  receive({ ...data, files: ["../secret.js"] });
+  receive({ ...data, files: ["https://example.test/client.user.js"] });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "tab-dictation:update");
+  assert.deepEqual(JSON.parse(events[0].detail), data);
+});

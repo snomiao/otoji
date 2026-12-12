@@ -4,4 +4,5 @@
 # The Patchbay editor lives at /editor/ (copied in by vite.config.ts); its files load
 # relative to that folder, so the bare path gets its slash.
 /editor  /editor/  301
+/dictation  /dictation/  301
 /*  /index.html  200
