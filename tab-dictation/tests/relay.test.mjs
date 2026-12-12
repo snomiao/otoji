@@ -108,3 +108,28 @@ test('modified ciphertext and replies copied to a different ticket are rejected'
   const first = msg.data[0] === 'A' ? 'B' : 'A'
   await assert.rejects(api.openBox(k,'ticket-a',{...msg,data:first + msg.data.slice(1)}))
 })
+
+test('a lost manager change event recovers the encrypted reply from storage', {timeout:5000}, async () => {
+  const store = manager()
+  const timers = new Map()
+  const ticket = 'd'.repeat(32)
+  const box = 'tab-dictation.reply.' + ticket
+  const ctx = {...env, ...store,
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn },
+    clearTimeout:fn => timers.delete(fn)
+  }
+  const api = runInNewContext(codec + '\n' + relay + '\n;({createRelay,keyFor,seal})', ctx)
+  const send = api.createRelay(false, () => key, () => ticket)
+  const body = {text:'late correction', version:2, done:true}
+  const saved = await api.seal(await api.keyFor(key), box, {status:200, body})
+  const received = Promise.withResolvers()
+  await send('/release', key, {}, (status, value) => received.resolve([status, value]))
+  // Simulate GM storage succeeding while the corresponding listener never fires.
+  store.values.set(box, saved)
+  const [deadline] = [...timers].sort((a,b) => b[1] - a[1])[0]
+  deadline()
+  assert.deepEqual(plain(await received.promise), [200, body])
+  assert.equal(store.values.has(box), false)
+  assert.equal(store.events.size, 0)
+  assert.equal(timers.size, 0)
+})

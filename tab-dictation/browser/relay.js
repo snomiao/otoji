@@ -46,13 +46,28 @@ function createRelay(local, current, id) {
     }
   }
 
-  async function send(path, session, headers, complete) {
+  async function send(path, session, headers, complete, currentRound = () => true) {
     if (path === '/stop') return complete(200, {stopped:true})
     const ticket = id()
     const box = path === '/release' ? release : focus
     const reply = 'tab-dictation.reply.' + ticket
-    let listener, finished = false
-    const timers = [setTimeout(() => finish(0), 3000)]
+    let listener, finished = false, decoding = false, consume
+    // A suspended event loop can service a timeout before the already stored
+    // reply's change listener. Check the mailbox before giving up the ticket.
+    const recover = () => {
+      if (finished || decoding) return true
+      const saved = GM_getValue(reply, null)
+      if (saved && consume) {
+        void consume(saved)
+        return true
+      }
+      return false
+    }
+    const timers = [setTimeout(() => {
+      if (finished) return
+      if (!recover()) return finish(0)
+      timers.push(setTimeout(() => finish(0), 900))
+    }, 3000)]
     function finish(status, body) {
       if (finished) return
       finished = true
@@ -64,17 +79,22 @@ function createRelay(local, current, id) {
     try {
       const key = await getKey(session)
       const packet = await seal(key, 'request:' + ticket, {path, headers, sent:Date.now()})
-      if (finished || current() !== session) return finish(0)
-      listener = GM_addValueChangeListener(reply, async (_name, _old, message) => {
-        if (!message || finished) return
+      if (finished || current() !== session || !currentRound()) return finish(0)
+      consume = async message => {
+        if (!message || finished || decoding) return
+        decoding = true
         try {
           const result = await openBox(key, reply, message)
           if (current() === session) finish(result.status, result.body)
           else finish(0)
         } catch { finish(0) }
-      })
+      }
+      listener = GM_addValueChangeListener(reply, (_name, _old, message) => consume(message))
       const submit = attempt => {
-        if (!finished && current() === session) GM_setValue(box, {ticket, attempt, ...packet})
+        if (finished) return
+        if (current() !== session || !currentRound()) return finish(0)
+        if (!attempt || !recover())
+          GM_setValue(box, {ticket, attempt, ...packet})
       }
       submit(0)
       timers.push(setTimeout(() => submit(1), 360), setTimeout(() => submit(2), 850))

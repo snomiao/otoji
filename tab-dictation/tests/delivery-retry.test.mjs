@@ -1,0 +1,191 @@
+// Exercise the actual client state machine with deterministic transport and time.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
+function section(from, to) {
+  const start = client.indexOf(from), end = client.indexOf(to, start)
+  assert.ok(start >= 0 && end > start, 'missing client section ' + from)
+  return client.slice(start, end)
+}
+const source = [
+  section('function render(group)', 'function poll(slice)'),
+  section('function poll(slice)', 'function reconcile()'),
+  section('function reconcile()', 'function manual(')
+].join('\n')
+
+class Input {
+  tagName = 'INPUT'
+  maxLength = -1
+  constructor(text = '') { this.value = text }
+  get value() { return this.text }
+  set value(next) { this.text = next }
+  dispatchEvent() { return true }
+}
+
+function fixture() {
+  let clock = 10000, sequence = 0, focused
+  const requests = [], timers = new Map()
+  const env = {
+    now:() => clock,
+    setTimeout(fn, delay = 0) {
+      timers.set(++sequence, {at:clock + delay, fn})
+      return sequence
+    },
+    clearTimeout:id => timers.delete(id),
+    queueMicrotask:fn => env.setTimeout(fn),
+    request:(path, key, headers, reply, current) => requests.push({path, key, headers, reply, current}),
+    session:'a'.repeat(48), active:null, fields:new WeakMap(), rendering:false, useContext:false,
+    restart:0, pageId:'page', samePage:() => true, suppression:() => '',
+    state(next) { assert.equal(next, null); env.session = '' },
+    id:() => (++sequence).toString(16).padStart(32, '0'),
+    headersFor:(s, at) => ({
+      'X-TD-Target':s.id, 'X-TD-Start':String(s.start),
+      'X-TD-At':String(at), 'X-TD-Version':String(s.version)
+    }),
+    eligible:el => !!el && el === focused,
+    deepFocus:() => focused,
+    newGroup:el => ({el, expected:el.value, slices:[], prefix:'Before ', suffix:' after'}),
+    value:el => el.value, selection:() => [7, 8], HTMLInputElement:Input, InputEvent:class {},
+    combine:parts => parts.filter(Boolean).join(' '), space:() => '',
+    showBadge(){}, refreshDebug(){}, acknowledge(){}
+  }
+  runInNewContext(source, env)
+  function advance(ms) {
+    const end = clock + ms
+    for (;;) {
+      const due = [...timers].sort((a,b) => a[1].at - b[1].at)[0]
+      if (!due || due[1].at > end) break
+      timers.delete(due[0])
+      clock = due[1].at
+      due[1].fn()
+    }
+    clock = end
+  }
+  function focus(el) {
+    focused = el
+    env.reconcile()
+    return env.active
+  }
+  function take(path) {
+    const item = requests.shift()
+    assert.equal(item?.path, path, 'expected ' + path)
+    return item
+  }
+  const input = new Input('Before X after')
+  const slice = focus(input)
+  return {env, requests, advance, focus, take, input, slice}
+}
+
+function pendingRelease() {
+  const f = fixture()
+  f.take('/tick').reply(200, {text:'Alpha', version:1})
+  assert.equal(f.input.value, 'Before Alpha after')
+  f.advance(50)
+  f.focus(null)
+  return {...f, release:f.take('/release')}
+}
+
+test('lost release and server error preserve the slice and version until the final correction', () => {
+  const f = pendingRelease()
+  const other = new Input('Before X after')
+  f.focus(other)
+  const second = f.take('/tick')
+  assert.notEqual(second.headers['X-TD-Target'], f.slice.id)
+  let previous = f.release
+  for (const [code, body] of [[0], [503], [200, {version:1, closed:true, done:false}]]) {
+    previous.reply(code, body)
+    assert.ok(!f.slice.done)
+    f.advance(2000)
+    previous = f.take('/release')
+    assert.deepEqual({...previous.headers}, {...f.release.headers})
+    assert.equal(previous.headers['X-TD-Version'], '1')
+  }
+  previous.reply(200, {version:2, text:'Alpha done', done:true})
+  assert.equal(f.slice.done, true)
+  assert.equal(f.input.value, 'Before Alpha after')
+  assert.equal(other.value, 'Before X after')
+  f.focus(f.input)
+  assert.equal(f.input.value, 'Before Alpha done after')
+  assert.equal(other.value, 'Before X after')
+})
+
+test('active timeout releases the old segment and resumes without discarding its late result', () => {
+  const f = fixture()
+  f.take('/tick').reply(0)
+  const old = f.take('/release')
+  assert.equal(old.headers['X-TD-Target'], f.slice.id)
+  assert.ok(!f.slice.done)
+  f.advance(150)
+  const fresh = f.take('/tick')
+  assert.notEqual(fresh.headers['X-TD-Target'], f.slice.id)
+  fresh.reply(200, {version:1, text:'Beta'})
+  old.reply(200, {version:2, text:'Alpha done', done:true})
+  assert.equal(f.input.value, 'Before Alpha done Beta after')
+})
+
+test('stale rounds and previous sessions cannot overwrite or cancel current dictation', () => {
+  const f = fixture()
+  const tick = f.take('/tick')
+  assert.equal(tick.current(), true)
+  f.focus(null)
+  const release = f.take('/release')
+  assert.equal(tick.current(), false)
+  tick.reply(403)
+  assert.equal(f.env.session, f.slice.key)
+  f.env.session = 'b'.repeat(48)
+  assert.equal(release.current(), false)
+  release.reply(200, {version:1, text:'stale', done:true})
+  assert.equal(f.slice.text, '')
+  f.advance(35000)
+  assert.equal(f.requests.length, 0)
+})
+
+test('manual edits and session changes stop an already scheduled retry', () => {
+  for (const edit of [true, false]) {
+    const f = pendingRelease()
+    f.release.reply(0)
+    if (edit) {
+      f.input.value = 'typed by hand'
+      f.env.invalidate(f.slice.group)
+    } else f.env.session = 'b'.repeat(48)
+    f.advance(35000)
+    assert.equal(f.requests.length, 0)
+    assert.equal(f.input.value, edit ? 'typed by hand' : 'Before Alpha after')
+  }
+})
+
+test('403, expired targets, failed recognition and final snapshots never retry', () => {
+  for (const [code, body] of [[403], [410], [200, {failed:true}], [200, {version:1, done:true}]]) {
+    const f = pendingRelease()
+    f.release.reply(code, body)
+    if (code === 403) assert.equal(f.env.session, '')
+    else assert.equal(f.slice.done, true)
+    f.advance(35000)
+    assert.equal(f.requests.length, 0)
+  }
+})
+
+test('a release cannot retry indefinitely or start another retry past 30 seconds', () => {
+  const f = pendingRelease()
+  let attempts = 0
+  f.release.reply(0)
+  for (;;) {
+    f.advance(3000)
+    if (!f.requests.length) break
+    assert.ok(++attempts <= 6)
+    f.take('/release').reply(0)
+  }
+  assert.equal(attempts, 6)
+  assert.equal(f.slice.done, true)
+  for (const delay of [29999, 30001]) {
+    const late = pendingRelease()
+    late.advance(delay)
+    late.release.reply(0)
+    late.advance(5000)
+    assert.equal(late.requests.length, 0)
+    assert.equal(late.slice.done, true)
+  }
+})

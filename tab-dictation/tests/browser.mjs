@@ -18,7 +18,8 @@ const context = await chromium.launchPersistentContext('', {
   locale: 'en-US', timeout: 35000,
   args:['--headless=new','--disable-gpu','--disable-extensions-except=' + manager, '--load-extension=' + manager,
     '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
-    '--disable-background-timer-throttling','--no-first-run']
+    '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows','--no-first-run']
 })
 const messages = []
 context.on('page', p => {
@@ -65,6 +66,11 @@ try {
     if (await allow.getAttribute('aria-pressed') !== 'true') await allow.click()
     await until(() => sw.evaluate(() => !!chrome.userScripts),'test profile did not enable user scripts')
   }
+  // Wait for the MV3 service worker to accept calls before opening the
+  // confirmation page in this new profile.
+  await until(() => sw.evaluate(async () => {
+    try { await chrome.userScripts.getScripts(); return true } catch { return false }
+  }), 'manager permission not ready')
   const install = await context.newPage()
   await install.goto(root)
   await shot(install,'setup')
@@ -96,11 +102,12 @@ try {
     window.micRequests = 0
     window.confirmations = []
     document.addEventListener('tab-dictation:request', e=>{
-      const {headers, ticket} = JSON.parse(e.detail)
+      const {headers, ticket, path} = JSON.parse(e.detail)
       const age = Date.now() - Number(headers['X-TD-At'])
       document.addEventListener('tab-dictation.reply.' + ticket, event=>{
         const response = JSON.parse(event.detail)
-        window.confirmations.push([age,response.status,response.body?.version,response.body?.closed])
+        window.confirmations.push([age, path, headers['X-TD-Target']?.slice(0,6), response.status,
+          response.body?.version, response.body?.closed, response.body?.done])
         if (window.confirmations.length > 12) window.confirmations.shift()
       },{once:true})
     },true)
@@ -144,8 +151,8 @@ try {
   await hub.goto(root)
   // MV3 script registration may complete just after the confirmation UI.
   // Refresh the previously opened page once, as a user would after installing.
-  if (!await hub.locator('#toggle').isEnabled()) {
-    await delay(1800)
+  for (let i=0; i<3 && !await hub.locator('#toggle').isEnabled(); i++) {
+    await delay(1200 * (i + 1))
     if (!await hub.locator('#toggle').isEnabled()) await hub.reload()
   }
   await until(()=>hub.locator('#toggle').isEnabled(),'installer did not register on microphone page')

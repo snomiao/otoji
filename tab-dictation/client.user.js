@@ -136,8 +136,8 @@
     else on(document, 'DOMContentLoaded', install, {once: true})
   }
 
-  function request(path, key, headers, complete) {
-    if (relay) return relay(path, key, headers, complete)
+  function request(path, key, headers, complete, current) {
+    if (relay) return relay(path, key, headers, complete, current)
     // Privileged, cookie-free loopback calls work on sites with restrictive CSP.
     // The page cannot obtain the capability or choose a destination.
     let finished = false
@@ -761,6 +761,7 @@
       return
     }
     if (slice.key !== session || slice.done) return
+    if (slice.until && now() - slice.until >= 30000) { slice.done = true; return }
     const stamp = slice.until || now()
     const round = ++slice.round
     const sent = now()
@@ -780,6 +781,23 @@
         state(null)
         return
       }
+      // A lost manager reply is not a final result. Close the uncertain
+      // interval at its original boundary and retrieve any late correction
+      // with the same key. A fresh interval can proceed independently.
+      if (code === 0 || code >= 500) {
+        if (active === slice) {
+          release()
+          clearTimeout(restart)
+          restart = setTimeout(reconcile, 150)
+        } else if (slice.until && now() - slice.until < 30000 && (slice.retries || 0) < 6) {
+          slice.retries = (slice.retries || 0) + 1
+          slice.timer = setTimeout(() => {
+            if (!g.dead && slice.key === session && now() - slice.until < 30000) poll(slice)
+            else slice.done = true
+          }, Math.min(900, 120 * slice.retries) + Math.random() * 70)
+        } else slice.done = true
+        return
+      }
       if (!response || code !== 200 || response.failed) {
         slice.done = true
         if (active === slice) {
@@ -795,6 +813,7 @@
         render(g)
       }
       if (g.dead) return
+      slice.retries = 0
       if (unsent) slice.sentTerms = unsent
       slice.rtt = now() - sent
       slice.info = response
@@ -805,7 +824,7 @@
         return
       }
       if (round === slice.round) slice.timer = setTimeout(() => poll(slice), slice.until ? 220 : 140)
-    })
+    }, () => slice.round === round && slice.key === session)
   }
 
   function reconcile() {
