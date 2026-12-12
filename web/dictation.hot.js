@@ -3,7 +3,7 @@
 const sources = new Set([
   "client.user.js", "loader.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js",
-  "public/index.html", "public/app.js", "public/meter.js", "public/style.css",
+  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/style.css",
 ]);
 
 if (import.meta.hot) {

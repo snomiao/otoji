@@ -56,6 +56,16 @@ The microphone page shows the recognized sentences, time, destination hostname, 
 
 While the microphone is active, otherwise unassigned audio is recognized after a short buffer and marked **未投递**. These intervals never enter a tab's response queue. Paused pages and detectable sensitive fields send a time mask without text. A site that cannot run the script cannot mark sensitive fields. Stop the microphone when speaking privately. Closing a session immediately stops recording and discards pending audio, including any unprocessed tail. The journal stays in this page's memory until cleared or the page closes.
 
+## Optional DeepSeek suggestions
+
+Recognition, delivery and the journal run without a cloud account. To add suggestions, configure the [private Workers AI endpoint](worker/README.md), then expand **DeepSeek 润稿** on the microphone page. Supply its HTTPS `<worker>.<account>.workers.dev` address and a dedicated Worker service token. A Cloudflare account credential never belongs in this form. This feature is off until you choose **开启润稿**. Keep the Worker disabled for confidential speech.
+
+The dashboard sends only new, finalized sentences whose exact delivery the target confirmed. The optional request contains one sentence, up to 16 uncommon words from the current viewport and up to six earlier transcript/edit pairs from that same document. Disable automatic vocabulary to omit page words. The page context excludes the manual dictionary, the shared site cache, input values and URL paths. A visible word or the transcript itself may still be private. The dashboard skips recognizable tokens, email addresses, links, long numbers and credential phrases. Filtering is heuristic.
+
+Each document and single-page application route gets an independent in-memory conversation. Switching to another tab on the same site does not share edit history. Up to 32 conversations are retained, with eight pending sentences per page. Pages can work concurrently. Edits for the same page run sequentially. Clearing the journal also cancels pending edits and clears conversations. Stopping, losing permission or replacing code drops the token. A request already delivered to the Worker cannot be retracted.
+
+Use **复制润稿** beside an edited sentence to copy it. Suggestions appear beside the original and never overwrite a field or submit a form. The original remains available on timeouts, rejected requests and rate limits. The [model requires paid access](https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1017/). The static website deployment does not create a Worker or grant it access to a Cloudflare account.
+
 ## Permissions and privacy
 
 The microphone is requested only after a click on the dashboard. While enabled, audio streams to the selected recognition service even when there is no editor. A short in-memory buffer accommodates timing differences. The service does not save audio or transcripts to files. Closing the recording session clears the server's targets. Submitted words, partial results and edits can be read by the website receiving them. Review text before sending it. Websites can autosave or react to input events.
@@ -108,7 +118,7 @@ bun run test:browser --stable
 
 The fixture uses loopback port 17862, a disposable profile, two synthetic sites, synthetic waveforms and deterministic decoding. It tests routing, input protection, live vocabulary, click-through notifications, device loss and permission revocation. The browser test never uses an existing profile.
 
-To test the public site, build the Otoji web app in the sibling `web/` directory. Its Vite plugin emits seven files under `dist/dictation/` and excludes that path from the main service worker's navigation fallback. Run `bun run test:site` here. This serves the built files temporarily on loopback, adjusts the installer origin and replaces only model inference with a synthetic worker. The site test checks that the dashboard opens no WebSocket.
+To test the public site, build the Otoji web app in the sibling `web/` directory. Its Vite plugin emits eight files under `dist/dictation/` and excludes that path from the main service worker's navigation fallback. Run `bun run test:site` here. This serves the built files temporarily on loopback, adjusts the installer origin and replaces only model inference with a synthetic worker. The site test checks that the dashboard opens no WebSocket.
 
 For an optional offline model check, provide two distinct short 16 kHz mono PCM16 WAV clips to `python tests/asr_smoke.py first.wav second.wav`. It prints both transcripts to your terminal.
 

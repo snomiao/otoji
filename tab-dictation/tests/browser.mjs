@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core'
 import {serveSite, mockWorker} from './site.mjs'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 const manager = resolve(process.env.VM_DIR || '.run/vm')
@@ -12,6 +13,7 @@ const site = process.argv.includes('--site') ? await serveSite() : null
 const root = site?.root || 'http://127.0.0.1:17862/'
 const dev = !site && !process.argv.includes('--stable')
 const screenshot = process.argv.includes('--capture')
+const proofread = process.argv.includes('--polish')
 const chromiumPath = process.env.CHROME_PATH || chromium.executablePath()
 const context = await chromium.launchPersistentContext('', {
   headless: true, executablePath: chromiumPath, viewport:{width:1100,height:780},
@@ -58,6 +60,25 @@ async function until(fn, message, timeout=14000) {
 }
 try {
   if (site) await context.route(root+'worker.js', r=>r.fulfill({contentType:'text/javascript', body:mockWorker}))
+  // Route every request to the test Worker locally. No Cloudflare account,
+  // external service or real credential is used by this test.
+  const calls = []
+  const token = randomBytes(32).toString('base64url')
+  const endpoint = 'https://proofread.test-account.workers.dev/polish'
+  await context.route('https://*.workers.dev/**', route => {
+    const request = route.request()
+    const headers = {
+      'Access-Control-Allow-Origin':new URL(root).origin,
+      'Access-Control-Allow-Headers':'Authorization, Content-Type',
+      'Access-Control-Allow-Methods':'POST'
+    }
+    if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers})
+    if (request.url() !== endpoint || request.headers().authorization !== 'Bearer ' + token)
+      return route.fulfill({status:403,headers})
+    const body = request.postDataJSON()
+    calls.push(body)
+    return route.fulfill({status:200,headers,json:{text:body.text + '!'}})
+  })
   const sw = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', {timeout:15000})
   const control = context.pages()[0]
   await control.goto('chrome://extensions/?id=' + new URL(sw.url()).host)
@@ -166,6 +187,15 @@ try {
   assert.equal(await hub.locator('#context').isChecked(),true)
   assert.equal(await hub.locator('#scope').inputValue(),'site')
   await hub.locator('#scope').selectOption('viewport')
+  assert.equal(await hub.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
+  if (proofread) {
+    await hub.locator('.polish-heading').click()
+    await hub.locator('#polish-url').fill(endpoint)
+    await hub.locator('#polish-token').fill(token)
+    await hub.locator('#polish-toggle').click()
+    assert.equal(await hub.locator('#polish-toggle').getAttribute('aria-pressed'),'true')
+    assert.equal(await hub.locator('#polish-token').inputValue(),'')
+  }
   await shot(hub, 'ready')
   await hub.locator('#toggle').click()
   await until(()=>hub.evaluate(()=>document.body.dataset.mode==='waiting'), 'microphone did not start')
@@ -184,6 +214,7 @@ try {
   assert.equal(await orphan.locator('.log-destination').innerText(), '无目标')
   await orphan.locator('.log-copy').first().click()
   await until(()=>hub.evaluate(()=>window.copied==='Alpha done'),'copy did not preserve the original sentence')
+  assert.equal(calls.length,0)
   console.log('Log-only utterance with no destination, per-sentence clipboard copy')
   await context.route('https://*.invalid/**', r => r.fulfill({
     status:200, contentType:'text/html; charset=utf-8',
@@ -267,6 +298,18 @@ try {
     assert.match(await segment.locator('.log-destination').innerText(), /Tab [0-9a-f]{8}/)
   }
   assert.doesNotMatch(await journal.innerText(),/Before X|Before Alpha| after/)
+  if (proofread) {
+    await until(async()=>await journal.locator('.polish-text').count() === 2,'missing proofreading suggestions')
+    assert.deepEqual(calls.map(c=>c.text).sort(),['Alpha done','Beta done'])
+    assert.ok(calls.every(c=>!c.history.length))
+    assert.ok(calls.some(c=>c.context.includes('NimbusZebra')))
+    assert.ok(calls.some(c=>c.context.includes('FjordZebra')))
+    for (const item of calls) {
+      assert.deepEqual(Object.keys(item).sort(),['context','history','text'])
+      assert.doesNotMatch(JSON.stringify(item),/Otoji|Kaka|HiddenZebra|SecretZebra|\.invalid|Before X/)
+    }
+    console.log('Mock Worker received visible terms, isolated turns and verified final text only')
+  }
   console.log('Two origins, two waveforms, late correction, selection and suffix preserved')
   await focus(a,'#limited')
   await until(async()=> (await tree(a)).includes('Otoji'),'no connection to short editor')
@@ -276,6 +319,7 @@ try {
   const short = entries.filter({hasText:'one.invalid'}).filter({hasText:'Alpha done'})
     .locator('.log-delivered').filter({hasText:/^Alp$/})
   await until(async()=> await short.count() === 1, 'journal did not show the accepted prefix')
+  assert.equal(calls.length,proofread ? 2 : 0)
   console.log('Journal names both destinations and shows only the accepted ASR substring')
   for(const selector of ['#pw','#otp','#card','#ro','#ghost','#offscreen','#labelled','#clipped','#excluded']) {
     await a.locator(selector).evaluate(el=>el.focus({preventScroll:true}))
@@ -290,6 +334,11 @@ try {
   await play(0)
   await until(async()=> (await a.locator('#rich').textContent())==='保留正文Alpha done','rich field lost content')
   assert.equal(await a.locator('#rich strong').innerText(),'保留')
+  if (proofread) {
+    await until(async()=>calls.length === 3, 'third complete sentence was not proofread')
+    assert.deepEqual(calls[2].history,[{user:'Alpha done',assistant:'Alpha done!'}])
+    console.log('Returning to the first document reuses only its own conversation')
+  }
   await focus(a,'#other')
   await until(async()=> (await tree(a)).includes('Otoji'), 'other field was not connected')
   await play(.24)
@@ -323,6 +372,13 @@ try {
   await hub.locator('#toggle').click()
   await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'microphone not released')
   assert.ok(await entries.count() > 1)
+  assert.equal(await hub.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
+  if (proofread) {
+    const copy = entries.filter({hasText:'Beta done!'}).locator('.polish-copy').first()
+    await copy.click()
+    await until(()=>hub.evaluate(()=>window.copied==='Beta done!'),'polished sentence copy mismatch')
+    await shot(hub,'proofread')
+  } else assert.equal(calls.length,0)
   await hub.locator('#log-clear').click()
   assert.equal(await entries.count(),0)
   if (!site) await until(async()=> !(await (await fetch(root+'health')).json()).active, 'server retained microphone session')

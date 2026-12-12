@@ -174,7 +174,8 @@
       history.entries.set(key, entry)
       render(entry)
       sync()
-      const update = offset ? {...msg, sentences, text:sentences.join(' '), delivered:entry.actual,
+      const update = offset ? {...msg, sentences, text:sentences.join(' '),
+        delivered:msg.text === msg.delivered ? sentences.join(' ') : entry.actual,
         finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
       polish?.update?.(update, views.get(key).section, key)
     }

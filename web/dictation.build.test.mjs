@@ -60,15 +60,18 @@ test("development dashboard uses the native Vite client and a loopback-only load
   assert.ok((await get("/editor/")).next);
 });
 
-test("production emits only the seven static assets, with no development grants or loader", async () => {
+test("production emits only the eight static assets, with no development grants or loader", async () => {
   const assets = {};
   await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
   assert.deepEqual(Object.keys(assets).sort(), [
     "dictation/app.js", "dictation/engine.js", "dictation/index.html", "dictation/meter.js",
-    "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/polish.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
+  assert.match(page, /<script defer src="\.\/polish\.js"><\/script>/);
+  new Script(assets["dictation/polish.js"]);
+  assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);
   for (const id of ["log-list", "log-count", "log-clear"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
   assert.match(script, /tabDictationProtocol = '2'/);
@@ -95,6 +98,7 @@ test("Vite routes JS, worker and HTML changes through the hot module without ful
   for (const [input, expected] of [
     ["../tab-dictation/client.user.js", "client.user.js"],
     ["../tab-dictation/browser/relay.js", "browser/relay.js"],
+    ["../tab-dictation/public/polish.js", "public/polish.js"],
     ["./src/providers/stt/sensevoice.ts", "browser/worker.js"],
     ["../tab-dictation/public/index.html", "public/index.html"],
   ]) {
