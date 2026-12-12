@@ -9,3 +9,6 @@ public/tab-dictation.user.js
 coverage/
 test-results/
 *.log
+.wrangler/
+.dev.vars*
+.env*

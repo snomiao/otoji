@@ -34,7 +34,7 @@ const watchFiles = new Map<string, string>();
 for (const name of [
   "client.user.js", "loader.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js",
-  "public/index.html", "public/app.js", "public/meter.js", "public/style.css",
+  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
 
 // The worker is built by esbuild, outside Vite's normal module graph. A change
@@ -123,6 +123,7 @@ async function worker() {
 const assets: Record<string, (hub: string) => string | Promise<string>> = {
   "index.html": dashboard,
   "app.js": () => source("public/app.js"),
+  "polish.js": () => source("public/polish.js"),
   "meter.js": () => source("public/meter.js"),
   "style.css": () => source("public/style.css"),
   "engine.js": () => source("browser/engine.js"),

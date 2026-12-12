@@ -260,6 +260,14 @@
       for (const t of this.targets.values()) {
         if (t.blocked) continue
         if (!this.context) t.page = []
+        if (t.context) {
+          const manualTerms = new Set(this.manual.map(s => s.toLowerCase()))
+          const filtered = this.context ? t.context.filter(s => !manualTerms.has(s.toLowerCase())) : undefined
+          if (!filtered || filtered.length !== t.context.length) {
+            t.context = filtered
+            t.report()
+          }
+        }
         if (!t.released && !t.closed) {
           t.words = vocabulary([...this.manual, ...t.page])
           t.manual = this.manual.length
@@ -334,7 +342,7 @@
           target.clipped = false
         }
       } else if (!target.released && !target.closed) {
-        if (this.polish && target.meta.page && headers['X-TD-Context'] !== undefined) {
+        if (this.polish && this.context && target.meta.page && headers['X-TD-Context'] !== undefined) {
           const terms = publicContext(headers['X-TD-Context'], this.manual)
           if (JSON.stringify(terms) !== JSON.stringify(target.context)) {
             target.context = terms

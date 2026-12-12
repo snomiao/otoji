@@ -31,6 +31,7 @@ PUBLIC = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/meter.js": ("meter.js", "text/javascript"),
+    "/polish.js": ("polish.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/tab-dictation.user.js": ("tab-dictation.user.js", "text/javascript"),
     "/tab-dictation.dev.user.js": ("tab-dictation.dev.user.js", "text/javascript"),
@@ -45,7 +46,7 @@ SHARED_HEADERS = {
     "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860; "
+        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 https://*.workers.dev; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
 }
@@ -208,6 +209,8 @@ class Hub:
             if target.entry is None:
                 target.entry = Entry.read(get)
             target.entry.acknowledge(get, self.polish)
+            if not self.context:
+                target.entry.context = ()
             if target.entry.context:
                 private = {word.casefold() for word in self.manual}
                 target.entry.context = tuple(w for w in target.entry.context if w.casefold() not in private)
@@ -321,7 +324,7 @@ class Hub:
                                     target.engine.page_words = ()
                                 if target.entry:
                                     target.entry.context = tuple(w for w in target.entry.context
-                                                                 if w.casefold() not in private)
+                                                                 if self.context and w.casefold() not in private)
                             continue
                     except ValueError:
                         pass

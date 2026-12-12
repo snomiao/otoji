@@ -1,4 +1,4 @@
-// Serve exactly the seven public assets from an already built Otoji checkout.
+// Serve exactly the eight public assets from an already built Otoji checkout.
 // The disposable browser uses a loopback origin instead of modifying live DNS.
 import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
@@ -6,7 +6,7 @@ import {resolve} from 'node:path'
 
 export async function serveSite() {
   const dist = resolve(process.env.SITE_DIST || '../web/dist/dictation')
-  const assets = new Map(['index.html','app.js','style.css','engine.js','worker.js','meter.js','tab-dictation.user.js']
+  const assets = new Map(['index.html','app.js','style.css','engine.js','worker.js','meter.js','polish.js','tab-dictation.user.js']
     .map(name=>[name,readFileSync(resolve(dist,name),'utf8')]))
   const unexpected = []
   const server = createServer((req,res) => {

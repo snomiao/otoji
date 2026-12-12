@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.7.0
+// @version      1.8.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -96,6 +96,7 @@
     const changed = previous !== [useContext, scope, topK].join()
     if (changed && active && !active.mode) {
       active.terms = active.sentTerms = active.frequency = undefined
+      active.publicTerms = active.sentPublic = undefined
       monitorWords(active)
     }
     echo = key ? String(value.echo || '') : ''
@@ -319,9 +320,8 @@
   const ariaAttrs = ['aria-label','aria-labelledby','aria-description','aria-describedby','aria-roledescription']
   const scopeName = () => ({viewport:'可见区域', page:'整个页面', site:'同源网站'})[scope]
 
-  function pageWords() {
+  function pageWords(viewport = scope === 'viewport', cloud = false) {
     if (!useContext || !document.body || local || !document.hasFocus() || document.hidden) return []
-    const viewport = scope === 'viewport'
     const words = new Map()
     const hidden = '[hidden],[inert],[aria-hidden=true],script,style,noscript,code,pre,[data-no-dictation]'
     const skip = 'input,textarea,select,form,[contenteditable],' + hidden
@@ -356,6 +356,7 @@
     let checked = 0
     for (const el of accessible) {
       if (++checked > 4000) break
+      if (cloud && el.closest('form,input,textarea,select,[contenteditable],[data-private]')) continue
       if (el.closest(hidden) || el.isContentEditable || el.matches('input[type=password],input[type=hidden]')) continue
       if (el.form?.querySelector('input[type=password],[autocomplete^="cc-"],[autocomplete="one-time-code"]')) continue
       if (el.checkVisibility && !el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) continue
@@ -369,6 +370,7 @@
           for (const ref of label.trim().split(/\s+/).slice(0,8)) {
             const source = el.getRootNode().getElementById(ref)
             if (!source || source.closest(skip) || source.querySelector(skip)) continue
+            if (cloud && (source.closest('[data-private]') || !visible(source,source.getBoundingClientRect()))) continue
             names.add(source.textContent.trim())
           }
         } else names.add(label.trim())
@@ -382,7 +384,7 @@
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT
-        if (node.matches(skip)) return NodeFilter.FILTER_REJECT
+        if (node.matches(skip) || (cloud && node.matches('[data-private]'))) return NodeFilter.FILTER_REJECT
         if (viewport && node.matches('div,section,article,li,tr,p,aside,nav')) {
           const r = node.getBoundingClientRect()
           if (r.width && r.height && !inView(r)) return NodeFilter.FILTER_REJECT
@@ -450,6 +452,13 @@
     const config = [scope, topK].join()
     try {
       let terms = pageWords()
+      if (slice.polish && !local) {
+        // Polish sees only visible uncommon words from this document. Never
+        // send the accumulated same-origin cache or the manual vocabulary.
+        const words = pageWords(true,true).map(([word]) => word)
+          .filter(w => /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w)).slice(0, Math.min(16,topK))
+        slice.publicTerms = pack(encoder.encode(JSON.stringify(words)))
+      }
       if (scope === 'site' && !local) {
         try { terms = await siteWords(slice, terms) } catch { /* use the current page alone */ }
       }
@@ -837,6 +846,8 @@
     }
     const unsent = !slice.until && useContext && slice.terms !== slice.sentTerms ? slice.terms : null
     const terms = unsent ? {'X-TD-Words':unsent} : {}
+    const context = !slice.until && slice.polish && useContext ? slice.publicTerms : null
+    if (context && context !== slice.sentPublic) terms['X-TD-Context'] = context
     request(slice.until ? '/release' : '/tick', slice.key, {
       ...terms, ...headersFor(slice, stamp)
     }, (code, response) => {
@@ -883,6 +894,12 @@
       if (g.dead) return
       slice.retries = 0
       if (unsent) slice.sentTerms = unsent
+      if (context) slice.sentPublic = context
+      if (!!response.polish !== !!slice.polish) {
+        slice.polish = !!response.polish
+        slice.publicTerms = slice.sentPublic = undefined
+        slice.wordsAt = 0
+      }
       slice.rtt = now() - sent
       slice.info = response
       refreshDebug(slice)

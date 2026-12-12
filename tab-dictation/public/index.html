@@ -7,6 +7,7 @@
   <title>随页听写 · Tab Dictation</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23122f2b'/%3E%3Cpath d='M7 14v4m6-10v16m6-13v10m6-7v4' stroke='%23bbf6c3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./polish.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body data-mode="off">
@@ -82,7 +83,7 @@
       </div>
       <p class="hint" id="budget">自定义词优先。合计最多 48 个词、256 个字符。点击听写标记可查看生效词表。</p>
     </section>
-    <section id="polish-settings"></section>
+    <section id="polish-settings" data-no-dictation></section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
       <textarea id="test" disabled rows="3" placeholder="开启后点这里，说一句话。你也可以选中一段文字，用语音替换它。" autocomplete="off" spellcheck="false"></textarea>
