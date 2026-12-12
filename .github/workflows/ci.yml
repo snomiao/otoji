@@ -35,15 +35,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: lint
+      # --locked: Cargo.lock and front/Cargo.lock are committed, and a change
+      # to the dependencies must come with its lock. release-plz's release PR
+      # updates the lock's own entry with the version (cargo update
+      # --workspace). Not in the release builds: rust-npm-release.yml stamps
+      # the version it builds into Cargo.toml (a rehearsal's
+      # 0.0.0-rehearsal.<run>), which changes that entry, and --locked would
+      # fail them.
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --no-deps
+      - run: cargo clippy --locked --all-targets --no-deps
       # front/, the npm package's `otoji` command, is a crate of its own
       # (rust-npm-release.yml builds and tests it on every platform).
       - run: cargo fmt --manifest-path front/Cargo.toml -- --check
-      - run: cargo clippy --manifest-path front/Cargo.toml --all-targets
+      - run: cargo clippy --locked --manifest-path front/Cargo.toml --all-targets
       # `check --all-targets` validates the bin compiles too, so we don't
       # need a dedicated bin job.
-      - run: cargo check --all-targets
+      - run: cargo check --locked --all-targets
 
   # Cross-platform napi matrix runs on real PRs only:
   #   - main pushes are covered by release.yml (daily build+publish),
