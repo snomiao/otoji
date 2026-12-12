@@ -22,6 +22,9 @@ from websockets.http11 import Response
 from ledger import Entry
 from prepare_words import build as build_client
 from timeline import Timeline, now_ms
+from word_budget import HINTS, MAX_CHARS, MAX_WORDS, PromptBudget
+
+BYTE_BUDGET = PromptBudget()
 
 ROOT = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -72,7 +75,7 @@ def vocabulary(words):
     """Bound prompt size. Never interpret markup or arbitrary page instructions."""
     result = []
     seen = set()
-    remaining = 256
+    remaining = MAX_CHARS
     if not isinstance(words, (tuple, list)):
         return ()
     for term in words:
@@ -86,7 +89,7 @@ def vocabulary(words):
         result.append(term)
         seen.add(term.casefold())
         remaining -= len(term) + 1
-        if len(result) == 48:
+        if len(result) == MAX_WORDS:
             break
     return tuple(result)
 
@@ -244,13 +247,12 @@ class Hub:
                         engine.page_words = vocabulary(words)
                     except (ValueError, TypeError):
                         engine.page_words = ()
-                page = getattr(engine, "page_words", ()) if self.context else ()
-                engine.hotwords = vocabulary([*self.manual, *page])
-                engine.word_source = len(self.manual)
+                self.set_hints(engine)
             result = target.snapshot(since)
             target.entry.remember(result)
             return reply(200, dict(result, hotwords=engine.hotwords, polish=self.polish,
-                                   manual=engine.word_source,
+                                   manual=engine.word_source, hintCost=engine.hint_cost,
+                                   hintLimit=HINTS if self.models.precise else 0,
                                    speech=bool(engine.live), refining=bool(engine.jobs) and not engine.live))
         except OverflowError:
             self.stop()
@@ -269,6 +271,15 @@ class Hub:
             self.clock = delta
             self.synced = True
         return True
+
+    def set_hints(self, engine):
+        page = engine.page_words if self.context else ()
+        if engine.word_input == (self.manual, page):
+            return
+        terms = vocabulary([*self.manual, *page])
+        budget = getattr(self.models, "prompt", None) or BYTE_BUDGET
+        engine.hotwords, engine.word_source, engine.hint_cost = budget.fit(terms, len(self.manual))
+        engine.word_input = (self.manual, page)
 
     async def hot_events(self, ws):
         # Only the trusted dev dashboard may subscribe. The Vite hook writes
@@ -342,8 +353,11 @@ class Hub:
                             self.context = prefs.get("context") is True
                             private = {word.casefold() for word in self.manual}
                             for target in self.timeline.targets.values():
-                                if not self.context:
-                                    target.engine.page_words = ()
+                                if not target.mode:
+                                    if not self.context:
+                                        target.engine.page_words = ()
+                                    if self.models.precise and (not target.released or not self.context):
+                                        self.set_hints(target.engine)
                                 if target.entry:
                                     target.entry.context = tuple(w for w in target.entry.context
                                                                  if self.context and w.casefold() not in private)

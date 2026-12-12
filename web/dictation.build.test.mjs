@@ -85,6 +85,12 @@ test("production emits only the eight static assets, with no development grants 
   const script = assets["dictation/tab-dictation.user.js"];
   assert.match(script, /tabDictationProtocol = '2'/);
   assert.match(script, /tabDictationAuto = '1'/);
+  // The installed script and dashboard can upgrade independently.
+  const capacity = script.match(/tabDictationWords = '(\d+)'/)?.[1];
+  const control = page.match(/<input\b[^>]*\bid="top"[^>]*>/)?.[0];
+  assert.equal(capacity, "128");
+  assert.ok(control?.includes('value="' + capacity + '"') && control.includes('max="' + capacity + '"'));
+  assert.match(assets["dictation/app.js"], /tabDictationWords/);
   assert.match(assets["dictation/app.js"], /tabDictationAuto/);
   new Script(script);
   assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);

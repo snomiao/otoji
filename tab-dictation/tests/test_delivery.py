@@ -34,7 +34,8 @@ class Probe:
         self.data = bytearray()
         self.results = []
         self.hotwords = self.page_words = ()
-        self.version = self.word_source = 0
+        self.word_input = None
+        self.version = self.word_source = self.hint_cost = 0
         self.closed = self.failed = self.live = self.jobs = False
 
     @property

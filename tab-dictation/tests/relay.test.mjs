@@ -18,6 +18,41 @@ const key = '5f'.repeat(24)
 const env = {crypto, TextEncoder, TextDecoder, atob, btoa, encoder:new TextEncoder()}
 const plain = v => JSON.parse(JSON.stringify(v))
 
+test('128 local terms fit the transport without expanding the cloud context', async () => {
+  const slice = {key,polish:true}
+  const terms = Array.from({length:128},(_,i) => ['新'+String.fromCharCode(0x4e00+i),128-i])
+  const state = {...env, active:slice, topK:128, scope:'page', local:false, useContext:true,
+    pageWords:() => terms, now:Date.now}
+  const scan = runInNewContext(codec + '\n' + words + '\n;updateWords',state)
+  await scan(slice)
+  const decode = raw => JSON.parse(Buffer.from(raw,'base64').toString())
+  assert.deepEqual(decode(slice.terms),terms.map(([word])=>word))
+  assert.deepEqual(decode(slice.publicTerms),terms.slice(0,16).map(([word])=>word))
+  assert.ok(slice.terms.length <= 2400)
+  assert.ok(slice.publicTerms.length <= 1800)
+  state.topK = 2
+  await scan(slice)
+  assert.equal(decode(slice.terms).length,2)
+  assert.equal(decode(slice.publicTerms).length,2)
+})
+
+test('multibyte label limits preserve whole terms and skip an oversized candidate', () => {
+  const encode = runInNewContext(codec + '\n' + words + '\n;encodeList',{...env})
+  const expected = ['张小明','Zoe']
+  const limit = Buffer.byteLength(JSON.stringify(expected))
+  const packed = encode([expected[0],'𠀀'.repeat(24),expected[1]],limit)
+  const data = Buffer.from(packed,'base64')
+  assert.equal(data.length,limit)
+  assert.deepEqual(JSON.parse(data),expected)
+  const large = Array.from({length:128},(_,i)=>'𠀀'.repeat(23)+String.fromCharCode(0x4e00+i))
+  for (const size of [1300,1700]) {
+    const bytes=Buffer.from(encode(large,size),'base64')
+    const decoded=JSON.parse(bytes)
+    assert.ok(bytes.length<=size && decoded.length>0 && decoded.length<128)
+    assert.deepEqual(decoded,large.slice(0,decoded.length))
+  }
+})
+
 function manager() {
   const values = new Map(), events = new Map(), log = []
   let next = 0

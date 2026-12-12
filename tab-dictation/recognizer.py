@@ -9,6 +9,8 @@ import re
 
 import numpy as np
 
+from word_budget import CONTEXT, OUTPUT, PromptBudget
+
 RATE = 16_000
 WINDOW = 512
 PAD = np.zeros(int(.16 * RATE), dtype=np.float32)
@@ -45,12 +47,14 @@ class Models:
             model=str(sv / "model.int8.onnx"), tokens=str(sv / "tokens.txt"),
             num_threads=threads, sample_rate=RATE, use_itn=True)
         self.precise = None
+        self.prompt = None
         if not fast_only and (q / "decoder.int8.onnx").is_file():
             self.precise = so.OfflineRecognizer.from_qwen3_asr(
                 conv_frontend=str(q / "conv_frontend.onnx"),
                 encoder=str(q / "encoder.int8.onnx"), decoder=str(q / "decoder.int8.onnx"),
-                tokenizer=str(q / "tokenizer"), num_threads=threads, max_total_len=1024,
-                max_new_tokens=192)
+                tokenizer=str(q / "tokenizer"), num_threads=threads, max_total_len=CONTEXT,
+                max_new_tokens=OUTPUT)
+            self.prompt = PromptBudget(q / "tokenizer" / "merges.txt")
         # A cancelled asyncio task cannot cancel a native inference in progress.
         # Dedicated single-worker pools keep each recognizer serialized even then.
         self.quick_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live")
@@ -61,7 +65,7 @@ class Models:
         # queued work and release our references without blocking the server.
         self.quick_pool.shutdown(wait=False, cancel_futures=True)
         self.final_pool.shutdown(wait=False, cancel_futures=True)
-        self.fast = self.precise = None
+        self.fast = self.precise = self.prompt = None
 
     def detector(self):
         import sherpa_onnx as so
@@ -108,8 +112,9 @@ class Recognizer:
         self.closed = False
         self.failed = False
         self.version = 0
-        self.hotwords = ()
-        self.word_source = 0
+        self.hotwords = self.page_words = ()
+        self.word_input = None
+        self.word_source = self.hint_cost = 0
 
     @property
     def text(self):
@@ -221,3 +226,5 @@ class Recognizer:
         self.before.clear()
         self.rest = self.vad = None
         self.hotwords = self.page_words = ()
+        self.word_input = None
+        self.word_source = self.hint_cost = 0

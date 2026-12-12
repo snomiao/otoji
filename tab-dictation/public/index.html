@@ -67,7 +67,7 @@
     </section>
     <section class="try" id="vocabulary" hidden>
       <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
-      <input type="text" id="words" maxlength="256" autocomplete="off" spellcheck="false" data-no-dictation
+      <input type="text" id="words" maxlength="1024" autocomplete="off" spellcheck="false" data-no-dictation
         placeholder="输入专名，用逗号分开，例如 Otoji，Tailscale，随页听写">
       <label class="switch"><input type="checkbox" id="context" checked>自动提取人名和罕见词，包括无障碍标签</label>
       <div class="choices" id="choices" hidden>
@@ -78,10 +78,10 @@
             <option value="viewport">可见区域</option>
           </select>
         </label>
-        <label>按词频取前 <input type="number" id="top" value="48" min="1" max="48" data-no-dictation> 个</label>
+        <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
         <p id="scope-info"></p>
       </div>
-      <p class="hint" id="budget">自定义词优先。合计最多 48 个词、256 个字符。点击听写标记可查看生效词表。</p>
+      <p class="hint" id="budget">自定义词优先，合计最多 128 个词、1024 个字符。Qwen3 还会为语音和输出预留空间。点听写标记可查看实际采用的词表和用量。</p>
     </section>
     <section id="polish-settings" data-no-dictation></section>
     <section class="try send-settings" data-no-dictation>

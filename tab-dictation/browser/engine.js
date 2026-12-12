@@ -12,7 +12,7 @@
 
   function vocabulary(input) {
     const terms = [], seen = new Set()
-    let remaining = 256
+    let remaining = 1024
     if (!Array.isArray(input)) return terms
     for (const candidate of input) {
       if (typeof candidate !== 'string') continue
@@ -23,7 +23,7 @@
       seen.add(key)
       terms.push(term)
       remaining -= length + 1
-      if (terms.length === 48) break
+      if (terms.length === 128) break
     }
     return terms
   }
@@ -46,16 +46,24 @@
 
   // Browser SenseVoice has no prompt input. Restore the spelling of recognized
   // terms conservatively, including split letters, without fuzzy substitutions.
-  function restore(text, terms) {
-    for (const term of terms) {
+  const spellingRules = new WeakMap()
+  function compile(terms) {
+    const rules = terms.map(term => {
       const letters = Array.from(term)
       const escape = char => char.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')
       const pattern = /^[\p{L}\p{M}]{3,}$/u.test(term) ? letters.join('[ \\t]*') : letters.map(escape).join('')
       const latin = /^[a-z0-9]/i.test(term)
       const re = new RegExp((latin ? '(?<![a-z0-9])' : '') + pattern +
         (latin ? '(?![a-z0-9])' : ''), 'giu')
-      text = text.replace(re, () => term)
-    }
+      return {re,term}
+    })
+    spellingRules.set(terms,rules)
+    return rules
+  }
+
+  function restore(text, terms) {
+    const rules = spellingRules.get(terms) || compile(terms)
+    for (const {re,term} of rules) text = text.replace(re, () => term)
     return text
   }
 
@@ -350,9 +358,14 @@
           }
         }
         const raw = headers['X-TD-Words']
-        if (this.context && raw) target.page = vocabulary(readList(raw, 2400))
-        target.words = vocabulary([...this.manual, ...target.page])
-        target.manual = this.manual.length
+        // Preserve the immutable list between heartbeats. An in-flight
+        // decode keeps the exact spelling rules it started with.
+        if (!target.configured || (this.context && raw)) {
+          if (this.context && raw) target.page = vocabulary(readList(raw, 2400))
+          target.words = vocabulary([...this.manual, ...target.page])
+          target.manual = this.manual.length
+          target.configured = true
+        }
         const end = Math.min(at, target.limit)
         if (end - target.at > GAP) target.released = true
         else {
