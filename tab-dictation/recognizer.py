@@ -56,6 +56,13 @@ class Models:
         self.quick_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live")
         self.final_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="final")
 
+    def close(self):
+        # Native calls in progress retain their own model references. Cancel
+        # queued work and release our references without blocking the server.
+        self.quick_pool.shutdown(wait=False, cancel_futures=True)
+        self.final_pool.shutdown(wait=False, cancel_futures=True)
+        self.fast = self.precise = None
+
     def detector(self):
         import sherpa_onnx as so
 
