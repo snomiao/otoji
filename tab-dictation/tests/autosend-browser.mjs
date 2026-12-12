@@ -2,10 +2,16 @@
 // synchronous GM-style storage. No real website, microphone, account, OS key
 // handler or network AI service is used. All events stay inside headless Chromium.
 import {readFileSync} from 'node:fs'
+import {resolve} from 'node:path'
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 const source = name => readFileSync(new URL('../'+name,import.meta.url),'utf8')
-const script = source('public/tab-dictation.user.js')
+const hosted = process.argv.includes('--site')
+const script = hosted
+  ? readFileSync(resolve(process.env.SITE_DIST || '../web/dist/dictation','tab-dictation.user.js'),'utf8')
+    .replaceAll('https://otoji.org/dictation','http://127.0.0.1:17860')
+  : source('public/tab-dictation.user.js')
+assert.equal(script.includes('function createRelay('),hosted)
 const app = source('public/app.js')
 assert.ok(script.includes('function toggleLock('))
 const local = app.slice(app.indexOf('  function localPolish('),app.indexOf('  function newJournal()'))
@@ -47,21 +53,39 @@ try {
     const listen = (key,fn) => {
       if (!handlers.has(key)) handlers.set(key,[])
       handlers.get(key).push(fn)
+      return {key,fn}
+    }
+    const unlisten = ({key,fn}) => {
+      const others = handlers.get(key).filter(other=>other!==fn)
+      if (others.length) handlers.set(key,others)
+      else handlers.delete(key)
     }
     const noop=()=>{}
-    const request = ({headers,url,onload}) => {
+    const answer = (headers,url) => {
       const key=headers['X-TD-Target']
       const enabled=store.get(LOCK)?.target === key
       const old=url.endsWith('/release')
       const version=enabled && !old ? f.version : 0
       const text=enabled && !old ? f.text : ''
       if (enabled && !old) f.requests.push(headers)
-      const response={version,text,hotwords:[],manual:0,done:old,polish:store.get(STATE)?.sendMode==='cloud'}
+      return {version,text,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
+        closed:enabled && f.fault==='closed',polish:store.get(STATE)?.sendMode==='cloud'}
+    }
+    const drop = headers => f.fault==='silent' && store.get(LOCK)?.target===headers['X-TD-Target']
+    const request = ({headers,url,onload}) => {
+      if (drop(headers)) return
+      const response=answer(headers,url)
       queueMicrotask(()=>onload({status:200,responseText:JSON.stringify(response)}))
     }
+    hub.addEventListener('tab-dictation:request',event=>{
+      const {ticket,path,headers} = JSON.parse(event.detail)
+      if (drop(headers)) return
+      const result = {status:200,body:answer(headers,path)}
+      hub.dispatchEvent(new CustomEvent('tab-dictation.reply.'+ticket,{detail:JSON.stringify(result)}))
+    })
     const mount = new Function('document','location','GM_getValue','GM_setValue','GM_deleteValue',
-      'GM_addValueChangeListener','GM_registerMenuCommand','GM_openInTab','GM_xmlhttpRequest',script)
-    const gm = [(key,d)=>store.get(key)??d,set,key=>set(key,null),listen,noop,noop,request]
+      'GM_addValueChangeListener','GM_registerMenuCommand','GM_openInTab','GM_xmlhttpRequest','GM_removeValueChangeListener',script)
+    const gm = [(key,d)=>store.get(key)??d,set,key=>set(key,null),listen,noop,noop,request,unlisten]
     mount(hub,new URL(base),...gm)
     mount(document,location,...gm)
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
@@ -72,7 +96,7 @@ try {
     f.setting = mode=>{f.mode=mode;advertise()}
     f.active = ()=>!!store.get(LOCK)
     f.raw = text=>{ f.text=text; f.version++ }
-    f.fresh = ()=>{f.text='';f.version=0;f.requests=[]}
+    f.fresh = ()=>{f.text='';f.version=0;f.requests=[];f.fault=f.onPreview=''}
     f.reply = (raw,index=0,text=null,extra={})=>{
       const lock=store.get(LOCK)
       if (!lock) throw Error('Fixture expected an active lock')
@@ -84,7 +108,13 @@ try {
       }
       deliveryCandidate({target,tab,page,index,raw,text,...extra},mode)
     }
-    hub.addEventListener('tab-dictation:receipt',event=>f.acks.push(JSON.parse(event.detail)))
+    hub.addEventListener('tab-dictation:receipt',event=>{
+      const receipt=JSON.parse(event.detail)
+      f.acks.push(receipt)
+      if (receipt.result==='preview' && f.onPreview) f.fault=f.onPreview
+    })
+    hub.addEventListener('tab-dictation:lock-status',event=>{f.indicator=event.detail})
+    f.expireMarker = ()=>set(LOCK,{mode:f.mode,tag:'1'.repeat(12),until:Date.now()+150})
     document.querySelector('button').addEventListener('click',()=>{
       const field = document.querySelector('#message')
       f.sent.push(field.value)
@@ -204,6 +234,25 @@ try {
   assert.equal((await sent()).length,4)
   console.log('Escape, edits, focus changes, changed or hidden controls, provider changes and private text cancel sending')
 
+  for (const reason of ['closed','done','silent']) {
+    await start()
+    await hear('Delayed confirmation')
+    await page.evaluate(reason=>{window.fixture.onPreview=reason},reason)
+    await reply('Delayed confirmation')
+    await locked(false)
+    assert.equal(await field.inputValue(),'Delayed confirmation.')
+    assert.equal(await page.evaluate(()=>window.fixture.acks.at(-1).result),'interrupted',reason)
+    assert.equal((await sent()).length,4,reason)
+  }
+  await start()
+  await hear('Another draft')
+  await page.evaluate(()=>{window.fixture.fault='done'})
+  await locked(false)
+  assert.equal(await field.inputValue(),'Another draft')
+  assert.equal(await page.evaluate(()=>window.fixture.acks.at(-1).result),'interrupted')
+  assert.equal((await sent()).length,4)
+  console.log('A closed, finished or silent interval cancels the preview and preserves the draft')
+
   await page.evaluate(()=>{window.fixture.skipClear=true})
   await start()
   await hear('One attempt')
@@ -212,12 +261,16 @@ try {
   assert.equal((await sent()).length,5)
   assert.equal((await sent()).at(-1),'One attempt.')
   assert.equal(await field.inputValue(),'One attempt.')
+  assert.equal(await page.evaluate(()=>{window.fixture.expireMarker();return window.fixture.indicator}),'local')
+  await wait(()=>window.fixture.indicator==='')
+  console.log('The dashboard drops a stale marker even if its owner cannot delete it')
   const events = await page.evaluate(()=>{
     clearInterval(window.fixture.heartbeat)
     return {stored:JSON.stringify(window.fixture.stored),results:window.fixture.acks.map(r=>r.result)}
   })
   assert.ok(events.results.includes('stalled'))
-  assert.doesNotMatch(events.stored,/One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand/)
+  assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
+  assert.doesNotMatch(events.stored,/One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {

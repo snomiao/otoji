@@ -266,6 +266,7 @@
       const entry = history.entries.get(history.session + '/' + ack.target)
       if (!entry || !entry.sentences[ack.index]) return
       const messages = {preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
+        interrupted:'焦点确认中断，已取消自动发送',
         stopped:'自动发送已取消', stalled:'发送后输入框未清空，已暂停且不会重试'}
       if (!Object.hasOwn(messages,ack.result)) return
       entry.dispatch ??= new Map()

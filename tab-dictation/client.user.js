@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.9.0
+// @version      1.9.1
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -97,8 +97,17 @@
   }
 
   if (local) {
-    const notice = () => document.dispatchEvent(new CustomEvent('tab-dictation:lock-status',
-      {detail:currentLock()?.mode || ''}))
+    // A terminated tab may be unable to delete its marker. Expire the
+    // dashboard indicator even if no further manager changes arrive.
+    let expiry
+    const notice = () => {
+      clearTimeout(expiry)
+      if (hot?.signal.aborted) return
+      const lock = currentLock()
+      document.dispatchEvent(new CustomEvent('tab-dictation:lock-status',{detail:lock?.mode || ''}))
+      if (lock) expiry = setTimeout(notice, Math.max(1, lock.until - now()))
+    }
+    hot?.signal.addEventListener('abort', () => clearTimeout(expiry), {once:true})
     GM_addValueChangeListener(LOCK,notice)
     GM_addValueChangeListener(RECEIPT, (_name,_old,item) => {
       if (session && item?.tag === session.slice(0,12) && Math.abs(now() - item.at) < 10000)
@@ -925,22 +934,21 @@
       tag:l.key.slice(0,12),until:l.until})
   }
 
-  function endLock(group) {
+  function endLock(group,cause) {
     const l = group.lock
     if (!l) return
     group.lock = null
     clearTimeout(l.delay)
     clearTimeout(l.confirm)
-    if (l.busy && !l.clicked) receipt(l,'stopped')
+    if (!l.clicked) receipt(l,cause || 'stopped')
     if (GM_getValue(LOCK,null)?.nonce === l.nonce) GM_deleteValue(LOCK)
     GM_deleteValue(envelope(l.nonce,l.index))
   }
 
-  function stopLock(l,message) {
+  function stopLock(l,message,cause) {
     if (!l || active?.group.lock !== l) return
-    if (!l.busy && !l.clicked) receipt(l,'stopped')
-    release(true)
-    lockTip(message)
+    release(true,cause)
+    if (message) lockTip(message)
     queueMicrotask(reconcile)
   }
 
@@ -1034,6 +1042,11 @@
     const began = now()
     l.delay = setTimeout(() => {
       if (active?.group.lock !== l) return
+      // A valid local focus or six-second lock alone cannot authorize a
+      // click if the microphone page stopped confirming this exact interval.
+      const age = now() - slice.confirmedAt
+      if (!(slice.confirmedAt > began && age >= 0 && age < 1200))
+        return stopLock(l,null,'interrupted')
       if (!matches() || g.expected !== reply.text || sendControl(l.el) !== button ||
           now() - began > 3500 || now() - began < 1200)
         return stopLock(l,'发送条件已变化，已取消自动发送')
@@ -1135,11 +1148,13 @@
     if (active?.group === group && active.id) release(true)
   }
 
-  function release(discard = false) {
+  function release(discard = false,cause) {
     const slice = active
     if (!slice) return
     if (slice.group.lock) {
-      endLock(slice.group)
+      if (cause === 'interrupted' && !slice.group.lock.clicked)
+        lockTip('焦点确认中断，已取消自动发送。请检查草稿后重新锁定')
+      endLock(slice.group,cause)
       discard = true
     }
     active = null
@@ -1191,7 +1206,7 @@
       // with the same key. A fresh interval can proceed independently.
       if (code === 0 || code >= 500) {
         if (active === slice) {
-          release()
+          release(false,'interrupted')
           clearTimeout(restart)
           restart = setTimeout(reconcile, 150)
         } else if (slice.until && now() - slice.until < 30000 && (slice.retries || 0) < 6) {
@@ -1206,7 +1221,7 @@
       if (!response || code !== 200 || response.failed) {
         slice.done = true
         if (active === slice) {
-          release()
+          release(false,'interrupted')
           clearTimeout(restart)
           restart = setTimeout(reconcile, 600)
         }
@@ -1233,7 +1248,14 @@
       slice.rtt = now() - sent
       slice.info = response
       refreshDebug(slice)
-      if (!response.done && !slice.until && g.lock) void drain(slice)
+      if (!slice.until && g.lock) {
+        if (response.closed || response.done || slice.rtt < 0 || slice.rtt >= 1200)
+          return stopLock(g.lock,null,'interrupted')
+        // Use the time at which this focus was observed, never the later
+        // response time. Slow replies must not extend the confirmation.
+        slice.confirmedAt = stamp
+        void drain(slice)
+      }
       if (g.dead) return
       if (response.done || (slice.until && now() - slice.until > 30000)) {
         slice.done = true

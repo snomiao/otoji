@@ -121,6 +121,11 @@ try {
   await page.evaluate(()=>document.dispatchEvent(new CustomEvent('tab-dictation:receipt',
     {detail:JSON.stringify({target:'1'.repeat(32),index:0,result:'clicked',mode:'cloud'})})))
   assert.match(await page.locator('.log-dispatch').innerText(),/已点击发送/)
+  await page.evaluate(()=>document.dispatchEvent(new CustomEvent('tab-dictation:receipt',
+    {detail:JSON.stringify({target:'two',index:0,result:'interrupted',mode:'cloud'})})))
+  assert.match(await page.locator('.log-segment').filter({hasText:'查看词表'}).locator('.log-dispatch').innerText(),
+    /焦点确认中断，已取消自动发送/)
+  assert.equal(await page.locator('.log-dispatch').filter({hasText:'已点击发送'}).count(),1)
   assert.deepEqual(calls.find(c=>c.text==='查看词表').history,[{user:'打开欧头吉',assistant:'打开Otoji。'}])
   assert.deepEqual(calls.find(c=>c.text==='切到另一页').history,[])
   assert.deepEqual(calls[0].context,['Otoji'])
