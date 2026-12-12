@@ -99,10 +99,80 @@ test('the browser gets a bounded preflight for exactly the supported method and 
   assert.equal(res.headers.get('Access-Control-Allow-Headers'), 'Authorization, Content-Type')
   assert.equal(res.headers.get('Access-Control-Max-Age'), '300')
   assert.match(res.headers.get('Vary'), /Origin/)
+  const affinity = await preflight('POST', 'X-Session-Affinity, Content-Type, authorization')
+  assert.equal(affinity.status, 204)
+  assert.equal(affinity.headers.get('Access-Control-Allow-Headers'),
+    'Authorization, Content-Type, X-Session-Affinity')
+  await rejected(await preflight('POST', 'Authorization, X-Session-Affinity'), 403)
+  await rejected(await preflight('POST', 'Authorization, Content-Type, X-Session-Affinity, X-Other'), 403)
   await rejected(await preflight('GET', 'Authorization, Content-Type'), 403)
   await rejected(await preflight('POST', 'authorization, content-type, x-other'), 403)
   await rejected(await fetch({ method: 'OPTIONS' }), 403)
   assert.deepEqual([calls.length, keys.length], [0, 0])
+})
+
+test('only the binding receives the affinity key, and a new sentence changes the prompt suffix', async () => {
+  const { fetch, calls } = service()
+  const id = randomBytes(16).toString('hex')
+  const history = [{ user: 'earlier', assistant: 'Earlier.' }]
+  const headers = { 'X-Session-Affinity': id, Referer: 'https://private.example' }
+  const { context } = input
+  const response = await fetch({ headers, body: { text: 'one', history, context } })
+  assert.deepEqual(await response.json(), { text: '请打开 Otoji。' })
+  await fetch({ headers, body: { context, text: 'two', history } })
+  await fetch({ body: { text: 'two', context, history } })
+  assert.deepEqual(calls[0][2], { extraHeaders: { 'x-session-affinity': id } })
+  assert.deepEqual(calls[0][2], calls[1][2])
+  assert.equal(calls[2].length, 2)
+  assert.deepEqual(calls[1][1], calls[2][1])
+  for (const [i, text] of ['one', 'two'].entries()) {
+    const params = calls[i][1]
+    assert.deepEqual(params.messages[0], calls[0][1].messages[0])
+    assert.equal(params.messages[1].content, JSON.stringify({ history, context, text }))
+    assert.equal(JSON.stringify(params).includes(id), false)
+    assert.equal(params.response_format.type, 'json_object')
+  }
+})
+
+test('malformed, reused or duplicated affinity values fail before inference', async () => {
+  const id = randomBytes(16).toString('hex')
+  const { fetch, calls, keys } = service({ POLISH_TOKEN: id })
+  const headers = value => ({ 'X-Session-Affinity': value, Authorization: 'Bearer ' + id })
+  for (const value of ['', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32), 'g'.repeat(32),
+    id, id + ', ' + id, 'https://example.org']) {
+    await rejected(await fetch({ headers: headers(value) }), 400)
+  }
+  const other = randomBytes(16).toString('hex')
+  await rejected(await fetch({ headers: headers(other), body: { ...input, text: other } }), 400)
+  assert.deepEqual([calls.length, keys.length], [0, 0])
+})
+
+test('reports exact cache reads, preferring nested counts including an explicit zero', async () => {
+  for (const [details, expected] of [
+    [{ prompt_tokens_details: { cached_tokens: 200 }, prompt_cache_hit_tokens: 1 }, 200],
+    [{ prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 50 }, 0],
+    [{ prompt_cache_hit_tokens: 75 }, 75],
+  ]) {
+    const usage = { prompt_tokens: 200, completion_tokens: 8, provider_field: 'private', ...details }
+    const { fetch } = service({ AI: { run: () => ({ ...result('Ok.'), usage }) } })
+    assert.deepEqual(await (await fetch()).json(), {
+      text: 'Ok.', usage: { promptTokens: 200, cachedTokens: expected },
+    })
+  }
+})
+
+test('missing or invalid counts never become a zero or appear on failed responses', async () => {
+  for (const [prompt_tokens, cached_tokens] of [
+    [undefined, 2], [100, undefined], [100, null], [100, -1], [100, 101],
+    ['100', 1], [100, '0'], [100, 0.5], [1.5, 1], [Number.MAX_SAFE_INTEGER + 1, 1],
+  ]) {
+    const usage = { prompt_tokens, prompt_tokens_details: { cached_tokens } }
+    const { fetch } = service({ AI: { run: () => ({ ...result('Ok.'), usage }) } })
+    assert.deepEqual(await (await fetch()).json(), { text: 'Ok.' })
+  }
+  const usage = { prompt_tokens: 200, prompt_cache_hit_tokens: 100 }
+  const { fetch } = service({ AI: { run: () => ({ ...result('<think>hidden</think>'), usage }) } })
+  await rejected(await fetch(), 502)
 })
 
 test('requires an exact allowed origin and accepts explicitly configured loopback ports', async () => {

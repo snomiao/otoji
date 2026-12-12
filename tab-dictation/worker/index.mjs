@@ -87,11 +87,21 @@ async function readInput(request) {
   }
 }
 
-async function polish(ai, body) {
-  const result = await ai.run(MODEL, {
+function cacheUsage(usage) {
+  const promptTokens = usage?.prompt_tokens
+  const cachedTokens = usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens
+  if (!Number.isSafeInteger(promptTokens) || !Number.isSafeInteger(cachedTokens) ||
+      cachedTokens < 0 || cachedTokens > promptTokens) return null
+  return { promptTokens, cachedTokens }
+}
+
+async function polish(ai, body, affinity) {
+  // Keep the reusable history ahead of changing page terms and the current sentence.
+  const content = JSON.stringify({ history: body.history, context: body.context, text: body.text })
+  const input = {
     messages: [
       { role: 'system', content: SYSTEM },
-      { role: 'user', content: JSON.stringify(body) },
+      { role: 'user', content },
     ],
     reasoning_effort: 'none',
     response_format: { type: 'json_object' },
@@ -99,7 +109,10 @@ async function polish(ai, body) {
     temperature: 0,
     stream: false,
     store: false,
-  })
+  }
+  const result = affinity
+    ? await ai.run(MODEL, input, { extraHeaders: { 'x-session-affinity': affinity } })
+    : await ai.run(MODEL, input)
   const choice = result?.choices?.[0]
   if (choice?.finish_reason !== 'stop' || choice.message?.tool_calls?.length ||
       typeof choice.message?.content !== 'string') return null
@@ -109,7 +122,8 @@ async function polish(ai, body) {
   const limit = Math.min(768, Array.from(body.text).length * 2 + 32)
   if (!shape(output, ['text']) || !sentence(output.text, limit) ||
       /<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(output.text)) return null
-  return output.text
+  const usage = cacheUsage(result.usage)
+  return usage ? { text: output.text, usage } : { text: output.text }
 }
 
 export default {
@@ -136,10 +150,12 @@ export default {
     if (request.method === 'OPTIONS') {
       const requested = (request.headers.get('Access-Control-Request-Headers') || '')
         .toLowerCase().split(',').map(name => name.trim()).sort()
+      const withAffinity = requested.join(',') === 'authorization,content-type,x-session-affinity'
       if (request.headers.get('Access-Control-Request-Method') !== 'POST' ||
-          requested.join(',') !== 'authorization,content-type') return reject(403)
+          (!withAffinity && requested.join(',') !== 'authorization,content-type')) return reject(403)
       headers.set('Access-Control-Allow-Methods', 'POST')
-      headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+      headers.set('Access-Control-Allow-Headers', withAffinity
+        ? 'Authorization, Content-Type, X-Session-Affinity' : 'Authorization, Content-Type')
       headers.set('Access-Control-Max-Age', '300')
       return new Response(null, { status: 204, headers })
     }
@@ -154,9 +170,14 @@ export default {
     if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get('Content-Type')) ||
         request.headers.has('Content-Encoding')) return reject(415)
 
+    const affinity = request.headers.get('X-Session-Affinity')
+    if (affinity !== null && (!/^[0-9a-f]{32}$/.test(affinity) || affinity === env.POLISH_TOKEN))
+      return reject(400)
     const { body, error } = await readInput(request)
     if (error) return reject(error)
-    if (JSON.stringify(body).includes(env.POLISH_TOKEN)) return reject(400)
+    const serialized = JSON.stringify(body)
+    if (serialized.includes(env.POLISH_TOKEN) || (affinity && serialized.includes(affinity)))
+      return reject(400)
     try {
       // One deployment has one bearer. Neither a token nor a transcript belongs in the key.
       const decision = await env.POLISH_LIMIT.limit({ key: 'dictation-polish' })
@@ -168,8 +189,8 @@ export default {
       return reject(503)
     }
     try {
-      const text = await polish(env.AI, body)
-      return text ? Response.json({ text }, { headers }) : reject(502)
+      const output = await polish(env.AI, body, affinity)
+      return output ? Response.json(output, { headers }) : reject(502)
     } catch {
       return reject(502)
     }
