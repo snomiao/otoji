@@ -2,11 +2,11 @@
   "name": "tab-dictation",
   "private": true,
   "type": "module",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 17863 --strictPort",
     "build": "vite build",
-    "test": "node --test --test-concurrency=1 tests/client.test.mjs tests/relay.test.mjs tests/browser-engine.test.mjs tests/dashboard-hot.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/client.test.mjs tests/relay.test.mjs tests/browser-engine.test.mjs tests/dashboard-hot.test.mjs tests/loader.test.mjs",
     "test:browser": "node tests/browser.mjs",
     "test:site": "node tests/browser.mjs --site"
   },

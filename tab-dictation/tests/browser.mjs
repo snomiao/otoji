@@ -152,7 +152,7 @@ try {
   for (const p of [control, install, prompt]) if (!p.isClosed()) await p.close().catch(()=>{})
   assert.equal(await hub.evaluate(()=>window.micRequests),0)
   await hub.locator('#words').fill('Otoji, Kaka, otoji')
-  await hub.locator('#context').check()
+  assert.equal(await hub.locator('#context').isChecked(),true)
   assert.equal(await hub.locator('#scope').inputValue(),'site')
   await hub.locator('#scope').selectOption('viewport')
   await shot(hub, 'ready')
@@ -275,6 +275,10 @@ try {
   await until(async()=> (await tree(b)).includes('NimbusRaven ×2'),'new origin did not get an independent ranking')
   assert.ok(!(await tree(b)).includes('KestrelNimbus'),'same-origin vocabulary crossed domains')
   console.log('Accessible names, label changes, same-origin frequency ranking and cross-origin isolation')
+  // Chromium may restore Playwright's focus emulation after a process swap.
+  // Finish this case explicitly before asserting a restart with no editor.
+  await b.locator('#other').blur()
+  await until(async()=>!(await tree(b)).includes('听写调试信息'),'last editor did not release')
   await hub.bringToFront()
   await hub.locator('#toggle').click()
   await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'microphone not released')

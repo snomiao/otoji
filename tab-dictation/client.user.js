@@ -282,7 +282,7 @@
     return true
   }
 
-  // Only an explicit switch on the microphone page opts into extracting terms.
+  // Extraction starts only during an enabled session and follows the dashboard switch.
   // Never read field values. Scope controls whether to include offscreen text.
   let segmenter
   function candidates(raw) {

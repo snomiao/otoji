@@ -82,10 +82,17 @@ function load() {
     method:'GET', url:client, anonymous:true, nocache:true, timeout:12000,
     onerror:fail, onabort:fail, ontimeout:fail,
     onload(response) {
-      if (response.status !== 200 || (response.finalUrl && response.finalUrl !== client) ||
+      if (response?.status !== 200 || typeof response.responseText !== 'string' || (response.finalUrl && response.finalUrl !== client) ||
           !response.responseText.startsWith('// ==UserScript==') ||
           !response.responseText.includes("const HUB = '" + base + "'")) return fail()
       if (revision !== wanted) { requested = false; return load() }
+      if (!isHub) {
+        const latest = GM_getValue(state, null)
+        if (document.hidden || !document.hasFocus() || !latest?.key || !(Math.abs(Date.now() - latest.at) < 15000)) {
+          requested = false
+          return
+        }
+      }
       let run
       try {
         run = new Function('GM_getValue', 'GM_setValue', 'GM_addValueChangeListener',
@@ -95,9 +102,12 @@ function load() {
       } catch { return fail() }
       const previous = current
       previous?.dispose()
+      const saved = {...data}
       current = null
       try { current = mount(run) }
       catch {
+        for (const key of Object.keys(data)) delete data[key]
+        Object.assign(data, saved)
         try { if (previous) current = mount(previous.run) } catch { applied = '' }
         return fail()
       }
@@ -109,6 +119,7 @@ function load() {
 
 function revise(revision) {
   if (typeof revision !== 'string' || !/^\d{1,24}$/.test(revision) || revision === wanted) return
+  if (/^\d+$/.test(wanted) && BigInt(revision) <= BigInt(wanted)) return
   wanted = revision
   if (!isHub && (document.hidden || !document.hasFocus())) {
     current?.dispose()
@@ -147,6 +158,7 @@ if (isHub) {
     ws.onmessage = event => {
       let payload
       try { payload = JSON.parse(event.data) } catch { return }
+      if (socket !== ws || !payload || typeof payload !== 'object') return
       if (Array.isArray(payload.personal) && JSON.stringify(personal) !== JSON.stringify(payload.personal)) {
         personal = payload.personal
         deliverTerms()
