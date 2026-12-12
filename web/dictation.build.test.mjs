@@ -68,7 +68,10 @@ test("production emits only the seven static assets, with no development grants 
     "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
+  const page = assets["dictation/index.html"];
+  for (const id of ["log-list", "log-count", "log-clear"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
+  assert.match(script, /tabDictationProtocol = '2'/);
   new Script(script);
   assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);
   assert.doesNotMatch(script, /@connect|@grant\s+GM_(?:xmlhttpRequest|unregisterMenuCommand)|new Function\(|__COMMON_WORDS_BLOOM__/);

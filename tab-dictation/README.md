@@ -43,12 +43,18 @@ For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both P
 ## Context and routing
 
 - A single microphone tab captures 16 kHz mono PCM in 20 ms frames. It requests echo cancellation and displays the mode reported by the browser. Hardware and browser support vary. A headset can help if playback still reaches the microphone.
-- Each focus interval gets a random target ID, a start time and repeated confirmations. The server splits frames at sample offsets. It drops audio between fields, rejects expired targets and stops extending a slice when confirmations stall. On a very slow device the result can have gaps.
+- Each focus interval gets a random target ID, a start time and repeated confirmations. The server splits frames at sample offsets. Unassigned speech goes only to the in-memory microphone journal. The service rejects expired targets and stops extending a slice when confirmations stall. On a very slow device the result can have gaps.
 - Each interval has its own voice detector and revision history. A late result for an inactive field waits in that tab. It can be applied only if the same element becomes active with unchanged content. Typing or moving the caret discards pending edits. Manual input gives the field a short break before dictation resumes.
 - Auto vocabulary is **on by default** after microphone activation. Clear the checkbox before starting to disable it. Add names manually or let the script extract unusual words and accessible names from the active editor's page. The script observes DOM text, ARIA labels and descriptions, referenced names and scrolling. It skips input values. A translucent, click-through toast reports additions and removals beside the badge.
 - Choose **可见区域** for the visible viewport, **整个页面** for rendered page text including offscreen text, or **同源网站** for same-origin sharing (the default). It collects from pages you use during dictation, without crawling links. The scheme, host and port must all match. A local Bloom filter screens common English, Chinese and Japanese terms. Select the top 1–48 candidates by observed frequency. A repeated scan replaces that page’s counts.
 - The same-origin cache holds encrypted snapshots of up to 12 recent pages per origin and 12 origins per session. Large documents are sampled with bounded scans. Changing away from same-origin mode, disabling extraction or stopping normally clears the cache.
 - The badge lists the terms accepted for the current target, with different colors for custom and page-derived terms. Custom terms have priority. The combined list is capped at 48 terms and 256 characters. Candidates can be missed or misclassified. The final recognizer can ignore a hint.
+
+## Delivery journal
+
+The microphone page shows the recognized sentences, time, destination hostname, a short tab ID and the kind of editor. Select **复制** beside any sentence. A correction updates its existing row. If the field accepted a shorter prefix, the journal also shows the text actually written. A late correction waits for its original field. A receipt reports the version and accepted length in UTF-16 code units, never the pre-existing contents of the editor.
+
+While the microphone is active, otherwise unassigned audio is recognized after a short buffer and marked **未投递**. These intervals never enter a tab's response queue. Paused pages and detectable sensitive fields send a time mask without text. A site that cannot run the script cannot mark sensitive fields. Stop the microphone when speaking privately. Closing a session immediately stops recording and discards pending audio, including any unprocessed tail. The journal stays in this page's memory until cleared or the page closes.
 
 ## Permissions and privacy
 

@@ -22,6 +22,12 @@ class Element extends EventTarget {
   }
   appendChild(el) { el.parent = this; this.childNodes.push(el); return el }
   replaceChildren(...children) { this.childNodes = children }
+  contains(node) { return node === this || this.childNodes.some(child => child.contains(node)) }
+  insertBefore(node, before) {
+    node.remove()
+    node.parent = this
+    this.childNodes.splice(this.childNodes.indexOf(before), 0, node)
+  }
   remove() { if (this.parent) this.parent.childNodes = this.parent.childNodes.filter(node => node !== this) }
   setAttribute(name, value) { this[name] = value }
   setSelectionRange(start, end, direction) {
@@ -38,16 +44,37 @@ class Element extends EventTarget {
     this.clicks.add(handler)
     options.signal.addEventListener('abort', () => this.clicks.delete(handler), {once:true})
   }
-  click() { for (const callback of this.clicks) callback({isTrusted:true}) }
+  click(isTrusted = true) {
+    const event = {isTrusted, target:this, stopPropagation() { this.stopped = true }}
+    for (let node = this; node && !event.stopped; node = node.parent)
+      for (const callback of node.clicks || []) callback(event)
+  }
 }
 
-function fixture({dev = true, loader = false, browser = false, deferMedia = false} = {}) {
+function fixture({dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
+  state.copies = []
+  state.polishes = []
+  const module = () => ({
+    mount(options) {
+      const api = {
+        options, updates:[], restored:[],
+        ready() { this.started = options.send({type:'polish', enabled:true}) },
+        update(msg, section, key) { this.updates.push({msg, section, key}) },
+        restore(target, section, key) { this.restored.push({target, section, key}) },
+        clear() { this.cleared = true },
+        stop() { this.stopped = true },
+        dispose() { this.disposed = true },
+      }
+      state.polishes.push(api)
+      return api
+    }
+  })
   const permission = new Element('permission')
   permission.state = 'granted'
   const document = new Element('document')
-  document.documentElement = {dataset:{tabDictation:'1', browser:String(browser),
+  document.documentElement = {dataset:{tabDictation:'1', tabDictationProtocol:'2', browser:String(browser),
     dev:String(dev), tabDictationDev:loader ? '1' : ''}}
   function layout() {
     const body = new Element('body')
@@ -88,6 +115,10 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     }
     send(data) { this.sent.push(data) }
     close() { this.readyState = 3; this.dispatchEvent(new Event('close')); this.onclose?.() }
+    log(row) {
+      const data = {type:'log', target:'A', start:1000, version:1, done:false, ...row}
+      this.onmessage?.({data:JSON.stringify(data)})
+    }
     message(type) {
       this.onmessage?.({data:JSON.stringify({type, key:'a'.repeat(48), vocabulary:true})})
     }
@@ -124,7 +155,8 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
   const context = createContext({
     document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
     Event, CustomEvent, URL, DOMParser:class { parseFromString() { return layout() } },
-    navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission}},
+    navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
+      clipboard:{writeText:async text => {state.copies.push(text)}}},
     TabDictationBrowser:browser ? engine() : undefined,
     AbortController, performance, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
@@ -134,6 +166,7 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     }
   })
 
+  if (polish) context.window.TabDictationPolish = module()
   document.head.append = tag => {
     document.head.appendChild(tag)
     state.loads.push(tag.src || tag.href)
@@ -145,6 +178,7 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
         document.currentScript = null
       }
       if (tag.src?.includes('engine.js')) context.TabDictationBrowser = engine()
+      if (tag.src?.includes('polish.js')) context.window.TabDictationPolish = module()
       tag.onload?.()
     }
     if (state.deferLoad) state.resolveLoad = load
@@ -164,6 +198,19 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     }
   })
 }
+
+test('a manager without the protection protocol cannot start a journal session', async () => {
+  const h = fixture({browser:true})
+  delete h.document.documentElement.dataset.tabDictationProtocol
+  h.emit('installed')
+  assert.equal(h.field('toggle').disabled, true)
+  h.field('toggle').click()
+  await flush()
+  assert.equal(h.requests.length, 0)
+  h.document.documentElement.dataset.tabDictationProtocol = '2'
+  h.emit('installed')
+  assert.equal(h.field('toggle').disabled, false)
+})
 
 test('production ignores updates and personal words, even with arbitrary URL payloads', async () => {
   const h = fixture({dev:false, browser:true})
@@ -351,4 +398,127 @@ test('lazy native service receives a two-minute startup budget until ready', asy
   assert.deepEqual([...h.timers.values()], [5000])
   h.emit('stop')
   assert.equal(h.timers.size, 0)
+})
+
+function find(node, name) {
+  if (node.className === 'log-' + name) return node
+  for (const child of node.childNodes) {
+    const match = find(child, name)
+    if (match) return match
+  }
+}
+
+test('sentence revisions update in place and copy preserves whitespace without touching the draft', async () => {
+  const h = fixture()
+  await h.start()
+  const socket = h.sockets[0]
+  h.field('test').value = 'untouched draft'
+  socket.log({site:'https://user:pw@blog.example.test:8443/path?private=true', tab:'aabbccdd0123',
+    field:'textarea', sentences:['First', 'Sec'], text:'First Sec', reason:'waiting'})
+  const list = h.field('log-list'), entry = list.childNodes[0]
+  const lines = find(entry, 'sentences').childNodes
+  const text = find(lines[1], 'text')
+  assert.equal(lines.length, 2)
+  assert.equal(find(entry, 'destination').textContent, 'blog.example.test · Tab aabbccdd · 多行文本框')
+  assert.equal(find(entry, 'status').textContent, '等待原框')
+  const final = '  第二句\n <strong>Otoji</strong>\t'
+  socket.log({version:2, sentences:['First', final], text:'First' + final, delivered:'First  第二句',
+    reason:'written', done:true})
+  socket.log({version:1, sentences:['stale'], text:'stale'})
+  assert.equal(list.childNodes.length, 1)
+  assert.equal(find(lines[1], 'text'), text)
+  assert.equal(text.textContent, final)
+  assert.equal(text.childNodes.length, 0)
+  assert.equal(find(entry, 'status').textContent, '已写入')
+  assert.equal(find(entry, 'delivered').textContent, 'First  第二句')
+  assert.equal(find(entry, 'version').textContent, '已定稿 · 第 2 版')
+  find(lines[0], 'copy').click(false)
+  find(lines[1], 'copy').click()
+  await flush()
+  assert.deepEqual(h.copies, [final])
+  assert.equal(h.field('test').value, 'untouched draft')
+  assert.equal(h.field('log-count').textContent, '2 句')
+  assert.equal(h.requests.length, 1)
+  h.emit('stop')
+})
+
+test('missing and blocked targets are retained, ordered by start and never rendered as links', async () => {
+  const h = fixture()
+  await h.start()
+  const socket = h.sockets[0]
+  for (const [i, reason] of ['no-target','sensitive','paused','edited','cancelled'].entries()) {
+    socket.log({start:5000 - i * 500, target:'slot-' + i, reason, text:'example',
+      site:'<script>secret</script>', tab:'?secret', field:'<script>', done:true})
+  }
+  const rows = h.field('log-list').childNodes
+  assert.equal(rows.length, 5)
+  assert.deepEqual(rows.map(row => find(row, 'status').dataset.state),
+    ['cancelled','edited','paused','sensitive','no-target'])
+  assert.ok(rows.every(row => find(row, 'destination').textContent === '无目标'))
+  assert.equal(h.field('log-count').textContent, '5 句')
+  h.emit('stop')
+  assert.equal(rows.length, 5)
+})
+
+test('clear also suppresses earlier sentences from the same target’s next full snapshot', async () => {
+  const h = fixture()
+  await h.start()
+  const socket = h.sockets[0]
+  socket.log({sentences:['Old', 'retracted draft'], text:'Old retracted draft'})
+  socket.log({sentences:['Old'], text:'Old', version:2})
+  assert.equal(h.field('log-count').textContent, '1 句')
+  h.field('log-clear').click()
+  assert.equal(h.field('log-count').textContent, '0 句')
+  assert.equal(h.field('log-list').hidden, true)
+  socket.log({sentences:['Old'], text:'Old', version:2})
+  assert.equal(h.field('log-list').childNodes.length, 0)
+  socket.log({sentences:['Old','New'], text:'Old New', delivered:'Old N', version:3})
+  const entry = h.field('log-list').childNodes[0]
+  assert.equal(find(entry, 'text').textContent, 'New')
+  assert.equal(find(entry, 'delivered').textContent, ' N')
+  assert.equal(h.field('log-count').textContent, '1 句')
+  h.emit('stop')
+  await h.start()
+  h.sockets[1].log({target:'A', text:'New session'})
+  assert.equal(h.field('log-count').textContent, '2 句')
+  assert.equal(find(h.field('log-list').childNodes[1], 'text').textContent, 'New session')
+  h.emit('stop')
+})
+
+test('log history and polish state survive hot updates with distinct keys after every restart', async () => {
+  const h = fixture({polish:true})
+  const before = h.polishes[0]
+  assert.equal(before.options.send({type:'polish'}), false)
+  assert.equal(before.options.root, h.field('polish-settings'))
+  await h.start()
+  assert.equal(before.started, true)
+  assert.ok(h.sockets[0].sent.includes('{"type":"polish","enabled":true}'))
+  h.sockets[0].log({target:'A', reason:'waiting', text:'First recording'})
+  const first = before.updates[0]
+  assert.equal(first.section, h.field('log-list').childNodes[0])
+  h.update('next', 'public/index.html','public/app.js','public/polish.js')
+  await flush()
+  const after = h.polishes[1]
+  assert.equal(before.disposed, true)
+  assert.equal(before.stopped, true)
+  assert.equal(after.options.state, before.options.state)
+  assert.equal(after.restored[0].key, first.key)
+  assert.equal(after.restored[0].target, 'A')
+  assert.equal(after.restored[0].section, h.field('log-list').childNodes[0])
+  assert.equal(after.updates.length, 0)
+  h.sockets[1].message('ready')
+  h.sockets[1].log({target:'A', text:'Second recording', done:true})
+  assert.notEqual(after.updates[0].key, first.key)
+  const list = h.field('log-list')
+  assert.equal(list.childNodes.length, 2)
+  assert.equal(find(list.childNodes[0], 'text').textContent, 'First recording')
+  assert.equal(find(list.childNodes[1], 'text').textContent, 'Second recording')
+  find(list.childNodes[0], 'copy').click()
+  await flush()
+  assert.deepEqual(h.copies, ['First recording'])
+  h.field('log-clear').click()
+  assert.equal(after.cleared, true)
+  assert.equal(list.childNodes.length, 0)
+  h.emit('stop')
+  assert.equal(after.stopped, true)
 })

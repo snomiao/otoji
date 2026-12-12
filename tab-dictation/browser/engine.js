@@ -5,6 +5,8 @@
   const RATE = 16000
   const PER_MS = RATE / 1000
   const GAP = 1200, RETAIN = 1800, TTL = 45000
+  // Allow every on-time focus report to arrive before recycling unassigned PCM.
+  const RECLAIM = GAP + 50
   const randomKey = () => Array.from(crypto.getRandomValues(new Uint8Array(24)),
     b => b.toString(16).padStart(2, '0')).join('')
 
@@ -26,12 +28,20 @@
     return terms
   }
 
-  function readWords(data) {
-    if (typeof data !== 'string' || data.length > 2400) return []
+  function readList(data, limit) {
+    if (typeof data !== 'string' || data.length > limit) return []
     try {
       const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
-      return vocabulary(JSON.parse(new TextDecoder().decode(bytes)))
+      const items = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes))
+      return Array.isArray(items) ? items : []
     } catch { return [] }
+  }
+
+  function publicContext(data, manual) {
+    const privateTerms = new Set(manual.map(term => term.toLowerCase()))
+    return readList(data, 1800).slice(0, 16).filter(term =>
+      typeof term === 'string' && /^\p{L}[\p{L}_]{1,23}$/u.test(term) &&
+      !privateTerms.has(term.toLowerCase()))
   }
 
   // Browser SenseVoice has no prompt input. Restore the spelling of recognized
@@ -56,8 +66,28 @@
     }, '')
   }
 
+  function metadata(headers) {
+    const tab = headers['X-TD-Tab'], page = headers['X-TD-Page']
+    const site = headers['X-TD-Site'], field = headers['X-TD-Field']
+    const info = {}
+    if (typeof tab === 'string' && /^[0-9a-f]{16}$/.test(tab)) info.tab = tab
+    if (typeof page === 'string' && /^[0-9a-f]{32}$/.test(page)) info.page = page
+    if (typeof site === 'string' && /^(?:[a-z0-9.-]{1,253}|\[[a-f0-9:]{2,45}\])$/i.test(site)) info.site = site
+    if (['input', 'textarea', 'rich'].includes(field)) info.field = field
+    return info
+  }
+
   class Target {
-    constructor(start, cursor) {
+    constructor(start, cursor, id, emit, headers) {
+      this.id = id
+      this.emit = emit
+      this.orphan = !headers
+      this.meta = headers ? metadata(headers) : {}
+      this.blocked = !!headers?.['X-TD-Mode']
+      this.history = new Map()
+      this.written = this.finalized = 0
+      this.delivered = ''
+      this.reason = this.orphan ? 'no-target' : 'waiting'
       this.start = this.at = start
       this.cursor = cursor
       this.limit = Infinity
@@ -69,6 +99,39 @@
       this.live = false
       this.chunks = []
       this.length = this.voiced = this.silent = 0
+    }
+
+    // Only the trusted microphone page receives these snapshots. Never add
+    // transcripts, context or destination metadata to another target's reply.
+    report() {
+      if (!this.version || this.blocked || this.discarded) return
+      const text = join(this.results)
+      this.emit({ type:'log', target:this.id, start:this.start, version:this.version,
+        ...this.meta, sentences:this.results.filter(Boolean), text, delivered:this.delivered,
+        reason:this.reason, done:this.closed && !this.jobs, context:this.context,
+        finalized:this.results.slice(0, this.finalized).filter(Boolean).length })
+    }
+
+    acknowledge(headers) {
+      if (this.blocked || this.orphan || ['edited','cancelled'].includes(this.reason)) return
+      const reason = headers['X-TD-Reason']
+      const raw = headers['X-TD-Written'], size = headers['X-TD-Length']
+      const terminal = reason === 'edited' || reason === 'cancelled'
+      const valid = n => typeof n === 'string' && /^[0-9]{1,10}$/.test(n)
+      if (valid(raw) && Number(raw) < this.written) return
+      if (valid(raw) && valid(size) && this.history.has(Number(raw))) {
+        const version = Number(raw)
+        // Never fabricate a receipt for a result the editor did not retrieve.
+        // Lengths count UTF-16 code units, without an unmatched high surrogate.
+        const delivered = this.history.get(version).slice(0, Number(size)).replace(/[\uD800-\uDBFF]$/, '')
+        if (version > this.written || delivered.length > this.delivered.length) {
+          this.written = version
+          this.delivered = delivered
+          this.reason = delivered ? 'written' : 'cancelled'
+        } else if (!terminal) return
+      } else if (!terminal) return
+      if (terminal) this.reason = reason
+      this.report()
     }
 
     // Each detector starts empty. No pre-roll can come from any other field.
@@ -103,7 +166,12 @@
     }
 
     snapshot(since) {
-      return { version:this.version, text:this.version > since ? join(this.results) : null,
+      const text = this.version > since ? join(this.results) : null
+      if (text !== null) {
+        this.history.set(this.version, text)
+        if (this.history.size > 8) this.history.delete(this.history.keys().next().value)
+      }
+      return { version:this.version, text,
         done:this.closed && !this.jobs, closed:this.closed, failed:false,
         hotwords:this.words, manual:this.manual, speech:this.live, refining:this.jobs > 0 && !this.live }
     }
@@ -141,7 +209,7 @@
 
     result({ id, text }) {
       if (!this.busy || id !== this.id) return
-      const { target, index, words } = this.busy
+      const { target, index, words, final } = this.busy
       this.busy = null
       target.jobs--
       if (text && !target.discarded) {
@@ -149,26 +217,48 @@
         if (next !== target.results[index]) {
           target.results[index] = next
           target.version++
+          if (target.reason === 'written') target.reason = 'waiting'
         }
       }
+      // The serial worker finishes final jobs in utterance order.
+      if (final) target.finalized = index + 1
+      target.report()
       this.next()
     }
   }
 
   class Timeline {
-    constructor(queue) {
+    constructor(queue, emit) {
       this.queue = queue
+      this.emit = emit
+      this.polish = false
+      this.orphan = null
+      this.orphanId = 0
       this.frames = []
       this.targets = new Map()
+      this.lateMasks = new Map()
       this.lastFrame = this.lastStart = 0
       this.manual = []
       this.context = false
+    }
+
+    setPolish(enabled) {
+      this.polish = enabled === true
+      if (!this.polish) {
+        for (const target of this.targets.values()) {
+          if (target.context) {
+            target.context = undefined
+            target.report()
+          }
+        }
+      }
     }
 
     configure({ manual, context }) {
       this.manual = vocabulary(manual)
       this.context = context === true
       for (const t of this.targets.values()) {
+        if (t.blocked) continue
         if (!this.context) t.page = []
         if (!t.released && !t.closed) {
           t.words = vocabulary([...this.manual, ...t.page])
@@ -180,33 +270,79 @@
     query(path, headers, now) {
       if (path !== '/tick' && path !== '/release') return { status:404 }
       const key = headers?.['X-TD-Target']
-      if (!/^[0-9a-f]{32}$/.test(key)) return { status:400 }
+      const mode = headers?.['X-TD-Mode']
+      if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key) ||
+          (mode && !['sensitive','paused'].includes(mode))) return { status:400 }
       const [start, at, since] = ['Start','At','Version'].map(name => Number(headers['X-TD-' + name]))
       if (![start, at, since].every(Number.isSafeInteger) || start < 0 || since < 0 ||
           start > at || at > now + 60) return { status:410 }
       this.expire(now)
       let target = this.targets.get(key)
       if (!target) {
+        // A release can outrun the first heartbeat on the other mailbox. A
+        // late protected interval still masks the pending log, never the new
+        // editor. Don't give an obsolete request a destination or transcript.
+        if (mode && start < this.lastStart) {
+          const previous = this.lateMasks.get(key)
+          if (previous && previous.lo !== start * PER_MS) return { status:410 }
+          const limit = previous?.limit ??
+            Array.from(this.targets.values()).find(t => t.start > start)?.start ?? this.lastStart
+          // A release can trim a provisional mask, never a confirmed prefix.
+          const confirmed = Math.max(previous?.confirmed ?? start, Math.min(at, limit))
+          const released = previous?.released || path === '/release'
+          const until = released ? confirmed : limit
+          if (now - until > RETAIN) this.lateMasks.delete(key)
+          else {
+            if (!previous && this.lateMasks.size >= 80) throw new Error('保护区间过多，已关闭听写。')
+            this.lateMasks.set(key, {lo:start * PER_MS, hi:until * PER_MS, limit, confirmed, released})
+          }
+          return { status:410 }
+        }
         if (this.targets.size >= 80) {
           for (const [id, t] of this.targets)
-            if (t.closed && !t.jobs && !t.version) this.targets.delete(id)
+            if (t.closed && !t.jobs && !t.version &&
+                (t.at === t.start || now - t.at > RETAIN)) this.targets.delete(id)
         }
-        if (this.targets.size >= 80 || start < this.lastStart || now - start > GAP) return { status:410 }
+        if (mode && this.targets.size >= 80) throw new Error('保护区间过多，已关闭听写。')
+        if (this.targets.size >= 80 || start < this.lastStart || (!mode && now - start > GAP)) return { status:410 }
         let cursor = start * PER_MS
         for (const old of this.targets.values()) {
           // Never replay samples consumed before a delayed focus event arrived.
           cursor = Math.max(cursor, old.cursor)
           old.limit = Math.min(old.limit, start)
-          old.at = Math.min(old.at, start)
+          if (old.blocked && !old.closed) {
+            old.at = start
+            old.closed = old.released = old.clipped = true
+          } else old.at = Math.min(old.at, start)
         }
         this.lastStart = start
-        target = new Target(start, cursor)
+        target = new Target(start, cursor, key, this.emit, headers)
         this.targets.set(key, target)
       }
-      if (target.start !== start) return { status:410 }
-      if (!target.released && !target.closed) {
+      if (target.start !== start || (mode && !target.blocked)) return { status:410 }
+      // A release may be repeated to acknowledge a late revision after the
+      // recognizer has finished. It must never restart or extend that target.
+      target.acknowledge(headers)
+      if (target.blocked) {
+        if (!target.closed) {
+          target.at = Math.max(target.at, at)
+          target.cursor = Math.max(target.cursor, target.at * PER_MS)
+          if (path === '/release') target.closed = target.released = true
+        } else if (target.clipped && path === '/release') {
+          // Keep the confirmed prefix, but honour a delayed exact release.
+          target.at = Math.min(target.at, at)
+          target.clipped = false
+        }
+      } else if (!target.released && !target.closed) {
+        if (this.polish && target.meta.page && headers['X-TD-Context'] !== undefined) {
+          const terms = publicContext(headers['X-TD-Context'], this.manual)
+          if (JSON.stringify(terms) !== JSON.stringify(target.context)) {
+            target.context = terms
+            target.report()
+          }
+        }
         const raw = headers['X-TD-Words']
-        if (this.context && raw) target.page = readWords(raw)
+        if (this.context && raw) target.page = vocabulary(readList(raw, 2400))
         target.words = vocabulary([...this.manual, ...target.page])
         target.manual = this.manual.length
         const end = Math.min(at, target.limit)
@@ -217,7 +353,7 @@
         }
         this.deliver(target)
       }
-      return { status:200, body:target.snapshot(since) }
+      return { status:200, body:{...target.snapshot(since), polish:this.polish} }
     }
 
     frame(packet, now) {
@@ -237,6 +373,7 @@
       for (const t of this.targets.values()) {
         if (!t.closed && t.released) this.deliver(t)
       }
+      this.recover(now)
     }
 
     deliver(target, close = false) {
@@ -253,11 +390,72 @@
       if (close || (target.released && this.lastFrame >= until)) {
         target.finish(this.queue)
         target.closed = true
+        target.report()
       }
+    }
+
+    // Retire frames only after the focus-report window. Regular targets own
+    // their confirmed samples. A sensitive or paused target masks the whole
+    // interval, even beyond its last heartbeat. Gaps never enter targets.
+    recover(now) {
+      const through = (now - RECLAIM) * PER_MS
+      if (!this.frames.length || this.frames[0].hi > through) return
+      const first = this.frames[0].lo
+      const spans = []
+      for (const [key, span] of this.lateMasks) {
+        if (span.hi <= first) this.lateMasks.delete(key)
+        else spans.push(span)
+      }
+      for (const target of this.targets.values()) {
+        const lo = target.start * PER_MS
+        if (lo >= through) break
+        if (!target.blocked && !target.closed && target.cursor < through && target.at * PER_MS > first) {
+          this.deliver(target)
+        }
+        const hi = target.blocked && !target.closed ? Infinity : Math.max(target.cursor, target.at * PER_MS)
+        if (hi > first) spans.push({lo, hi})
+      }
+      spans.sort((a, b) => a.lo - b.lo)
+      while (this.frames[0]?.hi <= through) {
+        const frame = this.frames[0]
+        let cursor = frame.lo
+        for (const {lo:begin, hi:end} of spans) {
+          if (begin >= frame.hi) break
+          if (end <= cursor || end <= begin) continue
+          if (cursor < begin) this.logOnly(frame, cursor, begin)
+          this.closeOrphan()
+          cursor = Math.min(frame.hi, end)
+          if (cursor === frame.hi) break
+        }
+        if (cursor < frame.hi) this.logOnly(frame, cursor, frame.hi)
+        this.frames.shift()
+      }
+    }
+
+    logOnly(frame, left, right) {
+      if (this.orphan && this.orphan.cursor !== left) this.closeOrphan()
+      const t = this.orphan ??= new Target(Math.floor(left / PER_MS), left,
+        'no-target-' + ++this.orphanId, this.emit)
+      t.feed(frame.samples.subarray(left - frame.lo, right - frame.lo), this.queue)
+      t.cursor = right
+      if (!t.live && !t.results.length) t.start = Math.floor((right - t.length) / PER_MS)
+      if (!t.live && t.results.length) this.closeOrphan()
+    }
+
+    closeOrphan() {
+      const t = this.orphan
+      if (!t) return
+      this.orphan = null
+      t.finish(this.queue)
+      t.closed = true
+      t.report()
     }
 
     expire(now) {
       for (const [id, t] of this.targets) {
+        // A missing heartbeat may not turn a sensitive or paused interval
+        // into loggable audio. Only a release or newer focus ends its mask.
+        if (t.blocked && !t.closed) continue
         const age = now - t.at
         if (!t.closed && (age > GAP || (t.released && age > 300))) this.deliver(t, true)
         if (age > TTL) {
@@ -269,7 +467,7 @@
 
     status(now) {
       const active = Array.from(this.targets.values()).find(t =>
-        !t.closed && !t.released && t.limit === Infinity && now - t.at < 600)
+        !t.blocked && !t.closed && !t.released && t.limit === Infinity && now - t.at < 600)
       return { type:'status', target:!!active, speech:!!active?.live }
     }
   }
@@ -318,6 +516,7 @@
           if (typeof packet === 'string') {
             const settings = JSON.parse(packet)
             if (settings.type === 'vocabulary') timeline.configure(settings)
+            if (settings.type === 'polish') timeline.setPolish(settings.enabled)
             return
           }
           const now = Date.now()
@@ -331,7 +530,7 @@
 
       function connect() {
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
-        timeline = new Timeline(new Queue(worker))
+        timeline = new Timeline(new Queue(worker), emit)
         socket = { readyState:1, bufferedAmount:0, send, close:abort }
         document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {

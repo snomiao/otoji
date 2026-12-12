@@ -50,10 +50,20 @@
             <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a></div>
             <p id="edition" hidden>二选一。开发版收到 Vite 更新后会自动替换代码，保留网页和草稿。</p></li>
           <li><strong>在这里开启麦克风</strong><p>只需授权这个页面。关闭此页即可停止收音。</p></li>
-          <li><strong>切到目标标签页</strong><p>光标决定文字去向。没有输入框、密码或支付栏时跳过听写。</p></li>
+          <li><strong>切到目标标签页</strong><p>光标决定文字去向。没有输入框时只在本页记录。密码和支付栏会跳过听写。</p></li>
         </ol>
       </section>
     </div>
+    <section class="try log-panel" aria-labelledby="log-title" data-no-dictation>
+      <div class="line">
+        <div class="log-heading"><h2 id="log-title">听写记录</h2><span id="log-count">0 句</span></div>
+        <button type="button" id="log-clear" disabled>清除记录</button>
+      </div>
+      <p class="log-note">未投递的语音也会显示在这里。记录只保留在当前页，刷新或关闭页面后清空。</p>
+      <p id="log-empty">开始说话后，可在这里核对每句话的去向。</p>
+      <div id="log-list" role="region" tabindex="0" aria-label="按时间排列的听写记录" hidden></div>
+      <p id="log-notice" role="status" aria-live="polite"></p>
+    </section>
     <section class="try" id="vocabulary" hidden>
       <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
       <input type="text" id="words" maxlength="256" autocomplete="off" spellcheck="false" data-no-dictation
@@ -72,11 +82,12 @@
       </div>
       <p class="hint" id="budget">自定义词优先。合计最多 48 个词、256 个字符。点击听写标记可查看生效词表。</p>
     </section>
+    <section id="polish-settings"></section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
       <textarea id="test" disabled rows="3" placeholder="开启后点这里，说一句话。你也可以选中一段文字，用语音替换它。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="model">正在连接本机服务</span><span>音频不落盘，识别结果只交给对应输入框。</span></footer>
+  <footer><span id="model">正在连接本机服务</span><span>录音不落盘。听写记录只保存在当前页面。</span></footer>
 </body>
 </html>
