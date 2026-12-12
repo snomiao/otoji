@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f1">
+  <title>随页听写 · Tab Dictation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23122f2b'/%3E%3Cpath d='M7 14v4m6-10v16m6-13v10m6-7v4' stroke='%23bbf6c3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body data-mode="off">
+  <header>
+    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#153731"/><path d="M8 16v4m6-11v18m7-15v12m7-8v4" stroke="#bdf5c6" stroke-width="3" stroke-linecap="round"/></svg>随页听写</div>
+    <span class="local">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
+      仅在本机识别
+    </span>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>常驻麦克风</h1>
+      <p id="intro">保持此页打开，在其他网页点入输入框即可说话。</p>
+    </div>
+    <div class="layout">
+      <section class="panel" aria-labelledby="state">
+        <div class="line">
+          <span class="status"><b></b><span id="state" role="status" aria-live="polite">麦克风已关闭</span></span>
+          <span class="chip" id="echo">回声消除待检测</span>
+        </div>
+        <div class="monitor" aria-hidden="true">
+          <div id="wave"></div>
+        </div>
+        <div class="controls">
+          <button id="toggle" disabled aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
+            <span id="action">开启麦克风</span>
+          </button>
+          <p id="detail">首次使用请先安装脚本，再打开常驻页。</p>
+        </div>
+      </section>
+      <section class="guide" aria-labelledby="guide-title">
+        <div class="line">
+          <h2 id="guide-title">连接网页</h2>
+          <span id="installed" data-ready="false">等待安装</span>
+        </div>
+        <ol>
+          <li><strong>安装全站脚本</strong><p>先启用 Tampermonkey 或 Violentmonkey，再安装下方脚本。</p>
+            <div class="installs"><a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
+            <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a></div>
+            <p id="edition" hidden>二选一。开发版收到 Vite 更新后会自动替换代码，保留网页和草稿。</p></li>
+          <li><strong>在这里开启麦克风</strong><p>只需授权这个页面。关闭此页即可停止收音。</p></li>
+          <li><strong>切到目标标签页</strong><p>光标决定文字去向。没有输入框、密码或支付栏时跳过听写。</p></li>
+        </ol>
+      </section>
+    </div>
+    <section class="try" id="vocabulary" hidden>
+      <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
+      <input type="text" id="words" maxlength="256" autocomplete="off" spellcheck="false" data-no-dictation
+        placeholder="输入专名，用逗号分开，例如 Otoji，Tailscale，随页听写">
+      <label class="switch"><input type="checkbox" id="context" checked>自动提取人名和罕见词，包括无障碍标签</label>
+      <div class="choices" id="choices" hidden>
+        <label>词表范围
+          <select id="scope" data-no-dictation>
+            <option value="site" selected>同源网站</option>
+            <option value="page">整个页面</option>
+            <option value="viewport">可见区域</option>
+          </select>
+        </label>
+        <label>按词频取前 <input type="number" id="top" value="48" min="1" max="48" data-no-dictation> 个</label>
+        <p id="scope-info"></p>
+      </div>
+      <p class="hint" id="budget">自定义词优先。合计最多 48 个词、256 个字符。点击听写标记可查看生效词表。</p>
+    </section>
+    <section class="try">
+      <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
+      <textarea id="test" disabled rows="3" placeholder="开启后点这里，说一句话。你也可以选中一段文字，用语音替换它。" autocomplete="off" spellcheck="false"></textarea>
+    </section>
+  </main>
+  <footer><span id="model">正在连接本机服务</span><span>音频不落盘，识别结果只交给对应输入框。</span></footer>
+</body>
+</html>

@@ -1,0 +1,318 @@
+// Run against tests/fixture_server.py on loopback. This test always uses a
+// new, temporary Chromium profile, a real script manager and synthetic audio.
+import { chromium } from 'playwright-core'
+import {serveSite, mockWorker} from './site.mjs'
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+const manager = resolve(process.env.VM_DIR || '.run/vm')
+assert.equal(JSON.parse(readFileSync(resolve(manager, 'manifest.json'))).manifest_version, 3)
+const site = process.argv.includes('--site') ? await serveSite() : null
+const root = site?.root || 'http://127.0.0.1:17862/'
+const dev = !site && !process.argv.includes('--stable')
+const screenshot = process.argv.includes('--capture')
+const chromiumPath = process.env.CHROME_PATH || chromium.executablePath()
+const context = await chromium.launchPersistentContext('', {
+  headless: true, executablePath: chromiumPath, viewport:{width:1100,height:780},
+  locale: 'en-US', timeout: 35000,
+  args:['--headless=new','--disable-gpu','--disable-extensions-except=' + manager, '--load-extension=' + manager,
+    '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
+    '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows','--no-first-run']
+})
+const messages = []
+context.on('page', p => {
+  p.on('pageerror', e => messages.push(String(e)))
+  p.on('console', e => { if (['warning','error'].includes(e.type())) messages.push(e.text().slice(0, 230)) })
+})
+const shot = async (p, name) => {
+  if (!screenshot) return
+  mkdirSync('.run', {recursive:true})
+  await p.screenshot({path:'.run/' + name + '.png', fullPage:true})
+}
+async function focus(p, css) {
+  await p.bringToFront()
+  await p.locator(css).focus()
+  await p.waitForFunction(id => document.hasFocus() && !document.hidden && document.activeElement.matches(id), css)
+}
+const inspectors = new WeakMap()
+async function tree(page) {
+  // Inspect only the badge. Pulling a thousand-row page repeatedly through
+  // CDP would distort timing when testing the viewport observer.
+  if (!inspectors.has(page)) inspectors.set(page, await context.newCDPSession(page))
+  const session = inspectors.get(page)
+  const {root} = await session.send('DOM.getDocument', {depth:2, pierce:true})
+  const hosts = root.children.at(-1).children.filter(n=>n.localName === 'div')
+  const nodes = await Promise.all(hosts.map(host=>
+    session.send('DOM.describeNode', {nodeId:host.nodeId,depth:-1,pierce:true}).catch(()=>null)))
+  return JSON.stringify(nodes)
+}
+async function until(fn, message, timeout=14000) {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    if (await fn()) return
+    await delay(100)
+  }
+  throw new Error(message)
+}
+try {
+  if (site) await context.route(root+'worker.js', r=>r.fulfill({contentType:'text/javascript', body:mockWorker}))
+  const sw = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', {timeout:15000})
+  const control = context.pages()[0]
+  await control.goto('chrome://extensions/?id=' + new URL(sw.url()).host)
+  const allow = control.getByRole('button',{name:/Allow User Scripts/i})
+  if (!await sw.evaluate(() => !!chrome.userScripts)) {
+    if (await allow.getAttribute('aria-pressed') !== 'true') await allow.click()
+    await until(() => sw.evaluate(() => !!chrome.userScripts),'test profile did not enable user scripts')
+  }
+  // Wait for the MV3 service worker to accept calls before opening the
+  // confirmation page in this new profile.
+  await until(() => sw.evaluate(async () => {
+    try { await chrome.userScripts.getScripts(); return true } catch { return false }
+  }), 'manager permission not ready')
+  const install = await context.newPage()
+  await install.goto(root)
+  await shot(install,'setup')
+  await install.locator(dev ? '#dev' : '#install').click()
+  await until(()=>context.pages().some(p => p.url().includes('/confirm/')), 'missing extension confirmation')
+  const prompt = context.pages().find(p=>p.url().includes('/confirm/'))
+  await prompt.getByRole('button',{name:/^Install\b/}).click({timeout:9000})
+  await until(async()=>prompt.isClosed() || !prompt.url().includes('/confirm/') ||
+    !await prompt.getByRole('button',{name:/^Install\b/}).isEnabled().catch(()=>false) ||
+    await prompt.getByText(/installed successfully|script installed/i).count() > 0, 'script manager did not finish installation', 5000)
+    .catch(async()=>{console.log('Manager status', (await prompt.locator('body').ariaSnapshot()).slice(0,780))})
+  await delay(650)
+  console.log('Installed',site?'browser-only installer':dev?'dev loader':'standalone script')
+  async function newPage() {
+    const p = await context.newPage()
+    const client = await context.newCDPSession(p)
+    client.on('Runtime.exceptionThrown', evt=>messages.push((evt.exceptionDetails.exception?.description || evt.exceptionDetails.text).slice(0,320)))
+    client.on('Runtime.consoleAPICalled', evt=>{
+      if (['warning','error'].includes(evt.type)) messages.push(String(evt.args[0]?.value).slice(0,200))
+    })
+    await client.send('Runtime.enable')
+    await client.send('Emulation.setFocusEmulationEnabled',{enabled:false})
+    return p
+  }
+  const hub = await newPage()
+  if (site) hub.on('websocket', socket => site.unexpected.push(socket.url()))
+  await hub.addInitScript(() => {
+    let generator, ctx
+    window.micRequests = 0
+    window.confirmations = []
+    document.addEventListener('tab-dictation:request', e=>{
+      const {headers, ticket, path} = JSON.parse(e.detail)
+      const age = Date.now() - Number(headers['X-TD-At'])
+      document.addEventListener('tab-dictation.reply.' + ticket, event=>{
+        const response = JSON.parse(event.detail)
+        window.confirmations.push([age, path, headers['X-TD-Target']?.slice(0,6), response.status,
+          response.body?.version, response.body?.closed, response.body?.done])
+        if (window.confirmations.length > 12) window.confirmations.shift()
+      },{once:true})
+    },true)
+    window.frameStats = {sent:0, audible:0, last:0, maxDelay:0}
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function(data) {
+      if (data instanceof ArrayBuffer) {
+        const view = new DataView(data)
+        const stamp = view.getFloat64(0, true)
+        window.frameStats.sent++
+        if (Math.abs(view.getInt16(8, true)) > 500) window.frameStats.audible++
+        window.frameStats.last = Math.round(stamp)
+        window.frameStats.maxDelay = Math.max(window.frameStats.maxDelay, Math.round(Date.now() - stamp))
+      }
+      return send.call(this,data)
+    }
+    window.synthetic = value => { generator.offset.value = value }
+    const permission = window.artificialPermission = new EventTarget()
+    permission.state = 'granted'
+    const query = navigator.permissions.query.bind(navigator.permissions)
+    navigator.permissions.query = async opts => opts.name === 'microphone' ? permission : query(opts)
+    navigator.mediaDevices.getUserMedia = async options => {
+      ++window.micRequests
+      window.requestedAudio = options.audio
+      ctx = new AudioContext({sampleRate:48000})
+      const output = ctx.createMediaStreamDestination()
+      generator = ctx.createConstantSource()
+      generator.offset.value = 0
+      generator.connect(output)
+      generator.start()
+      await ctx.resume()
+      const stream = output.stream
+      const track = window.artificialTrack = stream.getAudioTracks()[0]
+      let echo = true
+      track.getCapabilities = () => ({echoCancellation:[true,'all']})
+      track.getSettings = () => ({echoCancellation:echo})
+      track.applyConstraints = async c => { echo = c.echoCancellation.exact }
+      return stream
+    }
+  })
+  await hub.goto(root)
+  // MV3 script registration may complete just after the confirmation UI.
+  // Refresh the previously opened page once, as a user would after installing.
+  for (let i=0; i<3 && !await hub.locator('#toggle').isEnabled(); i++) {
+    await delay(1200 * (i + 1))
+    if (!await hub.locator('#toggle').isEnabled()) await hub.reload()
+  }
+  await until(()=>hub.locator('#toggle').isEnabled(),'installer did not register on microphone page')
+  for (const p of [control, install, prompt]) if (!p.isClosed()) await p.close().catch(()=>{})
+  assert.equal(await hub.evaluate(()=>window.micRequests),0)
+  await hub.locator('#words').fill('Otoji, Kaka, otoji')
+  assert.equal(await hub.locator('#context').isChecked(),true)
+  assert.equal(await hub.locator('#scope').inputValue(),'site')
+  await hub.locator('#scope').selectOption('viewport')
+  await shot(hub, 'ready')
+  await hub.locator('#toggle').click()
+  await until(()=>hub.evaluate(()=>document.body.dataset.mode==='waiting'), 'microphone did not start')
+  assert.equal(await hub.evaluate(()=>window.requestedAudio.echoCancellation),true)
+  assert.match(await hub.locator('#echo').innerText(),/全部输出/)
+  console.log('Microphone only on explicit click, all-output echo cancellation checked')
+  await context.route('https://*.invalid/**', r => r.fulfill({
+    status:200, contentType:'text/html; charset=utf-8',
+    headers: {'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'"},
+    body:new URL(r.request().url()).pathname === '/other' ?
+      '<h1>NimbusRaven NimbusRaven</h1><textarea id="other"></textarea>' :
+      '<!doctype html><meta charset=utf-8><h1>FjordZebra</h1><p>Test Hello Windows 学院 输入 語音 學院 測試</p><p hidden>HiddenZebra</p><p>張凌嶸</p>' +
+      '<button id=icon aria-label="AstraPeony" aria-description="UlmoDrift">+</button>' +
+      '<button aria-labelledby="name-ref">?</button><span style="position:absolute;left:-9000px" id="name-ref">RavenQuill</span>' +
+      '<button hidden aria-label="HiddenUnicorn">!</button><input type=password aria-label="SecretZebra">' +
+      '<textarea id="draft">Before X after</textarea><input id="other">' +
+      '<input type=password id=pw><input autocomplete="one-time-code" id=otp>' +
+      '<input autocomplete="cc-number" id=card><input readonly id=ro>' +
+      '<input style="opacity:0" id=ghost><input style="position:fixed;top:2000px" id=offscreen>' +
+      '<label id="secret">Payment PIN</label><input id="labelled" aria-labelledby="secret">' +
+      '<input style="clip-path:inset(100%)" id="clipped"><div data-no-dictation><input id=excluded></div>' +
+      '<div id=rich contenteditable=true><strong>保留</strong>正文</div>' +
+      '<button id=under style="position:fixed;bottom:57px;right:16px;width:300px;height:36px">Test</button>'
+  }))
+  const a = await newPage()
+  await a.goto('https://one.invalid/')
+  const b = await newPage()
+  await b.goto('https://two.invalid/')
+  await focus(a,'#draft')
+  await a.locator('#draft').evaluate(el=>el.setSelectionRange(7,8))
+  if(screenshot) {
+    await delay(850)
+    await shot(a,'first')
+  }
+  await until(async()=> (await tree(a)).includes('FjordZebra'), 'no active hotwords or no badge')
+  let view = await tree(a)
+  assert.ok(view.includes('Otoji') && view.includes('Kaka') && view.includes('張凌嶸') && !view.includes('HiddenZebra'))
+  for (const name of ['AstraPeony','RavenQuill','UlmoDrift']) assert.ok(view.includes(name),'missing ARIA term ' + name)
+  for (const hidden of ['SecretZebra','HiddenUnicorn']) assert.ok(!view.includes(hidden),'sensitive label ' + hidden)
+  for(const common of ['Test','Hello','Windows','学院','输入','語音','學院','測試']) {
+    assert.ok(!view.includes('"nodeValue":"' + common + '"'), 'common term should not be included: '+common)
+  }
+  await a.mouse.click(1050,749)
+  assert.equal(await a.evaluate(()=>document.activeElement.id),'draft')
+  assert.ok((await tree(a)).includes('aria-expanded","true'))
+  await shot(a, 'debug')
+  await a.mouse.click(1050,749)
+  await a.locator('#icon').evaluate(el=>el.setAttribute('aria-label','ZinniaMoss'))
+  await until(async()=> (await tree(a)).includes('＋ZinniaMoss'),'label mutation did not refresh the list')
+  await a.locator('h1').evaluate(el=>{el.textContent='NimbusZebra'})
+  await until(async()=> (await tree(a)).includes('＋NimbusZebra'), 'missing hotword change toast')
+  assert.equal(await a.evaluate(()=>document.elementFromPoint(1030,706).id),'under')
+  await shot(a,'toast')
+  await a.evaluate(() => {
+    const container = document.createElement('section')
+    container.style.cssText = 'overflow:auto;height:42px'
+    container.innerHTML = '<p>TopNimbus</p>' + '<p>hello</p>'.repeat(1010) + '<p>DeepNimbus</p>'
+    container.id = 'scroll-test'
+    document.body.appendChild(container)
+  })
+  await until(async()=> (await tree(a)).includes('TopNimbus'), 'newly visible terms not observed')
+  assert.ok(!(await tree(a)).includes('DeepNimbus'))
+  await a.locator('#scroll-test').evaluate(el=>{el.scrollTop=el.scrollHeight})
+  await until(async()=> (await tree(a)).includes('DeepNimbus'), 'long scroller missed visible term')
+  await a.locator('#scroll-test').evaluate(el=>el.remove())
+  console.log('CSP site, custom and visible-only terms, live observer, click-through toast, focus-preserving badge')
+  const play = value => hub.evaluate(v=>window.synthetic(v),value)
+  await play(.25)
+  await until(async()=> (await a.locator('#draft').inputValue()).includes('Alpha'),'no first partial')
+  await play(0)
+  await delay(50)
+  await focus(b,'#other')
+  await until(async()=>(await tree(b)).includes('Otoji'),'missing second target')
+  await play(-.25)
+  await until(async()=> (await b.locator('#other').inputValue()).includes('Beta'), 'no second partial')
+  await play(0)
+  await until(async()=> (await b.locator('#other').inputValue())==='Beta done','second result mismatch')
+  assert.ok(!(await a.locator('#draft').inputValue()).includes('Beta'))
+  await focus(a,'#draft')
+  await until(async()=> (await a.locator('#draft').inputValue())==='Before Alpha done after',
+              'late revision did not return to the original selection')
+  console.log('Two origins, two waveforms, late correction, selection and suffix preserved')
+  for(const selector of ['#pw','#otp','#card','#ro','#ghost','#offscreen','#labelled','#clipped','#excluded']) {
+    await a.locator(selector).evaluate(el=>el.focus({preventScroll:true}))
+    await delay(130)
+    assert.ok(!(await tree(a)).includes('听写调试信息'), selector+' must not receive speech')
+  }
+  await focus(a,'#rich')
+  await a.locator('#rich').evaluate(el=>window.getSelection().collapse(el,el.childNodes.length))
+  await until(async()=> (await tree(a)).includes('富文本'), 'missing rich editor badge')
+  await play(.24)
+  await until(async()=> (await a.locator('#rich').textContent()).includes('Alpha'), 'missing rich draft')
+  await play(0)
+  await until(async()=> (await a.locator('#rich').textContent())==='保留正文Alpha done','rich field lost content')
+  assert.equal(await a.locator('#rich strong').innerText(),'保留')
+  await focus(a,'#other')
+  await until(async()=> (await tree(a)).includes('Otoji'), 'other field was not connected')
+  await play(.24)
+  await until(async()=> (await a.locator('#other').inputValue()).includes('Alpha'),'no draft for edit')
+  await play(0)
+  await a.locator('#other').fill('manual edit')
+  await delay(700)
+  assert.equal(await a.locator('#other').inputValue(),'manual edit')
+  console.log('Password, verification, payment, read-only and hidden exclusions, rich markup, manual edits')
+  await hub.bringToFront()
+  await hub.locator('#scope').selectOption('site')
+  await hub.locator('#top').fill('1')
+  await hub.locator('#top').blur()
+  await a.locator('h1').evaluate(el=>{el.textContent='KestrelNimbus KestrelNimbus KestrelNimbus'})
+  await focus(a,'#draft')
+  await until(async()=> (await tree(a)).includes('KestrelNimbus ×3'),'term frequency missing')
+  await b.goto('https://one.invalid/other')
+  await focus(b,'#other')
+  await until(async()=> (await tree(b)).includes('KestrelNimbus ×3'),'top term not shared across same-origin paths')
+  assert.ok(!(await tree(b)).includes('"nodeValue":"NimbusRaven ×2"'), 'lower frequency term exceeded top K')
+  await b.goto('https://two.invalid/other')
+  await focus(b,'#other')
+  await until(async()=> (await tree(b)).includes('NimbusRaven ×2'),'new origin did not get an independent ranking')
+  assert.ok(!(await tree(b)).includes('KestrelNimbus'),'same-origin vocabulary crossed domains')
+  console.log('Accessible names, label changes, same-origin frequency ranking and cross-origin isolation')
+  // Chromium may restore Playwright's focus emulation after a process swap.
+  // Finish this case explicitly before asserting a restart with no editor.
+  await b.locator('#other').blur()
+  await until(async()=>!(await tree(b)).includes('听写调试信息'),'last editor did not release')
+  await hub.bringToFront()
+  await hub.locator('#toggle').click()
+  await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'microphone not released')
+  if (!site) await until(async()=> !(await (await fetch(root+'health')).json()).active, 'server retained microphone session')
+  await hub.locator('#toggle').click()
+  await until(()=>hub.evaluate(()=>document.body.dataset.mode==='waiting'),'restart failed')
+  await hub.evaluate(()=>window.artificialTrack.dispatchEvent(new Event('ended')))
+  await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'disconnection did not stop mic')
+  if (!site) await until(async()=> !(await (await fetch(root+'health')).json()).active, 'server did not release old session')
+  await hub.locator('#toggle').click()
+  await until(()=>hub.evaluate(()=>document.body.dataset.mode==='waiting'),'second restart failed')
+  await hub.evaluate(()=> {
+    window.artificialPermission.state = 'denied'
+    window.artificialPermission.dispatchEvent(new Event('change'))
+  })
+  await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'permission change did not stop mic')
+  if (site) assert.deepEqual(site.unexpected, [])
+  console.log('Mic stop, restart, device disconnection and permission revocation passed')
+} catch (error) {
+  console.error(messages.slice(-24))
+  for(const p of context.pages().filter(p=>/^https?:/.test(p.url()))) {
+    if(p.url().includes('.invalid')) console.error('badge text',
+      [...(await tree(p)).matchAll(/"nodeValue":"([^"]+)"/g)].map(m=>m[1]).slice(0,16))
+    console.error(p.url(),await p.evaluate(()=>[document.hasFocus(),document.hidden,document.activeElement.id,
+      document.getElementById('state')?.textContent,document.getElementById('detail')?.textContent,
+      document.querySelector('#draft')?.value,document.querySelector('#other')?.value,
+      document.querySelector('#rich')?.innerHTML,window.frameStats,Date.now(),window.confirmations]))
+  }
+  throw error
+} finally { site?.close(); await context.close() }

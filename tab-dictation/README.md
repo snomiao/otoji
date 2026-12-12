@@ -1,0 +1,115 @@
+# Tab Dictation · 随页听写
+
+Keep one browser tab open for the microphone. Click into an editor in another tab and speak. When you change tabs or fields, the next audio interval belongs to the newly focused editor. A first pass appears as you speak, and a second pass revises that same selection.
+
+Choose a browser-only session or an independent local service. Both offer a Chinese dashboard and a userscript for ordinary web pages. Neither needs an account or a cloud speech API.
+
+## Use the browser edition
+
+Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start downloads about 228 MiB of model data and the WebAssembly runtime. The browser caches model data where available. The microphone prompt follows model initialization.
+
+This edition runs Otoji's SenseVoice recognizer in a browser worker. It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
+
+The independent service below adds Silero voice detection and Qwen3 ASR with per-utterance vocabulary hints. It also works with a private HTTPS host and includes an optional development loader.
+
+## Start locally
+
+Install [uv](https://docs.astral.sh/uv/) and a userscript manager. Chromium with Violentmonkey is the tested combination. Some browsers require enabling “Allow User Scripts” in extension settings.
+
+Run these commands from `tab-dictation/`. The first start fetches the models and prepares the installer with its bundled common-word filter. Allow about 1.15 GiB for the models plus space for dependencies.
+
+On Windows, use PowerShell.
+
+```powershell
+.\start.ps1
+```
+
+On macOS or Linux, use a Python 3.13 environment with compatible wheels.
+
+```sh
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python setup_models.py
+.venv/bin/python server.py
+```
+
+1. Open [the microphone page](http://127.0.0.1:17860/) and choose **安装用户脚本**. Confirm installation in the manager, then open the microphone page.
+2. Choose **开启麦克风** and allow microphone access on this page. Try the test box, then click into a text field on another site. Keep the microphone page open.
+3. Click **听写中** in the lower-right corner to inspect the connection, echo cancellation setting, revision count and active vocabulary. Opening the panel preserves the editor focus.
+4. End the session with **关闭麦克风**, close the microphone page, or choose the stop command in the userscript menu. The menu can also pause the current page.
+
+For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both Python commands. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
+
+## Context and routing
+
+- A single microphone tab captures 16 kHz mono PCM in 20 ms frames. It requests echo cancellation and displays the mode reported by the browser. Hardware and browser support vary. A headset can help if playback still reaches the microphone.
+- Each focus interval gets a random target ID, a start time and repeated confirmations. The server splits frames at sample offsets. It drops audio between fields, rejects expired targets and stops extending a slice when confirmations stall. On a very slow device the result can have gaps.
+- Each interval has its own voice detector and revision history. A late result for an inactive field waits in that tab. It can be applied only if the same element becomes active with unchanged content. Typing or moving the caret discards pending edits. Manual input gives the field a short break before dictation resumes.
+- Auto vocabulary is **on by default** after microphone activation. Clear the checkbox before starting to disable it. Add names manually or let the script extract unusual words and accessible names from the active editor's page. The script observes DOM text, ARIA labels and descriptions, referenced names and scrolling. It skips input values. A translucent, click-through toast reports additions and removals beside the badge.
+- Choose **可见区域** for the visible viewport, **整个页面** for rendered page text including offscreen text, or **同源网站** for same-origin sharing (the default). It collects from pages you use during dictation, without crawling links. The scheme, host and port must all match. A local Bloom filter screens common English, Chinese and Japanese terms. Select the top 1–48 candidates by observed frequency. A repeated scan replaces that page’s counts.
+- The same-origin cache holds encrypted snapshots of up to 12 recent pages per origin and 12 origins per session. Large documents are sampled with bounded scans. Changing away from same-origin mode, disabling extraction or stopping normally clears the cache.
+- The badge lists the terms accepted for the current target, with different colors for custom and page-derived terms. Custom terms have priority. The combined list is capped at 48 terms and 256 characters. Candidates can be missed or misclassified. The final recognizer can ignore a hint.
+
+## Permissions and privacy
+
+The microphone is requested only after a click on the dashboard. While enabled, audio streams to the selected recognition service even when there is no editor. A short in-memory buffer accommodates timing differences. The service does not save audio or transcripts to files. Closing the recording session clears the server's targets. Submitted words, partial results and edits can be read by the website receiving them. Review text before sending it. Websites can autosave or react to input events.
+
+The userscript needs access to HTTP and HTTPS pages. It checks the active tab, selection, field type, visibility and common signs of sensitive fields. It skips passwords, one-time codes, recognizable payment fields, read-only inputs and inaccessible cross-origin frames. These checks are heuristic. Pause dictation before entering sensitive information. Browser-internal pages, closed shadow roots and editors that reject normal input events can be unsupported. A site can opt out a subtree with `data-no-dictation`.
+
+The script manager shares a short-lived session capability and status between tabs. Each target retrieves its own revisions using privileged, cookie-free requests. No plaintext transcripts or page vocabulary are broadcast through manager storage. The native edition sends a bounded list of candidates to the selected speech service when page vocabulary is enabled. A page may contain private names. Turn the option off before using sensitive sites.
+
+## Private HTTPS host
+
+The HTTP listener binds to `127.0.0.1`. To reach it from another device, use a trusted private HTTPS reverse proxy supporting WebSockets. Preserve the host and path prefix. Keep the dashboard and target sites in the same browser profile on the client device.
+
+```sh
+python server.py --public-url https://voice.example.test/dictation
+```
+
+Use the corresponding `-PublicUrl` option on Windows. Forward `/dictation` to `http://127.0.0.1:17860/dictation` and open `https://voice.example.test/dictation/`. Install the script from that address so its destination and manager permissions match. Audio and enabled vocabulary now travel to that host. Use a dedicated trusted origin with access controls. The service checks the host, WebSocket origin and per-recording capability, and allows one microphone connection at a time. It has no multi-user sign-in.
+
+## Development loader
+
+Install [Bun](https://bun.sh/) and run the following in this directory, or use `.\start.ps1 -Dev`.
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run build
+```
+
+Run the service with `--dev` and keep `bun run dev` running for Vite updates. Open the microphone page and choose **开发版加载器**. Enable only one edition. Vite and [vite-plugin-monkey](https://vite-plugin-monkey.pages.dev/) build a small installer. The development loader requests the latest client from the configured service when the page is active and dictation is enabled. It also runs on the microphone page for setup. Vite sends a revision when a source file changes. The manager compiles the replacement before disposing the previous client, listeners and UI. Active targets update in place. Background tabs apply pending updates on activation. No target page reload is needed. Reinstall the small loader for changes to its own bootstrap or manager permissions.
+
+Optional personal terms belong in a local `.run/personal-words.json` array of strings. Only a trusted private development dashboard should receive this file's content. Keep the Vite server on loopback. Only the dashboard service should be proxied.
+
+The loader executes downloaded JavaScript with userscript privileges. Use it only with a service you control. The regular userscript runs the installed client without that extra code fetch. Both editions request an isolated manager environment. Browser or manager restrictions may block the development loader.
+
+## Tests
+
+With the Python environment active, build the word filter and run the unit tests. These need no audio hardware or downloaded ASR models.
+
+```sh
+python prepare_words.py
+python -m unittest discover -s tests
+bun run test
+```
+
+For a browser test, build the development loader, unpack [Violentmonkey MV3 2.50.0](https://github.com/violentmonkey/violentmonkey/releases/tag/v2.50.0) into `.run/vm/` or set `VM_DIR`, and set `CHROME_PATH` to a Chromium executable that supports loading unpacked extensions. Start `python tests/fixture_server.py` in one terminal. Run the following in a second terminal.
+
+```sh
+bun run test:browser
+bun run test:browser --stable
+```
+
+The fixture uses loopback port 17862, a disposable profile, two synthetic sites, synthetic waveforms and deterministic decoding. It tests routing, input protection, live vocabulary, click-through notifications, device loss and permission revocation. The browser test never uses an existing profile.
+
+To test the public site, build the Otoji web app in the sibling `web/` directory. Its Vite plugin emits seven files under `dist/dictation/` and excludes that path from the main service worker's navigation fallback. Run `bun run test:site` here. This serves the built files temporarily on loopback, adjusts the installer origin and replaces only model inference with a synthetic worker. The site test checks that the dashboard opens no WebSocket.
+
+For an optional offline model check, provide two distinct short 16 kHz mono PCM16 WAV clips to `python tests/asr_smoke.py first.wav second.wav`. It prints both transcripts to your terminal.
+
+## Data and models
+
+The model installer downloads pinned [SenseVoice](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html), [Qwen3 ASR](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) and Silero VAD artifacts from [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models). Model files remain local and subject to their respective terms.
+
+To regenerate the bundled `common-words.bloom` file, install `requirements-words.txt` and run `python prepare_words.py --rebuild` in the virtual environment. The web build reads that 256 KiB file directly and needs no Python packages.
+
+The generated Bloom filter adapts [wordfreq 3.1.1 by Robyn Speer and contributors](https://github.com/rspeer/wordfreq#license). It adds traditional Chinese variants via OpenCC and a small list of interface terms. The derived membership data is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The sources described in the upstream attribution include [OpenSubtitles](https://www.opensubtitles.org/), [Google Books Ngram Viewer](https://books.google.com/ngrams), [Leeds Internet Corpus](http://corpus.leeds.ac.uk/list.html), [Wikipedia](https://www.wikipedia.org/), [ParaCrawl](https://paracrawl.eu/) and SUBTLEX by Marc Brysbaert and colleagues.
