@@ -13,7 +13,7 @@ class Element extends EventTarget {
   constructor(name) {
     super()
     this.name = name
-    this.value = name === 'scope' ? 'site' : name === 'top' ? '48' : ''
+    this.value = name === 'scope' ? 'site' : name === 'top' ? '128' : ''
     this.checked = false
     this.hidden = true
     this.dataset = {}
@@ -212,6 +212,15 @@ test('a manager without the protection protocol cannot start a journal session',
   assert.equal(h.field('toggle').disabled, false)
 })
 
+test('the old installer keeps dictation available and prompts for a vocabulary upgrade', () => {
+  const h = fixture({browser:true})
+  assert.equal(h.field('toggle').disabled,false)
+  assert.match(h.field('install').textContent,/128/)
+  h.document.documentElement.dataset.tabDictationWords = '128'
+  h.emit('installed')
+  assert.equal(h.field('install').textContent,'重新安装脚本')
+})
+
 test('production ignores updates and personal words, even with arbitrary URL payloads', async () => {
   const h = fixture({dev:false, browser:true})
   h.emit('personal', ['Name'])
@@ -236,9 +245,12 @@ test('personal terms require the loader and append without losing the manual dra
   h.emit('personal', ['NewName','manual','newname','<bad>',null,'山茶花'])
   assert.equal(field.value, 'Manual, Cardamom,NewName,山茶花')
   assert.deepEqual([field.selectionStart,field.selectionEnd,field.selectionDirection],[2,6,'backward'])
-  h.emit('personal', Array.from({length:100}, (_,i) => 'LongName' + i))
-  assert.ok(field.value.length <= 256)
-  assert.ok(field.value.split(',').length <= 48)
+  h.emit('personal', Array.from({length:150}, (_,i) => 'LongName' + i))
+  assert.ok(field.value.length > 256 && field.value.length <= 1024)
+  assert.ok(field.value.split(',').length > 48 && field.value.split(',').length <= 128)
+  field.value = ''
+  h.emit('personal', Array.from({length:150}, (_,i) => 'T' + i))
+  assert.equal(field.value.split(',').length,128)
 })
 
 test('stylesheet swaps without detaching the current track or accepting other filenames', async () => {

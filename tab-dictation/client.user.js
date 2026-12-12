@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.9.1
+// @version      1.10.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -48,7 +48,7 @@
   let suspended = false
   let useContext = false
   let scope = 'site'
-  let topK = 48
+  let topK = 128
   let echo = ''
   let debug = null
 
@@ -141,7 +141,7 @@
     const previous = [useContext, scope, topK].join()
     useContext = !!(key && value.context)
     scope = ['viewport', 'page', 'site'].includes(value?.scope) ? value.scope : 'site'
-    topK = Math.min(48, Math.max(1, Number.parseInt(value?.topK, 10) || 48))
+    topK = Math.min(128, Math.max(1, Number.parseInt(value?.topK, 10) || 128))
     const changed = previous !== [useContext, scope, topK].join()
     if (changed && active && !active.mode) {
       active.terms = active.sentTerms = active.frequency = undefined
@@ -181,6 +181,7 @@
     const install = () => {
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
+      document.documentElement.dataset.tabDictationWords = '128'
       document.documentElement.dataset.tabDictation = '1'
       document.dispatchEvent(new Event('tab-dictation:installed'))
     }
@@ -584,6 +585,20 @@
     return rankPages(next)
   }
 
+  // Count each serialized item once, including quotes and separators.
+  // A long label can be skipped without discarding all shorter names.
+  function encodeList(terms, bytes) {
+    const accepted = []
+    let available = bytes - 2
+    for (const term of terms) {
+      const size = encoder.encode(JSON.stringify(term)).length + (accepted.length ? 1 : 0)
+      if (size > available) continue
+      available -= size
+      accepted.push(term)
+    }
+    return pack(encoder.encode(JSON.stringify(accepted)))
+  }
+
   async function updateWords(slice) {
     if (!useContext || slice.scanning || slice.until) return
     slice.scanning = true
@@ -596,16 +611,15 @@
         // send the accumulated same-origin cache or the manual vocabulary.
         const words = pageWords(true,true).map(([word]) => word)
           .filter(w => /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w)).slice(0, Math.min(16,topK))
-        slice.publicTerms = pack(encoder.encode(JSON.stringify(words)))
+        slice.publicTerms = encodeList(words,1300)
       }
       if (scope === 'site' && !local) {
         try { terms = await siteWords(slice, terms) } catch { /* use the current page alone */ }
       }
       if (active !== slice || !useContext || config !== [scope, topK].join() || slice.wordsAt !== at) return
       const list = terms.slice(0, topK).map(([word]) => word)
-      while (list.length && encoder.encode(JSON.stringify(list)).length > 1700) list.pop()
       slice.frequency = new Map(terms)
-      slice.terms = pack(encoder.encode(JSON.stringify(list)))
+      slice.terms = encodeList(list,1700)
     } finally { slice.scanning = false }
   }
 
@@ -725,7 +739,7 @@
     debug.echo.textContent = echo || '回声消除模式未知'
     const words = info?.hotwords || []
     debug.title.textContent = '已启用热词  ' + words.length
-    const token = JSON.stringify([words, info?.manual, useContext, scope, topK,
+    const token = JSON.stringify([words, info?.manual, info?.hintCost, info?.hintLimit, useContext, scope, topK,
       words.map(w => slice.frequency?.get(w))])
     if (debug.token === token) return
     debug.token = token
@@ -747,6 +761,8 @@
     }
     debug.source.textContent = '自定义 ' + (info?.manual || 0) + '   ·   ' +
       (useContext ? scopeName() + ' ' + (words.length - (info?.manual || 0)) + ' / ' + topK : '自动提取未开启')
+    if (info?.hintLimit && Number.isSafeInteger(info.hintCost))
+      debug.source.textContent += '  ·  Qwen3 估算 ' + info.hintCost + ' / ' + info.hintLimit + ' tokens'
   }
 
   function showBadge(visible) {

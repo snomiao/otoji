@@ -193,6 +193,8 @@ try {
   await hub.locator('#words').fill('Otoji, Kaka, otoji')
   assert.equal(await hub.locator('#context').isChecked(),true)
   assert.equal(await hub.locator('#scope').inputValue(),'site')
+  assert.equal(await hub.locator('#top').inputValue(),'128')
+  assert.equal(await hub.locator('#install').textContent(),'重新安装脚本')
   await hub.locator('#scope').selectOption('viewport')
   assert.equal(await hub.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
   if (proofread) {
@@ -251,7 +253,7 @@ try {
     await delay(850)
     await shot(a,'first')
   }
-  await until(async()=> (await tree(a)).includes('FjordZebra'), 'no active hotwords or no badge')
+  await until(async()=> (await tree(a)).includes('FjordZebra'), 'no active hotwords or no badge',45000)
   if (dev) {
     // Keep an object reference in the target document. A page navigation
     // would lose the reference, and an in-place no-op would leave it attached.
@@ -400,7 +402,7 @@ try {
       document.body.appendChild(form)
     })
     await focus(a,'#composer')
-    await until(async()=> (await tree(a)).includes('Otoji'), 'test composer did not connect')
+    await until(async()=> (await tree(a)).includes('Otoji'), 'test composer did not connect',45000)
     await a.keyboard.press('Control+Shift+Enter')
     await until(async()=> {
       const view = await tree(a)
@@ -434,6 +436,23 @@ try {
   await until(async()=> (await tree(b)).includes('NimbusRaven ×2'),'new origin did not get an independent ranking')
   assert.ok(!(await tree(b)).includes('KestrelNimbus'),'same-origin vocabulary crossed domains')
   console.log('Accessible names, label changes, same-origin frequency ranking and cross-origin isolation')
+  await hub.bringToFront()
+  await hub.locator('#scope').selectOption('page')
+  await hub.locator('#top').fill('128')
+  await hub.locator('#top').blur()
+  await b.locator('h1').evaluate(el=>{
+    el.textContent=Array.from({length:190},(_,i)=>
+      'Zq'+String.fromCharCode(65+Math.floor(i/26),65+i%26)).join(' ')
+  })
+  await focus(b,'#other')
+  await until(async()=>{
+    const view=await tree(b)
+    const total=Number(view.match(/已启用热词\s+(\d+)/)?.[1])
+    return view.includes('Otoji') && view.includes('Kaka') && (site
+      ? total === 128
+      : total > 48 && total <= 128 && view.includes(' / 544 tokens'))
+  },'expanded vocabulary or native prompt budget missing',30000)
+  console.log('Expanded vocabulary and priority of custom words confirmed')
   // Chromium may restore Playwright's focus emulation after a process swap.
   // Finish this case explicitly before asserting a restart with no editor.
   await b.locator('#other').blur()

@@ -334,7 +334,7 @@
     const listen = (target, name, handler) => target.addEventListener(name, handler, {signal:ui.signal})
     const engine = globalThis.TabDictationBrowser
     const toggle = $('toggle')
-    const limit = () => Math.min(48, Math.max(1, Number.parseInt($('top').value, 10) || 48))
+    const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
     const wsUrl = new URL('live', base)
     wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const scriptReady = () => document.documentElement.dataset.tabDictation === '1' &&
@@ -386,7 +386,7 @@
       const seen = new Set()
       for (const term of list) {
         if (!validTerm(term)) continue
-        if (seen.has(term.toLowerCase()) || manual.length >= 48) continue
+        if (seen.has(term.toLowerCase()) || manual.length >= 128) continue
         seen.add(term.toLowerCase())
         manual.push(term)
       }
@@ -412,12 +412,12 @@
       const names = field.value.split(inputs).map(term => term.trim()).filter(validTerm)
       const seen = new Set(names.map(term => term.toLowerCase()))
       let value = field.value
-      for (const item of list.slice(0, 48)) {
-        if (seen.size >= 48) break
+      for (const item of list.slice(0, 128)) {
+        if (seen.size >= 128) break
         const term = typeof item === 'string' ? item.trim() : ''
         if (!validTerm(term) || seen.has(term.toLowerCase())) continue
         const next = value + (value.trim() && !/[\n,，、;；]\s*$/.test(value) ? ',' : '') + term
-        if (next.length > 256) continue
+        if (next.length > 1024) continue
         value = next
         seen.add(term.toLowerCase())
       }
@@ -444,7 +444,9 @@
       const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
       $('installed').textContent = ready ? '脚本已连接' : legacy ? '请更新脚本' : '等待安装'
       $('installed').dataset.ready = String(ready)
-      $('install').textContent = ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
+      const fewerWords = ready && document.documentElement.dataset.tabDictationWords !== '128'
+      $('install').textContent = fewerWords ? '更新脚本以启用 128 个热词' :
+        ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
       if (legacy) $('detail').textContent = '当前脚本缺少敏感内容保护协议，请先更新用户脚本。'
       $('test').disabled = !ready
       if (!current) toggle.disabled = !ready
@@ -698,7 +700,7 @@
       $('model').textContent = 'SenseVoice Small · 浏览器本地识别'
       $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。首次开启下载约 228 MiB，录音留在浏览器。'
       $('vocabulary').hidden = false
-      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 48 个词、256 个字符。'
+      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看实际采用的词表。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}

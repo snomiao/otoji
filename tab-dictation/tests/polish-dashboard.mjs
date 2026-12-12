@@ -41,6 +41,7 @@ try {
     document.documentElement.dataset.tabDictation='1'
     document.documentElement.dataset.tabDictationProtocol='2'
     document.documentElement.dataset.tabDictationAuto='1'
+    document.documentElement.dataset.tabDictationWords='128'
     window.candidates=[]
     document.addEventListener('tab-dictation:candidate',event=>window.candidates.push(JSON.parse(event.detail)))
     window.online=false
@@ -81,6 +82,7 @@ try {
   await page.goto(site.root)
   assert.equal(await page.locator('#context').isChecked(),true)
   assert.equal(await page.locator('#scope').inputValue(),'site')
+  assert.equal(await page.locator('#top').inputValue(),'128')
   assert.equal(await page.locator('.polish-live').isVisible(),false)
   assert.equal(await page.locator('#local-polish').isChecked(),false)
   await page.locator('#toggle').click()

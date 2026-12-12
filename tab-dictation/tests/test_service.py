@@ -93,6 +93,42 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.hub.timeline)
         self.assertEqual((await self.get("/tick", **auth, **target)).status_code, 403)
 
+    async def test_expanded_word_list_reports_only_accepted_hints_and_manual_count(self):
+        self.hub.capability = self.key
+        self.hub.timeline = Timeline(lambda: Recognizer(self.models))
+        self.hub.context = True
+        self.hub.manual = ("Manual",)
+        now = str(now_ms())
+        source = ["新" + chr(0x4e00 + i) for i in range(128)]
+        headers = {"X-TD-Session": self.key, "X-TD-Target": "a" * 32,
+                   "X-TD-Start": now, "X-TD-At": now, "X-TD-Version": "0",
+                   "X-TD-Words": base64.b64encode(json.dumps(source, ensure_ascii=False).encode()).decode()}
+        reply = json.loads((await self.get("/tick", **headers)).body)
+        self.assertEqual(reply["manual"], 1)
+        accepted = reply["hotwords"]
+        self.assertGreater(len(accepted), 48)
+        self.assertEqual(accepted, ["Manual", *source[:len(accepted)-1]])
+        self.assertEqual(reply["hintCost"], len(" ".join(accepted).encode()))
+        self.assertLessEqual(reply["hintCost"], reply["hintLimit"])
+        self.assertEqual(reply["hintLimit"], 544)
+        self.hub.context = False
+        cleared = json.loads((await self.get("/tick", **headers)).body)
+        self.assertEqual(cleared["hotwords"], ["Manual"])
+        self.assertEqual(cleared["hintCost"], len("Manual"))
+        self.hub.stop()
+
+    async def test_fast_only_mode_does_not_advertise_a_qwen_budget(self):
+        self.models.precise = False
+        self.hub.capability = self.key
+        self.hub.timeline = Timeline(lambda: Recognizer(self.models))
+        now = str(now_ms())
+        request = {"X-TD-Session": self.key, "X-TD-Target": "b" * 32,
+                   "X-TD-Start": now, "X-TD-At": now, "X-TD-Version": "0"}
+        result = json.loads((await self.get("/tick", **request)).body)
+        self.assertEqual(result["hintLimit"], 0)
+        self.assertEqual(result["hotwords"], [])
+        self.hub.stop()
+
     def test_first_packet_delay_cannot_poison_the_clock(self):
         self.assertTrue(self.hub.sync_clock(1000, 1900))
         self.assertEqual(self.hub.clock, -900)
@@ -106,8 +142,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
     def test_vocabulary_is_bounded_and_unique(self):
         self.assertEqual(vocabulary(["Otoji", "otoji", "台灣", "", 4, "<b>", "123",
                                      "two words", "bad\nname", "a" * 25]), ("Otoji", "台灣", "two words"))
-        self.assertEqual(len(vocabulary([f"T{i}" for i in range(100)])), 48)
-        self.assertLessEqual(len(",".join(vocabulary([f"LongName{i}" for i in range(99)]))), 256)
+        self.assertEqual(len(vocabulary([f"T{i}" for i in range(160)])), 128)
+        self.assertLessEqual(len(",".join(vocabulary([f"LongName{i}" for i in range(140)]))), 1024)
 
 
 class DecoderTest(unittest.IsolatedAsyncioTestCase):
