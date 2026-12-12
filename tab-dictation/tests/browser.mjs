@@ -18,7 +18,12 @@ const chromiumPath = process.env.CHROME_PATH || chromium.executablePath()
 const context = await chromium.launchPersistentContext('', {
   headless: true, executablePath: chromiumPath, viewport:{width:1100,height:780},
   locale: 'en-US', timeout: 35000,
-  args:['--headless=new','--disable-gpu','--disable-extensions-except=' + manager, '--load-extension=' + manager,
+  // Limit background activity in a new extension profile. Synthetic sites
+  // and the Worker are intercepted by Playwright before any DNS lookup.
+  args:['--headless=new','--disable-gpu','--disable-component-update','--disable-background-networking',
+    '--renderer-process-limit=4','--disk-cache-size=8388608',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+    '--disable-extensions-except=' + manager, '--load-extension=' + manager,
     '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
     '--disable-background-timer-throttling','--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows','--no-first-run']
@@ -93,10 +98,12 @@ try {
     try { await chrome.userScripts.getScripts(); return true } catch { return false }
   }), 'manager permission not ready')
   const install = await context.newPage()
+  if (!control.isClosed()) await control.close()
   await install.goto(root)
+  await install.waitForLoadState('networkidle')
   await shot(install,'setup')
   await install.locator(dev ? '#dev' : '#install').click()
-  await until(()=>context.pages().some(p => p.url().includes('/confirm/')), 'missing extension confirmation')
+  await until(()=>context.pages().some(p => p.url().includes('/confirm/')), 'missing extension confirmation',45000)
   const prompt = context.pages().find(p=>p.url().includes('/confirm/'))
   await prompt.getByRole('button',{name:/^Install\b/}).click({timeout:9000})
   await until(async()=>prompt.isClosed() || !prompt.url().includes('/confirm/') ||
@@ -117,6 +124,7 @@ try {
     return p
   }
   const hub = await newPage()
+  for (const p of [install, prompt]) if (!p.isClosed()) await p.close().catch(()=>{})
   if (site) hub.on('websocket', socket => site.unexpected.push(socket.url()))
   await hub.addInitScript(() => {
     let generator, ctx
@@ -181,7 +189,6 @@ try {
     if (!await hub.locator('#toggle').isEnabled()) await hub.reload()
   }
   await until(()=>hub.locator('#toggle').isEnabled(),'installer did not register on microphone page')
-  for (const p of [control, install, prompt]) if (!p.isClosed()) await p.close().catch(()=>{})
   assert.equal(await hub.evaluate(()=>window.micRequests),0)
   await hub.locator('#words').fill('Otoji, Kaka, otoji')
   assert.equal(await hub.locator('#context').isChecked(),true)
@@ -277,10 +284,14 @@ try {
   assert.ok((await tree(a)).includes('aria-expanded","true'))
   await shot(a, 'debug')
   await a.mouse.click(1050,749)
+  // A reconnect may group several additions into one toast. Require the
+  // exact term in the additions, independent of its position in the list.
+  const added = async word => [...(await tree(a)).matchAll(/"nodeValue":"热词\s*＋([^"－]+)(?=－|")/gu)]
+    .some(match=>match[1].split(/[、\s]/u).includes(word))
   await a.locator('#icon').evaluate(el=>el.setAttribute('aria-label','ZinniaMoss'))
-  await until(async()=> (await tree(a)).includes('＋ZinniaMoss'),'label mutation did not refresh the list')
+  await until(()=>added('ZinniaMoss'),'label mutation did not refresh the list')
   await a.locator('h1').evaluate(el=>{el.textContent='NimbusZebra'})
-  await until(async()=> (await tree(a)).includes('＋NimbusZebra'), 'missing hotword change toast')
+  await until(()=>added('NimbusZebra'), 'missing hotword change toast')
   assert.equal(await a.evaluate(()=>document.elementFromPoint(1030,706).id),'under')
   await shot(a,'toast')
   await a.evaluate(() => {
@@ -371,6 +382,42 @@ try {
   await delay(700)
   assert.equal(await a.locator('#other').inputValue(),'manual edit')
   console.log('Password, verification, payment, read-only and hidden exclusions, rich markup, manual edits')
+  if (proofread) {
+    // Explicitly limit the shortcut to our intercept-only, synthetic page.
+    assert.equal(a.url(),'https://one.invalid/')
+    await a.evaluate(()=>{
+      if (location.href !== 'https://one.invalid/') throw Error('Unexpected chat fixture location')
+      const form = document.createElement('form')
+      form.innerHTML = '<textarea id="composer"></textarea><button type="button">Send</button>'
+      const field = form.querySelector('textarea')
+      window.testOutbox = []
+      form.addEventListener('submit',event=>event.preventDefault())
+      form.querySelector('button').addEventListener('click',()=>{
+        window.testOutbox.push(field.value)
+        field.value = ''
+        field.dispatchEvent(new InputEvent('input',{bubbles:true}))
+      })
+      document.body.appendChild(form)
+    })
+    await focus(a,'#composer')
+    await until(async()=> (await tree(a)).includes('Otoji'), 'test composer did not connect')
+    await a.keyboard.press('Control+Shift+Enter')
+    await until(async()=> {
+      const view = await tree(a)
+      return view.includes('已锁定') && view.includes('Otoji')
+    },'the test chat did not lock')
+    await play(.25)
+    await until(async()=> (await a.locator('#composer').inputValue()).includes('Alpha'),'missing locked draft')
+    await play(0)
+    await until(()=>a.evaluate(()=>window.testOutbox.length>0),'the mock chat did not receive a final suggestion')
+    assert.deepEqual(await a.evaluate(()=>window.testOutbox),['Alpha done!'])
+    await until(async()=>await hub.locator('.log-dispatch').filter({hasText:'已点击发送'}).count() === 1,
+      'missing send receipt in the microphone journal')
+    await a.keyboard.press('Escape')
+    await until(async()=>!(await tree(a)).includes('已锁定'),'Escape did not release the lock')
+    assert.equal(await a.locator('#composer').inputValue(),'')
+    console.log('Trusted lock, full ASR receipt, isolated cloud suggestion and exactly one simulated send')
+  }
   await hub.bringToFront()
   await hub.locator('#scope').selectOption('site')
   await hub.locator('#top').fill('1')

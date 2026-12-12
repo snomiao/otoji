@@ -80,11 +80,13 @@ The dashboard estimates the probability that a request will reuse at least one t
 
 ## Lock a chat editor for automatic sending
 
-Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.9.0 or newer and turn on the microphone. Enable **DeepSeek 润稿**, or explicitly select local punctuation and spacing under **锁定聊天框**. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
+Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.9.1 or newer and turn on the microphone. Enable **DeepSeek 润稿**, or explicitly select local punctuation and spacing under **锁定聊天框**. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
 1. Focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
 2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It previews the edit for about 1.4 seconds before clicking. A new utterance can arrive during a preview. The script keeps the sentences in order.
 3. Press **Esc** or repeat the shortcut to cancel. Manual changes, focus loss, navigation, microphone stop, a changed provider or an ambiguous button also end the lock. A click cannot be recalled. Inspect the chat if delivery is uncertain. The journal reports the click and makes no claim that the recipient received it.
+
+Before each click the microphone page must confirm this same focused interval again during the preview. If confirmation is lost or is 1.2 seconds old, the script cancels automatic sending and leaves the draft in place. Inspect the draft and lock an empty editor again when ready. Ordinary dictation can reconnect without restoring automatic sending.
 
 The client uses a short-lived lock with a fresh random ID. A suggestion for that lock and sentence is encrypted before it enters manager storage. Replayed suggestions cannot send again. The script never retries a click. If the editor is still populated after the click it pauses. Only a clear, visible Send button is supported. There is no fallback to synthetic Enter or a generic form submit. Extra controls, hidden fields, attachments or custom editors may require manual sending.
 

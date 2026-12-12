@@ -70,11 +70,22 @@ test("production emits only the eight static assets, with no development grants 
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
   assert.match(page, /<script defer src="\.\/polish\.js"><\/script>/);
+  // Keep the shipped consent controls separate from the enabled vocabulary
+  // preference. An old installer must not silently enable a new send mode.
+  assert.match(page, /<input\b[^>]*\bid="context"[^>]*\bchecked\b/);
+  assert.match(page, /<option\b[^>]*\bvalue="site"[^>]*\bselected\b/);
+  const local = page.match(/<input\b[^>]*\bid="local-polish"[^>]*>/)?.[0];
+  assert.ok(local);
+  assert.match(local, /\bautocomplete="off"/);
+  assert.doesNotMatch(local, /\bchecked\b/);
+  assert.match(page, /id="send-state" role="status"/);
   new Script(assets["dictation/polish.js"]);
   assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);
   for (const id of ["log-list", "log-count", "log-clear"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
   assert.match(script, /tabDictationProtocol = '2'/);
+  assert.match(script, /tabDictationAuto = '1'/);
+  assert.match(assets["dictation/app.js"], /tabDictationAuto/);
   new Script(script);
   assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);
   assert.doesNotMatch(script, /@connect|@grant\s+GM_(?:xmlhttpRequest|unregisterMenuCommand)|new Function\(|__COMMON_WORDS_BLOOM__/);
