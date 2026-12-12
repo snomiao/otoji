@@ -40,23 +40,221 @@
     })
   }
 
-  function mount(carry, revision = '') {
+  function newJournal() {
+    // Only plain snapshots are carried across code swaps. No session token,
+    // DOM references, original editor contents or persistent browser storage.
+    return {entries:new Map(), cleared:new Map(), session:0, sequence:0, pinned:true, top:0, polish:{}}
+  }
+
+  function destination({site, tab, field}) {
+    let host = ''
+    if (typeof site === 'string' && site) {
+      try {
+        const url = new URL(/^https?:\/\//i.test(site) ? site : 'https://' + site)
+        host = url.hostname
+        if (host.length > 48) host = '…' + host.slice(-47)
+      } catch { /* Invalid locations never appear as text or links. */ }
+    }
+    const short = typeof tab === 'string' && /^[a-z0-9_-]+$/i.test(tab) ? 'Tab ' + tab.slice(0, 8) : ''
+    const fields = {input:'输入框', text:'输入框', textarea:'多行文本框', search:'搜索框', email:'邮箱框',
+      tel:'电话框', url:'网址栏', rich:'富文本', contenteditable:'富文本', '输入框':'输入框', '富文本':'富文本'}
+    const name = typeof field === 'string' ? field.toLowerCase().replace(/^input[:/]/, '') : ''
+    return [host, short, Object.hasOwn(fields, name) ? fields[name] : ''].filter(Boolean).join(' · ') || '无目标'
+  }
+
+  function bindJournal(history, listen, signal, polish) {
+    const box = $('log-list')
+    if (!box) return null
+    const clear = $('log-clear')
+    const notice = $('log-notice')
+    const statuses = {written:'已写入', waiting:'等待原框', 'no-target':'未投递', sensitive:'敏感跳过',
+      paused:'暂停 · 未投递', edited:'手动编辑 · 已停止修订', cancelled:'已取消投递'}
+    const views = new Map()
+    const buttons = new WeakMap()
+    let count = 0
+    const set = (node, text) => { if (node.textContent !== text) node.textContent = text }
+    const add = (parent, tag, name) => {
+      const node = document.createElement(tag)
+      node.className = 'log-' + name
+      return parent.appendChild(node)
+    }
+
+    function sync() {
+      box.hidden = !count
+      clear.disabled = !count
+      $('log-empty').hidden = !!count
+      set($('log-count'), count + ' 句')
+      if (history.pinned) box.scrollTop = box.scrollHeight
+    }
+
+    function render(entry) {
+      let view = views.get(entry.key)
+      if (!view) {
+        const section = add(box, 'article', 'segment')
+        const meta = add(section, 'div', 'meta')
+        const time = new Date(entry.start).toLocaleTimeString('zh-CN', {hour12:false})
+        set(add(meta, 'time', 'time'), time + ' · 第 ' + entry.number + ' 段')
+        view = {section, start:entry.start, address:add(meta, 'span', 'destination'),
+          status:add(meta, 'span', 'status'), version:add(meta, 'span', 'version'),
+          body:add(section, 'div', 'sentences'), actual:add(section, 'p', 'delivered'), rows:[]}
+        view.actual.setAttribute('aria-label', '本段实际写入')
+        // A late first result can arrive after the next target's first draft.
+        let after
+        for (const other of views.values()) {
+          if (other.start > entry.start && (!after || other.start < after.start)) after = other
+        }
+        if (after) box.insertBefore(section, after.section)
+        views.set(entry.key, view)
+      }
+      set(view.address, entry.destination)
+      view.status.dataset.state = entry.reason
+      set(view.status, statuses[entry.reason])
+      const phase = entry.done ? '已定稿' : entry.stopped ? '已停止' : '识别中'
+      set(view.version, phase + (entry.version > 1 ? ' · 第 ' + entry.version + ' 版' : ''))
+      view.actual.hidden = entry.actual == null
+      set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
+      count += entry.sentences.length - view.rows.length
+      while (view.rows.length > entry.sentences.length) view.rows.pop().row.remove()
+      entry.sentences.forEach((sentence, index) => {
+        let line = view.rows[index]
+        if (!line) {
+          const row = add(view.body, 'div', 'row')
+          set(add(row, 'span', 'ordinal'), String(index + 1))
+          const text = add(row, 'p', 'text')
+          text.dir = 'auto'
+          const copy = add(row, 'button', 'copy')
+          copy.type = 'button'
+          set(copy, '复制')
+          copy.setAttribute('aria-label', '复制第 ' + entry.number + ' 段第 ' + (index + 1) + ' 句')
+          buttons.set(copy, text)
+          line = view.rows[index] = {row, text, copy}
+        }
+        set(line.text, sentence)
+        line.copy.disabled = !sentence
+      })
+    }
+
+    function record(msg) {
+      if (typeof msg.target !== 'string' || !Number.isFinite(msg.start) ||
+          !Number.isSafeInteger(msg.version) || msg.version < 0) return
+      const key = history.session + '/' + (msg.target || 'gap-' + msg.start)
+      const previous = history.entries.get(key)
+      if (previous && msg.version < previous.version) return
+      const all = Array.isArray(msg.sentences) && msg.sentences.every(s => typeof s === 'string')
+        ? msg.sentences.slice() : []
+      if (!all.length && typeof msg.text === 'string' && msg.text) all.push(msg.text)
+      // After a clear, a full snapshot can contain old sentences again. Keep
+      // only the count of cleared sentences for this open interval.
+      const offset = history.cleared.get(key) || 0
+      const sentences = all.slice(offset)
+      while (sentences.at(-1) === '') sentences.pop()
+      if (!sentences.length && !previous) return
+      const reason = Object.hasOwn(statuses, msg.reason) ? msg.reason :
+        previous?.reason ?? (msg.delivered ? 'written' : msg.tab ? 'waiting' : 'no-target')
+      const entry = {
+        key, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
+        session:history.session, version:msg.version, sentences, through:offset + sentences.length,
+        destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
+        reason, done:!!(msg.done || previous?.done), stopped:false
+      }
+      // Delivery is a target-wide snapshot, not necessarily split at sentence
+      // boundaries. Display the difference once at the bottom of its segment.
+      if (typeof msg.delivered === 'string' && msg.delivered !== msg.text) {
+        if (!offset) entry.actual = msg.delivered
+        else if (typeof msg.text === 'string') {
+          let cut = 0
+          for (const old of all.slice(0, offset)) {
+            const index = msg.text.indexOf(old, cut)
+            if (index < 0) { cut = -1; break }
+            cut = index + old.length
+          }
+          if (cut > 0 && msg.delivered.startsWith(msg.text.slice(0, cut))) entry.actual = msg.delivered.slice(cut)
+        }
+      }
+      history.entries.set(key, entry)
+      render(entry)
+      sync()
+      const update = offset ? {...msg, sentences, text:sentences.join(' '), delivered:entry.actual,
+        finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
+      polish?.update?.(update, views.get(key).section, key)
+    }
+
+    listen(box, 'scroll', () => {
+      history.top = box.scrollTop
+      history.pinned = box.scrollHeight - box.clientHeight - box.scrollTop < 24
+    })
+    listen(box, 'click', async event => {
+      const text = buttons.get(event.target)
+      if (!event.isTrusted || !text || !text.textContent) return
+      event.stopPropagation?.()
+      let message = '本句已复制。'
+      try { await navigator.clipboard.writeText(text.textContent) }
+      catch { message = '无法访问剪贴板，请选中文字手动复制。' }
+      if (!signal.aborted && box.contains(text)) set(notice, message)
+    })
+    listen(clear, 'click', event => {
+      if (!event.isTrusted) return
+      for (const entry of history.entries.values()) {
+        if (entry.session === history.session) history.cleared.set(entry.key, entry.through)
+      }
+      polish?.clear?.()
+      history.entries.clear()
+      views.clear()
+      history.top = history.sequence = count = 0
+      history.pinned = true
+      box.replaceChildren()
+      set(notice, '')
+      sync()
+    })
+
+    box.replaceChildren()
+    for (const entry of history.entries.values()) {
+      render(entry)
+      polish?.restore?.(entry.target, views.get(entry.key).section, entry.key)
+    }
+    sync()
+    if (!history.pinned) box.scrollTop = history.top
+    return {
+      begin() { history.session++; history.cleared.clear() },
+      record,
+      end() {
+        for (const entry of history.entries.values()) {
+          if (entry.session !== history.session) continue
+          entry.stopped = true
+          if (entry.reason === 'waiting') entry.reason = 'cancelled'
+          render(entry)
+        }
+      }
+    }
+  }
+
+  function mount(carry, revision = '', history = newJournal()) {
     const ui = new AbortController()
-    try { activate(ui, carry, revision) }
+    try { activate(ui, carry, revision, history) }
     catch (error) { ui.abort(); throw error }
   }
 
-  function activate(ui, carry, revision) {
+  function activate(ui, carry, revision, history) {
     const listen = (target, name, handler) => target.addEventListener(name, handler, {signal:ui.signal})
     const engine = globalThis.TabDictationBrowser
     const toggle = $('toggle')
     const limit = () => Math.min(48, Math.max(1, Number.parseInt($('top').value, 10) || 48))
     const wsUrl = new URL('live', base)
     wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const scriptReady = () => document.documentElement.dataset.tabDictation === '1'
+    const scriptReady = () => document.documentElement.dataset.tabDictation === '1' &&
+      document.documentElement.dataset.tabDictationProtocol === '2'
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const polish = $('polish-settings') && window.TabDictationPolish?.mount({
+      root:$('polish-settings'),
+      state:history.polish,
+      send(payload) {
+        if (!current?.key || current.ws?.readyState !== WebSocket.OPEN) return false
+        try { current.ws.send(JSON.stringify(payload)); return true } catch { return false }
+      }
+    })
+    const journal = bindJournal(history, listen, ui.signal, polish)
 
     function announce(key, old = '') {
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
@@ -122,9 +320,11 @@
     preferences()
     function reflectInstallation() {
       const ready = scriptReady()
-      $('installed').textContent = ready ? '脚本已连接' : '等待安装'
+      const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
+      $('installed').textContent = ready ? '脚本已连接' : legacy ? '请更新脚本' : '等待安装'
       $('installed').dataset.ready = String(ready)
-      $('install').textContent = ready ? '重新安装脚本' : '安装用户脚本'
+      $('install').textContent = ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
+      if (legacy) $('detail').textContent = '当前脚本缺少敏感内容保护协议，请先更新用户脚本。'
       $('test').disabled = !ready
       if (!current) toggle.disabled = !ready
       if (ready && !current && document.body.dataset.mode === 'off')
@@ -168,6 +368,8 @@
       }
       s.abort.abort()
       s.engine?.close()
+      if (s.key) journal?.end()
+      polish?.stop?.()
       bars.forEach(el => { el.style.height = '' })
       peaks.fill(0)
       $('echo').textContent = '回声消除待检测'
@@ -286,6 +488,10 @@
             setMode('starting', '正在加载本机识别模型', '首次启动可能需要一段时间。')
             return
           }
+          if (msg.type === 'log') {
+            if (s.key) journal?.record(msg)
+            return
+          }
           if (msg.type === 'status') {
             if (s.target === msg.target && s.speech === msg.speech) return
             s.target = msg.target
@@ -298,6 +504,8 @@
           if (msg.type !== 'ready' || s.key) return
           clearTimeout(s.timeout)
           s.key = msg.key
+          journal?.begin()
+          polish?.ready?.()
           const heartbeat = () => {
             if (current !== s || ws.readyState !== WebSocket.OPEN) return
             if (msg.timing) ws.send(JSON.stringify({ type:'clock', at:Date.now() }))
@@ -352,7 +560,11 @@
     listen(toggle, 'click', event => {
       if (event.isTrusted) current ? stop() : void start()
     })
-    listen(window, 'pagehide', () => stop())
+    listen(window, 'pagehide', event => {
+      stop()
+      if (!event.persisted) ui.abort()
+    })
+    ui.signal.addEventListener('abort', () => polish?.dispose?.(), {once:true})
     listen(document, 'tab-dictation:installed', reflectInstallation)
     listen(document, 'tab-dictation:stop', () => stop())
     reflectInstallation()
@@ -375,9 +587,9 @@
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }
 
-    listen(document, 'tab-dictation:update', updates(revision, ui.signal, () => {
-      ui.abort()
+    listen(document, 'tab-dictation:update', updates(revision, ui.signal, history, () => {
       const next = stop('', true)
+      ui.abort()
       bars.forEach(el => el.remove())
       return next
     }))
@@ -470,8 +682,8 @@
     }
   }
 
-  function updates(revision, signal, dispose) {
-    const known = new Set(['public/style.css','public/index.html','public/app.js','public/meter.js'])
+  function updates(revision, signal, history, dispose) {
+    const known = new Set(['public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
     let latest = revision, busy = false
@@ -482,6 +694,7 @@
         const next = latest
         pending.clear()
         const previousEngine = globalThis.TabDictationBrowser
+        const previousPolish = window.TabDictationPolish
         try {
           if (files.has('public/style.css')) await stage('style.css', next, signal)
           const remount = [...files].some(file => file !== 'public/style.css')
@@ -490,6 +703,11 @@
             const factory = files.has('public/app.js') ? await stage('app.js', next, signal) : mount
             if (files.has('public/meter.js')) await fetchSource('meter.js', next, signal)
             if (files.has('browser/worker.js')) await fetchSource('worker.js', next, signal)
+            if (files.has('public/polish.js')) {
+              await stage('polish.js', next, signal)
+              if (window.TabDictationPolish === previousPolish ||
+                  typeof window.TabDictationPolish?.mount !== 'function') throw new Error('Invalid polish module')
+            }
             if (files.has('browser/engine.js')) {
               await stage('engine.js', next, signal)
               if (globalThis.TabDictationBrowser === previousEngine ||
@@ -505,12 +723,13 @@
             let restore
             try {
               restore = body && replaceMarkup(body)
-              factory(carry, next)
+              factory(carry, next, history)
             } catch (error) {
               releaseStream(carry)
               if (old) document.body.replaceChildren(...old)
               if (inBrowser) globalThis.TabDictationBrowser = previousEngine
-              mount()
+              window.TabDictationPolish = previousPolish
+              mount(undefined, '', history)
               throw error
             }
             restore?.()
@@ -520,6 +739,7 @@
           }))
         } catch {
           if (inBrowser) globalThis.TabDictationBrowser = previousEngine
+          window.TabDictationPolish = previousPolish
           if (!signal.aborted) $('detail').textContent = '更新暂时不可用，已保留当前版本。'
         }
       }

@@ -41,6 +41,8 @@ function harness() {
   return {
     worker, tasks, pending, controller, events, progress, errors,
     get socket() { return socket },
+    get logs() { return events.filter(event => event.type === 'log') },
+    polish(enabled) { socket.send(JSON.stringify({ type:'polish', enabled })) },
     set now(value) { now = value },
     async start() {
       worker.emit({ type:'progress', message:'本地识别' })
@@ -62,11 +64,11 @@ function harness() {
         socket.send(frame.buffer)
       }
     },
-    query(key, start, at, release = false, version = 0, raw) {
+    query(key, start, at, release = false, version = 0, raw, extra = {}) {
       const ticket = (++counter).toString(16).padStart(32, '0')
       const headers = {
         'X-TD-Target':key, 'X-TD-Start':String(start), 'X-TD-At':String(at),
-        'X-TD-Version':String(version), 'X-TD-Words':raw
+        'X-TD-Version':String(version), 'X-TD-Words':raw, ...extra
       }
       const path = release ? '/release' : '/tick'
       let reply
@@ -194,7 +196,7 @@ test('vocabulary is opt-in, bounded, filtered and cleared when disabled', async 
   assert.deepEqual(h.query(a, 1000, 1000, false, 0, '!invalid').body.hotwords, [])
 })
 
-test('unconfirmed audio, stale heartbeat, invalid focus and silent intervals are dropped', async () => {
+test('stale heartbeat and invalid focus never claim the microphone-only interval', async () => {
   const h = harness()
   await h.start()
   h.audio(1000, 12)
@@ -206,9 +208,236 @@ test('unconfirmed audio, stale heartbeat, invalid focus and silent intervals are
   h.audio(1600, 66)
   assert.equal(h.query(a, 1240, 2920).body.done, true)
   assert.equal(h.query(b, 1240, 2920).status, 410)
-  assert.equal(h.tasks.length, 0)
+  assert.equal(h.tasks.length, 1)
+  assert.equal(h.tasks[0].samples.length, 240 * 16)
+  h.finish(0, 'unassigned')
+  assert.equal(h.logs.at(-1).reason, 'no-target')
+  assert.equal(h.query(a, 1240, 2920).body.text, null)
   h.now = 50000
   assert.equal(h.query(a, 1240, 2920).status, 410)
+})
+
+
+const identity = { 'X-TD-Tab':'1'.repeat(16), 'X-TD-Page':'2'.repeat(32),
+  'X-TD-Site':'editor.example.test', 'X-TD-Field':'textarea' }
+const receipt = (version, length, reason = 'written') => ({
+  'X-TD-Written':String(version), 'X-TD-Length':String(length), 'X-TD-Reason':reason
+})
+
+test('a late receipt uses the exact written revision and UTF-16 prefix after release', async () => {
+  const h = harness()
+  await h.start()
+  h.query(a, 1000, 1000, false, 0, undefined, identity)
+  h.audio(1000, 22)
+  h.query(a, 1000, 1440)
+  h.finish(0, 'First😀 input')
+  assert.equal(h.logs.at(-1).reason, 'waiting')
+  const draft = h.query(a, 1000, 1440, true).body
+  assert.equal(draft.text, 'First😀 input')
+  assert.equal(draft.delivered, undefined)
+  assert.equal(draft.tab, undefined)
+  h.finish(1, 'Corrected sentence')
+  const ack = headers => h.query(a, 1000, 1440, true, 2, undefined, headers)
+  ack(receipt(1, 7))
+  assert.deepEqual(h.logs.at(-1), {
+    type:'log', target:a, start:1000, version:2, text:'Corrected sentence', delivered:'First😀',
+    sentences:['Corrected sentence'], finalized:1, done:true, reason:'written',
+    tab:identity['X-TD-Tab'], page:identity['X-TD-Page'], site:'editor.example.test', field:'textarea'
+  })
+  ack(receipt(2, 9))
+  assert.equal(h.logs.at(-1).delivered, 'First😀')
+  assert.equal(h.query(a, 1000, 1440, true, 1).body.text, 'Corrected sentence')
+  ack(receipt(2, 9))
+  assert.equal(h.logs.at(-1).delivered, 'Corrected')
+  const count = h.logs.length
+  for (const bad of [receipt(1, 12), receipt(2, 2), receipt(2, 9), receipt(3, 13), receipt(2, -2)])
+    ack(bad)
+  assert.equal(h.logs.length, count)
+  ack(receipt(2, 9, 'edited'))
+  ack(receipt(2, 15))
+  assert.equal(h.logs.at(-1).reason, 'edited')
+  assert.equal(h.logs.at(-1).delivered, 'Corrected')
+})
+
+test('completed sentences are reported while focused even when final text is unchanged', async () => {
+  const h = harness()
+  await h.start()
+  h.query(a, 1000, 1000)
+  h.audio(1000, 36, time => time < 1160 ? .25 : 0)
+  h.query(a, 1000, 1720)
+  h.finish(0, 'Alpha')
+  assert.equal(h.logs.at(-1).finalized, 0)
+  h.finish(1, 'Alpha')
+  assert.equal(h.logs.at(-1).finalized, 1)
+  assert.equal(h.logs.at(-1).done, false)
+  h.audio(1720, 8, () => -.25)
+  h.query(a, 1000, 1880, true)
+  h.finish(2, 'Beta')
+  assert.deepEqual(h.logs.at(-1).sentences, ['Alpha', 'Beta'])
+  assert.equal(h.logs.at(-1).text, 'Alpha Beta')
+  assert.equal(h.logs.at(-1).finalized, 2)
+  assert.equal(h.logs.at(-1).done, true)
+  assert.equal(h.logs.at(-1).version, 2)
+})
+
+test('only the microphone can enable polish and logs exclude private hints and unsafe labels', async () => {
+  const h = harness()
+  await h.start()
+  h.vocabulary(['PrivateAlias'], true)
+  const headers = { 'X-TD-Site':'user@test.local/path?secret=1', 'X-TD-Field':'password',
+    'X-TD-Tab':'invalid', 'X-TD-Page':identity['X-TD-Page'], 'X-TD-Polish':'true',
+    'X-TD-Context':words(['VisibleTopic','privatealias','<markup>','user@example.com','Case123',
+      ...Array(11).fill(''), 'OutsideLimit']) }
+  assert.equal(h.query(a, 1000, 1000, false, 0, undefined, headers).body.polish, false)
+  h.audio(1000, 20)
+  h.query(a, 1000, 1400)
+  h.finish(0, 'Hello')
+  for (const key of ['site', 'tab', 'field', 'context']) assert.ok(!(key in h.logs.at(-1)))
+  h.polish(true)
+  const active = h.query(a, 1000, 1400, false, 1, undefined, headers).body
+  assert.equal(active.polish, true)
+  assert.ok(!('context' in active))
+  assert.deepEqual(h.logs.at(-1).context, ['VisibleTopic'])
+  h.polish(false)
+  assert.ok(!('context' in h.logs.at(-1)))
+  h.query(a, 1000, 1400, true, 1, undefined, headers)
+  h.finish(1, 'Hello again')
+  assert.ok(!('context' in h.logs.at(-1)))
+  h.query(a, 1000, 1400, true, 2, undefined, { 'X-TD-Reason':'cancelled' })
+  assert.equal(h.logs.at(-1).reason, 'cancelled')
+})
+
+test('unassigned audio waits for delayed focus before becoming a local-only log', async () => {
+  const h = harness()
+  await h.start()
+  h.audio(1000, 60, time => time < 1100 ? .25 : 0)
+  assert.equal(h.tasks.length, 0)
+  assert.equal(h.query(a, 1000, 1100, true).status, 200)
+  h.finish(0, 'Late target')
+  h.audio(2200, 100, time => time < 2360 ? -.25 : 0)
+  assert.equal(h.tasks.length, 2)
+  h.finish(1, 'No destination')
+  if (h.tasks[2]) h.finish(2, 'No destination')
+  const log = h.logs.at(-1)
+  assert.equal(log.reason, 'no-target')
+  assert.equal(log.done, true)
+  assert.equal(log.delivered, '')
+  assert.ok(!log.tab && !log.site && !log.field)
+  assert.equal(h.query(log.target, 2200, 2360).status, 400)
+  assert.equal(h.query(a, 1000, 1100, true).body.text, 'Late target')
+  assert.equal(h.query(b, 4200, 4200).body.text, null)
+  assert.ok(h.tasks.slice(1).every(job => job.samples.every(sample => sample <= 0)))
+})
+
+test('a protected interval removes only the covered samples, including both partial frames', async () => {
+  const h = harness()
+  await h.start()
+  const value = time => time < 1111 ? .25 : time < 1267 ? .75 : time < 1410 ? -.25 : 0
+  h.audio(1000, 20, value)
+  const hidden = h.query(a, 1111, 1267, true, 0, undefined, {'X-TD-Mode':'sensitive'}).body
+  assert.equal(hidden.text, null)
+  h.audio(1400, 95, value)
+  assert.equal(h.tasks[0].samples.length, 111 * 16)
+  assert.ok(h.tasks[0].samples.every(sample => sample === .25))
+  h.finish(0, 'before')
+  assert.ok(h.tasks[1].samples.every(sample => sample === -.25 || sample === 0))
+  assert.equal(h.tasks[1].samples.filter(sample => sample === -.25).length, 143 * 16)
+  h.finish(1, 'after')
+  assert.deepEqual(h.logs.map(log => log.text), ['before', 'after'])
+  assert.ok(h.logs.every(log => log.reason === 'no-target' && log.done))
+})
+
+for (const mode of ['sensitive', 'paused']) {
+  test(mode + ' remains masked after a heartbeat gap until release or another target', async () => {
+    const h = harness()
+    await h.start()
+    h.query(a, 1000, 1000, false, 0, undefined, { 'X-TD-Mode':mode })
+    h.audio(1000, 160, () => .75)
+    assert.equal(h.tasks.length, 0)
+    assert.equal(h.logs.length, 0)
+    assert.equal(h.events.at(-1).target, false)
+    if (mode === 'paused') h.query(a, 1000, 4200, true)
+    else h.query(b, 4200, 4200)
+    h.audio(4200, 8, () => -.25)
+    if (mode === 'sensitive') h.query(b, 4200, 4360, true)
+    h.audio(4360, 96, () => 0)
+    for (let i = 0; i < h.tasks.length; i++) {
+      assert.ok(h.tasks[i].samples.every(value => value <= 0))
+      h.finish(i, 'new speech')
+    }
+    assert.equal(h.logs.at(-1).reason, mode === 'paused' ? 'no-target' : 'waiting')
+    assert.ok(h.logs.every(log => log.target !== a))
+  })
+}
+
+
+test('an edited release can acknowledge a clipped prefix without exposing half an emoji', async () => {
+  const h = harness()
+  await h.start()
+  h.polish(true)
+  h.audio(1000, 6)
+  h.query(a, 1000, 1120, true, 0, undefined, {'X-TD-Context':words(['NoPage'])})
+  h.finish(0, 'A😀B')
+  assert.equal(h.query(a, 1000, 1120, true).body.text, 'A😀B')
+  h.query(a, 1000, 1120, true, 1, undefined, receipt(1, 2, 'edited'))
+  assert.equal(h.logs.at(-1).reason, 'edited')
+  assert.equal(h.logs.at(-1).delivered, 'A')
+  assert.ok(!('context' in h.logs.at(-1)))
+})
+
+test('a delayed protected release wins even if a newer target arrived before its first tick', async () => {
+  for (const firstTick of [false,true]) {
+    const h = harness()
+    await h.start()
+    if (firstTick) h.query(a, 1000, 1000, false, 0, undefined, {'X-TD-Mode':'sensitive'})
+    h.audio(1000, 15, time => time < 1175 ? .75 : .25)
+    h.query(b, 1300, 1300)
+    const protect = h.query(a, 1000, 1175, true, 0, undefined, {'X-TD-Mode':'sensitive'})
+    assert.equal(protect.status, firstTick ? 200 : 410)
+    h.audio(1300, 6, () => -.25)
+    h.query(b, 1300, 1420, true)
+    h.finish(0, 'Target B')
+    h.audio(1420, 80, () => 0)
+    assert.equal(h.tasks.length, 2)
+    assert.equal(h.tasks[1].samples.length, 125 * 16)
+    assert.ok(h.tasks[1].samples.every(sample => sample === .25))
+    h.finish(1, 'Spoken between')
+    assert.equal(h.logs.at(-1).reason, 'no-target')
+    assert.equal(h.query(b, 1300, 1420, true).body.text, 'Target B')
+  }
+})
+
+test('out-of-order late releases never shorten an already confirmed protected interval', async () => {
+  for (const firstRelease of [false, true]) {
+    const h = harness()
+    await h.start()
+    h.audio(1000, 15, time => time < 1175 ? .75 : .25)
+    h.query(b, 1300, 1300)
+    for (const [at, release] of [[1175, firstRelease], [1050, true], [1010, false]]) {
+      const reply = h.query(a, 1000, at, release, 0, undefined, {'X-TD-Mode':'paused'})
+      assert.equal(reply.status, 410)
+    }
+    h.audio(1300, 6, () => -.25)
+    h.query(b, 1300, 1420, true)
+    h.finish(0, 'Target B')
+    h.audio(1420, 80, () => 0)
+    assert.equal(h.tasks.length, 2)
+    assert.equal(h.tasks[1].samples.length, 125 * 16)
+    assert.ok(h.tasks[1].samples.every(sample => sample === .25))
+  }
+})
+
+test('overlapping new target cannot consume already confirmed protected samples', async () => {
+  const h = harness()
+  await h.start()
+  h.audio(1000, 15, time => time < 1200 ? .75 : -.25)
+  h.query(a, 1000, 1200, true, 0, undefined, {'X-TD-Mode':'paused'})
+  h.query(b, 1185, 1300, true)
+  assert.equal(h.tasks[0].samples.length, 100 * 16)
+  assert.ok(h.tasks[0].samples.every(sample => sample === -.25))
+  h.finish(0, 'Approved')
+  h.audio(1300, 90, () => 0)
+  assert.equal(h.tasks.length, 1)
 })
 
 test('uninterrupted speech finalizes after twelve seconds with coalesced drafts', async () => {

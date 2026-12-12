@@ -19,6 +19,7 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
+from ledger import Entry
 from prepare_words import build as build_client
 from timeline import Timeline, now_ms
 
@@ -92,6 +93,7 @@ class Hub:
         self.port = port
         self.manual = ()
         self.context = False
+        self.polish = False
         self.models = models
         self.load_models = load_models
         self.dev = dev
@@ -111,6 +113,7 @@ class Hub:
     def stop(self):
         self.manual = ()
         self.context = False
+        self.polish = False
         self.capability = ""
         if self.timeline:
             self.timeline.close()
@@ -197,7 +200,17 @@ class Hub:
         try:
             start, at, since = [int(header(request, "X-TD-" + name))
                                 for name in ("Start", "At", "Version")]
-            target = self.timeline.tick(key, start, at, path == "/release", now_ms() + self.clock)
+            mode = header(request, "X-TD-Mode")
+            target = self.timeline.tick(key, start, at, path == "/release", now_ms() + self.clock, mode=mode)
+            if mode:
+                return reply(200, target.snapshot(since))
+            get = lambda name: header(request, name)
+            if target.entry is None:
+                target.entry = Entry.read(get)
+            target.entry.acknowledge(get, self.polish)
+            if target.entry.context:
+                private = {word.casefold() for word in self.manual}
+                target.entry.context = tuple(w for w in target.entry.context if w.casefold() not in private)
             engine = target.engine
             if not target.released and self.models.precise:
                 raw = header(request, "X-TD-Words")
@@ -210,9 +223,14 @@ class Hub:
                 page = getattr(engine, "page_words", ()) if self.context else ()
                 engine.hotwords = vocabulary([*self.manual, *page])
                 engine.word_source = len(self.manual)
-            return reply(200, dict(target.snapshot(since), hotwords=engine.hotwords,
+            result = target.snapshot(since)
+            target.entry.remember(result)
+            return reply(200, dict(result, hotwords=engine.hotwords, polish=self.polish,
                                    manual=engine.word_source,
                                    speech=bool(engine.live), refining=bool(engine.jobs) and not engine.live))
+        except OverflowError:
+            self.stop()
+            return reply(403, {"error": "session ended"})
         except ValueError:
             return reply(410, {"error": "target expired"})
 
@@ -270,7 +288,7 @@ class Hub:
                 self.models = await asyncio.to_thread(self.load_models)
                 self.precise = bool(self.models.precise)
             from recognizer import Recognizer
-            self.timeline = Timeline(lambda: Recognizer(self.models))
+            self.timeline = Timeline(lambda: Recognizer(self.models), log_gaps=True)
             self.capability = secrets.token_hex(24)
             self.clock = 0
             self.synced = False
@@ -287,12 +305,23 @@ class Hub:
                         if isinstance(prefs, dict) and prefs.get("type") == "clock":
                             self.sync_clock(prefs.get("at"), now_ms())
                             continue
+                        if isinstance(prefs, dict) and prefs.get("type") == "polish":
+                            self.polish = prefs.get("enabled") is True
+                            if not self.polish:
+                                for target in self.timeline.targets.values():
+                                    if target.entry:
+                                        target.entry.context = ()
+                            continue
                         if isinstance(prefs, dict) and prefs.get("type") == "vocabulary":
                             self.manual = vocabulary(prefs.get("manual"))
                             self.context = prefs.get("context") is True
-                            if not self.context:
-                                for target in self.timeline.targets.values():
+                            private = {word.casefold() for word in self.manual}
+                            for target in self.timeline.targets.values():
+                                if not self.context:
                                     target.engine.page_words = ()
+                                if target.entry:
+                                    target.entry.context = tuple(w for w in target.entry.context
+                                                                 if w.casefold() not in private)
                             continue
                     except ValueError:
                         pass
@@ -305,10 +334,15 @@ class Hub:
                     continue
                 now += self.clock
                 self.timeline.frame(stamp, packet[8:], now)
-                if now - last_status >= 200:
+                if now - last_status >= 160:
                     last_status = now
-                    current = [t for t in self.timeline.targets.values() if
-                               not t.released and not t.engine.closed and now - t.confirmed < 600]
+                    active_timeline = self.timeline
+                    for msg in active_timeline.log_events(self.polish):
+                        if ws is not self.socket:
+                            return
+                        await ws.send(json.dumps(msg, ensure_ascii=False))
+                    current = [t for t in active_timeline.targets.values() if
+                               not t.mode and not t.released and not t.engine.closed and now - t.confirmed < 600]
                     await ws.send(json.dumps({"type": "status", "target": bool(current),
                                               "speech": any(t.engine.live for t in current)}))
         except ConnectionClosed:

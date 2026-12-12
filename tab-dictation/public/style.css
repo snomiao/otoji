@@ -77,6 +77,42 @@ li p { font-size: 13px; line-height: 1.65; color: #61736a; margin-top: 4px; }
 @media (max-width: 430px) { .panel .line { flex-wrap: wrap; } }
 .try { margin-top: 20px; }
 .try span, footer { font-size: 12px; color: #64766e; }
+.log-heading, .log-meta { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
+.log-heading span { font-variant-numeric: tabular-nums; }
+.log-note, #log-empty, #log-notice { color: #597067; font-size: 13px; line-height: 1.65; margin-top: 8px; }
+#log-empty { padding: 18px 12px; margin-top: 16px; border-radius: 12px; text-align: center; background: #f6f8f4; }
+#log-list { max-height: min(52vh, 510px); overflow: auto; margin-top: 12px; border-top: 1px solid #dce3d9;
+  padding: 0 6px 0 0; scrollbar-gutter: stable; overscroll-behavior: contain; }
+#log-list:focus-visible { outline: 2px solid #33805e; outline-offset: 4px; }
+#log-notice:empty { display: none; }
+.log-panel button { line-height: 1.4; font-family: inherit; font-weight: 600; font-size: 13px;
+  color: #18583f; background: #e8f3ec; cursor: pointer; border: 0; border-radius: 9px; padding: 8px 13px; }
+.log-panel button:hover:enabled { background: #d8ebdf; }
+.log-panel button:disabled { cursor: default; opacity: .55; }
+#log-clear { flex-shrink: 0; background: transparent; color: #577065; border: 1px solid #dce3d9; }
+#log-clear:hover:enabled { background: #f8f3ef; color: #803a26; }
+.log-segment { padding: 15px 2px 12px; }
+.log-segment + .log-segment { border-top: 1px solid #e5ebe4; }
+.log-meta { line-height: 1.65; font-size: 12px; color: #5b6f66; font-variant-numeric: tabular-nums; }
+.log-meta .log-destination { color: #244b3f; font-weight: 600; overflow-wrap: anywhere; }
+.log-meta .log-status { border-radius: 12px; background: #eef1ee; color: #485e54; padding: 2px 10px; }
+.log-status[data-state="written"] { background: #dff5e4; color: #155338; }
+.log-status[data-state="waiting"] { background: #e9f0ff; color: #254f84; }
+.log-status[data-state="sensitive"], .log-status[data-state="edited"] { background: #fff1d7; color: #795117; }
+.log-row { display: grid; grid-template-columns: 28px minmax(0,1fr) auto; align-items: start;
+  gap: 6px; margin-top: 9px; }
+.log-row > span { padding-top: 7px; font-variant-numeric: tabular-nums; }
+.log-text, .log-delivered { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.log-text { font-size: 16px; padding-top: 3px; }
+.log-delivered { margin-top: 9px; border-left: 3px solid #a0c6b1; padding: 6px 12px; background: #f5f9f5;
+  color: #24483d; font-size: 14px; }
+.log-delivered::before { content: "本段实际写入"; display: block; font-size: 12px; color: #577064; }
+@media (max-width: 480px) {
+  .log-row { grid-template-columns: 18px minmax(0,1fr) auto; }
+  .log-meta { gap: 6px 9px; }
+  .log-meta .log-destination { flex-basis: 100%; }
+  .log-panel button { padding: 8px 10px; }
+}
 textarea {
   display: block; width: 100%; resize: vertical; margin-top: 15px; min-height: 90px; line-height: 1.7;
   background: #fafbf8; color: #142f26; border: 1px solid #d9e1d7; border-radius: 11px; padding: 13px 15px;

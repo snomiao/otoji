@@ -100,6 +100,10 @@ try {
   await hub.addInitScript(() => {
     let generator, ctx
     window.micRequests = 0
+    // Don't alter the operator's clipboard during an automated copy test.
+    Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async value=>{ window.copied = value }
+    }})
     window.confirmations = []
     document.addEventListener('tab-dictation:request', e=>{
       const {headers, ticket, path} = JSON.parse(e.detail)
@@ -168,6 +172,19 @@ try {
   assert.equal(await hub.evaluate(()=>window.requestedAudio.echoCancellation),true)
   assert.match(await hub.locator('#echo').innerText(),/全部输出/)
   console.log('Microphone only on explicit click, all-output echo cancellation checked')
+  const journal = hub.locator('#log-list')
+  const entries = journal.locator('.log-segment')
+  const orphan = entries.filter({hasText:'未投递'})
+  const voice = value => hub.evaluate(v=>window.synthetic(v),value)
+  await voice(.25)
+  await delay(650)
+  await voice(0)
+  await until(async()=> (await orphan.innerText().catch(()=>'' )).includes('Alpha done'),
+    'unassigned speech did not reach the private journal')
+  assert.equal(await orphan.locator('.log-destination').innerText(), '无目标')
+  await orphan.locator('.log-copy').first().click()
+  await until(()=>hub.evaluate(()=>window.copied==='Alpha done'),'copy did not preserve the original sentence')
+  console.log('Log-only utterance with no destination, per-sentence clipboard copy')
   await context.route('https://*.invalid/**', r => r.fulfill({
     status:200, contentType:'text/html; charset=utf-8',
     headers: {'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'"},
@@ -177,7 +194,7 @@ try {
       '<button id=icon aria-label="AstraPeony" aria-description="UlmoDrift">+</button>' +
       '<button aria-labelledby="name-ref">?</button><span style="position:absolute;left:-9000px" id="name-ref">RavenQuill</span>' +
       '<button hidden aria-label="HiddenUnicorn">!</button><input type=password aria-label="SecretZebra">' +
-      '<textarea id="draft">Before X after</textarea><input id="other">' +
+      '<textarea id="draft">Before X after</textarea><input id="other"><input id="limited" maxlength="3">' +
       '<input type=password id=pw><input autocomplete="one-time-code" id=otp>' +
       '<input autocomplete="cc-number" id=card><input readonly id=ro>' +
       '<input style="opacity:0" id=ghost><input style="position:fixed;top:2000px" id=offscreen>' +
@@ -243,7 +260,23 @@ try {
   await focus(a,'#draft')
   await until(async()=> (await a.locator('#draft').inputValue())==='Before Alpha done after',
               'late revision did not return to the original selection')
+  for (const [site,expected] of [['one.invalid','Alpha done'], ['two.invalid','Beta done']]) {
+    const segment = entries.filter({hasText:site}).filter({hasText:expected}).first()
+    await until(async()=>await segment.locator('.log-status').textContent({timeout:900}).catch(()=>'') === '已写入',
+      'no write acknowledgement for '+site)
+    assert.match(await segment.locator('.log-destination').innerText(), /Tab [0-9a-f]{8}/)
+  }
+  assert.doesNotMatch(await journal.innerText(),/Before X|Before Alpha| after/)
   console.log('Two origins, two waveforms, late correction, selection and suffix preserved')
+  await focus(a,'#limited')
+  await until(async()=> (await tree(a)).includes('Otoji'),'no connection to short editor')
+  await play(.24)
+  await until(async()=> (await a.locator('#limited').inputValue()) === 'Alp', 'maxlength was not respected')
+  await play(0)
+  const short = entries.filter({hasText:'one.invalid'}).filter({hasText:'Alpha done'})
+    .locator('.log-delivered').filter({hasText:/^Alp$/})
+  await until(async()=> await short.count() === 1, 'journal did not show the accepted prefix')
+  console.log('Journal names both destinations and shows only the accepted ASR substring')
   for(const selector of ['#pw','#otp','#card','#ro','#ghost','#offscreen','#labelled','#clipped','#excluded']) {
     await a.locator(selector).evaluate(el=>el.focus({preventScroll:true}))
     await delay(130)
@@ -289,6 +322,9 @@ try {
   await hub.bringToFront()
   await hub.locator('#toggle').click()
   await until(()=>hub.evaluate(()=>window.artificialTrack.readyState==='ended'),'microphone not released')
+  assert.ok(await entries.count() > 1)
+  await hub.locator('#log-clear').click()
+  assert.equal(await entries.count(),0)
   if (!site) await until(async()=> !(await (await fetch(root+'health')).json()).active, 'server retained microphone session')
   await hub.locator('#toggle').click()
   await until(()=>hub.evaluate(()=>document.body.dataset.mode==='waiting'),'restart failed')

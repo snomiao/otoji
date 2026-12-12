@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.6.0
+// @version      1.7.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -94,7 +94,7 @@
     scope = ['viewport', 'page', 'site'].includes(value?.scope) ? value.scope : 'site'
     topK = Math.min(48, Math.max(1, Number.parseInt(value?.topK, 10) || 48))
     const changed = previous !== [useContext, scope, topK].join()
-    if (changed && active) {
+    if (changed && active && !active.mode) {
       active.terms = active.sentTerms = active.frequency = undefined
       monitorWords(active)
     }
@@ -129,6 +129,7 @@
       state(next)
     })
     const install = () => {
+      document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictation = '1'
       document.dispatchEvent(new Event('tab-dictation:installed'))
     }
@@ -164,7 +165,7 @@
     GM_registerMenuCommand('暂停或恢复此页听写', () => {
       blocked = !blocked
       if (blocked) release(true)
-      else reconcile()
+      reconcile()
     })
     GM_registerMenuCommand('立即关闭常驻麦克风', () => {
       const key = GM_getValue(STATE, null)?.key
@@ -692,9 +693,65 @@
     return true
   }
 
+  // Group related intervals only within this exact document and SPA route.
+  // No path, query string, title, field contents or label leaves this tab.
+  const tabId = hot?.data.tabId || id().slice(0,16)
+  let previousUrl = location.href
+  let pageId = hot?.data.pageId || id()
+  function samePage() {
+    return previousUrl === location.href
+  }
+
+  function headersFor(slice, stamp) {
+    const fields = {'X-TD-Target':slice.id, 'X-TD-Start':String(slice.start),
+      'X-TD-At':String(stamp), 'X-TD-Version':String(slice.version)}
+    if (slice.mode) return {...fields, 'X-TD-Mode':slice.mode}
+    fields['X-TD-Tab'] = tabId
+    fields['X-TD-Page'] = slice.page
+    fields['X-TD-Site'] = location.hostname
+    fields['X-TD-Field'] = slice.field
+    if (slice.written) {
+      fields['X-TD-Written'] = String(slice.written)
+      fields['X-TD-Length'] = String(slice.length)
+    }
+    if (slice.reason) fields['X-TD-Reason'] = slice.reason
+    return fields
+  }
+
+  // Report only the version and the number of ASR characters actually accepted
+  // by the editor. The trusted microphone page reconstructs the exact prefix.
+  function acknowledge(group, budget) {
+    let previous = ''
+    for (const s of group.slices) {
+      if (!s.text || s.key !== session) continue
+      budget -= space(previous, s.text).length
+      const length = Math.max(0, Math.min(s.text.length, budget))
+      budget -= s.text.length
+      previous = s.text
+      if (s.written === s.version && s.length === length) continue
+      s.written = s.version
+      s.length = length
+      s.reason = length ? 'written' : 'cancelled'
+      // Active intervals piggyback on their next heartbeat. Closed intervals
+      // can be rendered later, after their polling loop has finished.
+      if (s.until) request('/release', s.key, headersFor(s, s.until), () => {})
+    }
+  }
+
+  // A paused page or a protected field masks its interval in the local journal.
+  // The mask has a random key and carries no field metadata or page vocabulary.
+  function suppression(el) {
+    if (!session || validUntil < now() || suspended || !document.hasFocus() ||
+        document.visibilityState !== 'visible' || (relay && !crypto.subtle)) return ''
+    if (blocked) return 'paused'
+    if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ||
+        el.isContentEditable || el.matches?.('[role="textbox"], [data-no-dictation]'))) return 'sensitive'
+    return ''
+  }
+
   function render(group) {
     const el = group.el
-    if (group.dead || active?.group !== group || el !== deepFocus() || !eligible(el)) return
+    if (group.dead || active?.group !== group || el !== deepFocus() || !eligible(el) || !samePage()) return
     if (group.expected !== value(el)) return invalidate(group)
     const spoken = combine(group.slices.map(s => s.text))
     if (!spoken) return
@@ -705,11 +762,12 @@
       if (insert.length + tail.length > budget) {
         insert = insert.slice(0, budget).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
         tail = ''
-        if (!insert) return
+        if (!insert) return acknowledge(group, 0)
       }
     }
     const next = group.prefix + insert + tail + group.suffix
-    if (group.expected === next) return
+    const accepted = insert.length - space(group.prefix, spoken).length
+    if (group.expected === next) return acknowledge(group, accepted)
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
     const props = {inputType:'insertReplacementText', data, bubbles:true, composed:true}
@@ -729,12 +787,14 @@
       group.points = selection(el)
       el.dispatchEvent(new InputEvent('input', props))
       if (value(el) !== next) invalidate(group)
+      else acknowledge(group, accepted)
     } catch {
       invalidate(group)
     } finally { rendering = false }
   }
 
   function invalidate(group) {
+    if (active?.group === group && active.id) active.reason = 'edited'
     group.dead = true
     if (fields.get(group.el) === group) fields.delete(group.el)
     if (active?.group === group && active.id) release(true)
@@ -748,6 +808,7 @@
     clearTimeout(slice.timer)
     slice.until = now()
     if (discard) {
+      slice.reason ||= 'cancelled'
       slice.group.dead = true
       fields.delete(slice.group.el)
     }
@@ -756,16 +817,20 @@
 
   function poll(slice) {
     const g = slice.group
-    if (!slice.until && (active !== slice || !eligible(g.el) || deepFocus() !== g.el)) {
-      if (active === slice) release()
-      return
+    if (!slice.until) {
+      const focused = deepFocus()
+      if (active !== slice || !samePage() || focused !== g.el || (slice.mode
+          ? eligible(focused) || suppression(focused) !== slice.mode : !eligible(g.el))) {
+        if (active === slice) reconcile()
+        return
+      }
     }
     if (slice.key !== session || slice.done) return
     if (slice.until && now() - slice.until >= 30000) { slice.done = true; return }
     const stamp = slice.until || now()
     const round = ++slice.round
     const sent = now()
-    if (!slice.until && useContext && !slice.scanning && (!slice.wordsAt || sent - slice.wordsAt > 10000)) {
+    if (!slice.until && !slice.mode && useContext && !slice.scanning && (!slice.wordsAt || sent - slice.wordsAt > 10000)) {
       setTimeout(() => {
         if (active === slice) void updateWords(slice).catch(() => { slice.terms = btoa('[]') })
       }, 0)
@@ -773,8 +838,7 @@
     const unsent = !slice.until && useContext && slice.terms !== slice.sentTerms ? slice.terms : null
     const terms = unsent ? {'X-TD-Words':unsent} : {}
     request(slice.until ? '/release' : '/tick', slice.key, {
-      ...terms, 'X-TD-Target':slice.id, 'X-TD-Start':String(slice.start),
-      'X-TD-At':String(stamp), 'X-TD-Version':String(slice.version)
+      ...terms, ...headersFor(slice, stamp)
     }, (code, response) => {
       if (round !== slice.round || slice.key !== session || g.dead) return
       if (code === 403) {
@@ -807,6 +871,10 @@
         }
         return
       }
+      if (slice.mode) {
+        if (!slice.until && active === slice) slice.timer = setTimeout(() => poll(slice), 450)
+        return
+      }
       if (response.version > slice.version && typeof response.text === 'string') {
         slice.text = response.text
         slice.version = response.version
@@ -820,7 +888,11 @@
       refreshDebug(slice)
       if (response.done || (slice.until && now() - slice.until > 30000)) {
         slice.done = true
-        if (active === slice) { release(); queueMicrotask(reconcile) }
+        if (active === slice) {
+          release()
+          if (slice.written) request('/release', slice.key, headersFor(slice,slice.until), () => {})
+          queueMicrotask(reconcile)
+        }
         return
       }
       if (round === slice.round) slice.timer = setTimeout(() => poll(slice), slice.until ? 220 : 140)
@@ -829,12 +901,24 @@
 
   function reconcile() {
     if (rendering) return
+    if (!samePage()) {
+      release(true)
+      fields = new WeakMap()
+      previousUrl = location.href
+      pageId = id()
+    }
     const el = deepFocus()
     if (!eligible(el)) {
+      const mode = suppression(el)
+      if (mode && active?.mode === mode && active.group.el === el) return
       release()
+      if (mode) {
+        active = {group:{el}, id:id(), mode, key:session, start:now(), version:0, round:0}
+        poll(active)
+      }
       return
     }
-    if (active?.group.el === el && active.group.expected === value(el)) return
+    if (!active?.mode && active?.group.el === el && active.group.expected === value(el)) return
     release()
     let group = fields.get(el)
     if (group && (group.dead || group.expected !== value(el))) {
@@ -855,7 +939,9 @@
       if (!group) return
       fields.set(el, group)
     }
-    const slice = active = {group, id:id(), key:session, start:at, version:0, text:'', round:0}
+    const field = el.isContentEditable ? 'rich' : el.tagName.toLowerCase()
+    const slice = active = {group, id:id(), page:pageId, field, key:session,
+      start:at, version:0, text:'', round:0}
     group.slices.push(slice)
     showBadge(true)
     poll(slice)
@@ -877,7 +963,7 @@
     } else queueMicrotask(reconcile)
   }
   function caretMoved() {
-    if (rendering || !active || !eligible(active.group.el) || active.group.el !== deepFocus()) return
+    if (rendering || !active || active.mode || !eligible(active.group.el) || active.group.el !== deepFocus()) return
     const g = active.group
     const points = selection(g.el)
     if (points && g.points && (points[0] !== g.points[0] || points[1] !== g.points[1])) manual()
@@ -902,6 +988,8 @@
   on(document, 'selectionchange', caretMoved, true)
   hot?.dispose(data => {
     data.blocked = blocked
+    data.tabId = tabId
+    data.pageId = samePage() ? pageId : id()
     suspended = true
     session = ''
     release(true)
