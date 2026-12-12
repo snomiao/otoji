@@ -64,7 +64,29 @@ The dashboard sends only new, finalized sentences whose exact delivery the targe
 
 Each document and single-page application route gets an independent in-memory conversation. Switching to another tab on the same site does not share edit history. Up to 32 conversations are retained, with eight pending sentences per page. Pages can work concurrently. Edits for the same page run sequentially. Clearing the journal also cancels pending edits and clears conversations. Stopping, losing permission or replacing code drops the token. A request already delivered to the Worker cannot be retracted.
 
-Use **复制润稿** beside an edited sentence to copy it. Suggestions appear beside the original and never overwrite a field or submit a form. The original remains available on timeouts, rejected requests and rate limits. The [model requires paid access](https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1017/). The static website deployment does not create a Worker or grant it access to a Cloudflare account.
+Use **复制润稿** beside an edited sentence to copy it. By default suggestions appear beside the original and require manual review. Automatic sending requires a separate keyboard action in a supported empty chat editor. The original remains available on timeouts, rejected requests and rate limits. The [model requires paid access](https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1017/). The static website deployment does not create a Worker or grant it access to a Cloudflare account.
+
+### Context between consecutive sentences
+
+The private Worker uses [Workers AI prefix caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/). It puts the stable instructions and history first and sends a random 128-bit session affinity value for each document conversation. This value contains no URL, target ID or field content. The current sentence and viewport hints go last. This interface cannot require a cache hit before generation.
+
+The dashboard estimates the probability that a request will reuse at least one token. A hit may cover just the system instructions. The actual cached and total prompt tokens appear next to each suggestion when the service reports them. A missing measurement is shown as unavailable.
+
+- Keep the most recent 12 valid per-page observations. Group them by the time between a completion and the next submission, using gaps up to 10 seconds, over 10 through 60 seconds, and over 60 seconds. These are local heuristics.
+- With at least three samples in the current group, a measured preceding response, a gap no longer than 60 seconds and at least 80% hits, allow up to six turns. Otherwise trim to the last two turns before sending. An older turn that was dropped stays dropped. A missing measurement, a failed request or a cold start calls for the shorter history.
+- No probe requests are made. Brief conversations can stay short when the provider reports no cached tokens. Clear the journal or stop to reset the history, observations and affinity values.
+
+## Lock a chat editor for automatic sending
+
+Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.9.0 or newer and turn on the microphone. Enable **DeepSeek 润稿**, or explicitly select local punctuation and spacing under **锁定聊天框**. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
+
+1. Focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
+2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It previews the edit for about 1.4 seconds before clicking. A new utterance can arrive during a preview. The script keeps the sentences in order.
+3. Press **Esc** or repeat the shortcut to cancel. Manual changes, focus loss, navigation, microphone stop, a changed provider or an ambiguous button also end the lock. A click cannot be recalled. Inspect the chat if delivery is uncertain. The journal reports the click and makes no claim that the recipient received it.
+
+The client uses a short-lived lock with a fresh random ID. A suggestion for that lock and sentence is encrypted before it enters manager storage. Replayed suggestions cannot send again. The script never retries a click. If the editor is still populated after the click it pauses. Only a clear, visible Send button is supported. There is no fallback to synthetic Enter or a generic form submit. Extra controls, hidden fields, attachments or custom editors may require manual sending.
+
+Speech and model errors can change the meaning or include background voices. Filtering is heuristic. Keep automatic sending off for private, sensitive or consequential conversations. A malicious page controls what its button does. Enable the lock only on trusted sites and check who will receive the message. A blank dashboard test field never sends.
 
 ## Permissions and privacy
 
@@ -121,6 +143,8 @@ The fixture uses loopback port 17862, a disposable profile, two synthetic sites,
 To test the public site, build the Otoji web app in the sibling `web/` directory. Its Vite plugin emits eight files under `dist/dictation/` and excludes that path from the main service worker's navigation fallback. Run `bun run test:site` here. This serves the built files temporarily on loopback, adjusts the installer origin and replaces only model inference with a synthetic worker. The site test checks that the dashboard opens no WebSocket.
 
 For a lightweight interface test, run `bun run test:dashboard` after building the site, with `CHROME_PATH` set. It uses an isolated Chromium page, a synthetic input device and scripted delivery events. `bun run test:site --polish` also tests the userscript and the complete focus flow. Both tests intercept Worker requests locally, use a disposable token and leave the system clipboard untouched.
+
+For a focused chat regression, run `bun run test:chat` after `python prepare_words.py`. This requires Chromium and does not need an extension or a live server. It uses a disposable profile and a synthetic chat with deterministic replies, tests both shortcuts and cancellation, and checks that the simulated manager receives no plaintext messages.
 
 For an optional offline model check, provide two distinct short 16 kHz mono PCM16 WAV clips to `python tests/asr_smoke.py first.wav second.wav`. It prints both transcripts to your terminal.
 

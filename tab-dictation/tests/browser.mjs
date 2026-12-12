@@ -69,7 +69,7 @@ try {
     const request = route.request()
     const headers = {
       'Access-Control-Allow-Origin':new URL(root).origin,
-      'Access-Control-Allow-Headers':'Authorization, Content-Type',
+      'Access-Control-Allow-Headers':'Authorization, Content-Type, X-Session-Affinity',
       'Access-Control-Allow-Methods':'POST'
     }
     if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers})

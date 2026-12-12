@@ -1,0 +1,143 @@
+// Read-only DOM doubles. No browser, input events, network or real send action.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
+const sensitive = client.match(/^[ \t]*const sensitive = .+$/m)?.[0]
+const resolver = client.match(/^([ \t]*)function sendControl\(el\) \{[\s\S]*?^\1\}/m)?.[0]
+assert.ok(sensitive && resolver, 'client.user.js must define sensitive and sendControl(el)')
+
+function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send'} = {}) {
+  const doc = {hasFocus:() => true, visibilityState:'visible', baseURI:'https://chat.example.test/room'}
+  const env = {document:doc, location:new URL(doc.baseURI), URL, innerWidth:900, innerHeight:600,
+    deepFocus:() => doc.focused, eligible:el => el.isConnected && !el.blocked,
+    getComputedStyle:node => node.style}
+  function node(tag, parent, attrs = {}, text = '') {
+    const child = {
+      tagName:tag.toUpperCase(), parentElement:parent, attrs, textContent:text, children:[], isConnected:true,
+      style:{visibility:'visible', opacity:'1', pointerEvents:'auto'},
+      rect:{left:40, right:90, top:50, bottom:80, width:50, height:30},
+      get type() { return attrs.type || (tag === 'input' ? 'text' : tag === 'button' ? 'submit' : '') },
+      get isContentEditable() { return attrs.contenteditable === 'true' },
+      get form() { return ['input','textarea','button'].includes(tag) ? this.closest('form') : undefined },
+      get elements() { return this.querySelectorAll('input,textarea,button,select') },
+      hasAttribute:key => Object.hasOwn(attrs, key), getAttribute:key => attrs[key] ?? null,
+      getRootNode:() => doc, getBoundingClientRect() { return this.rect }, checkVisibility:() => true,
+      contains(item) { return !!item && (item === this || this.contains(item.parentElement)) },
+      matches(selector) {
+        return selector.split(',').some(rule => {
+          if (rule === ':disabled') return this.disabled || this.hasAttribute('disabled')
+          const m = /^(\w+)?(?:\[([\w-]+)(?:(\*?=)"([^"]*)"( i)?)?\])?$/.exec(rule)
+          assert.ok(m, 'unhandled selector ' + rule)
+          const [,type,key,op,expected] = m
+          if (type && tag !== type) return false
+          if (!op) return !key || this.hasAttribute(key)
+          return op === '*=' ? attrs[key]?.includes(expected) : attrs[key] === expected
+        })
+      },
+      closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null },
+      querySelectorAll(selector) {
+        return this.children.flatMap(n => [...(n.matches(selector) ? [n] : []), ...n.querySelectorAll(selector)])
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null },
+      get value() { throw Error('read a field value') },
+      click() { throw Error('clicked') }, dispatchEvent() { throw Error('sent event') }
+    }
+    parent?.children.push(child)
+    return child
+  }
+  doc.body = node('body')
+  const scope = node(form ? 'form' : 'div', doc.body)
+  let container = scope
+  for (let i = 0; i < depth; ++i) container = node('div', container)
+  const input = doc.focused = node(field, container, field === 'div' ? {contenteditable:'true'} : {})
+  const send = node(button, scope, attrs, name)
+  doc.hit = node('span', send)
+  doc.elementFromPoint = () => doc.hit
+  doc.getElementById = id => doc.body.querySelectorAll('[id]').find(n => n.attrs.id === id)
+  const resolve = runInNewContext(sensitive + '\n' + resolver + '\nsendControl', env)
+  return {node, scope, input, send, doc, env, check:() => resolve(input)}
+}
+
+test('recognizes explicit send names, static labels, submit values and chat send markers', () => {
+  for (const options of [
+    ...['Send', 'Send message', '发送', '发送消息', '傳送', '發送訊息', '送信'].map(name => ({name})),
+    {name:'', button:'input', attrs:{type:'submit', value:'Send'}},
+    {name:'', button:'div', attrs:{role:'button', 'aria-label':'Send message'}},
+    {name:'', field:'div', attrs:{'data-testid':'send-button'}},
+    {name:'', field:'input', attrs:{title:'  Send   message  '}}
+  ]) {
+    const f = fixture(options)
+    assert.equal(f.check(), f.send, JSON.stringify(options))
+  }
+  const f = fixture({name:'', attrs:{'aria-labelledby':'send-label'}})
+  f.node('span', f.scope, {id:'send-label'}, '发送')
+  f.node('button', f.scope, {type:'button'}, 'Emoji')
+  assert.equal(f.check(), f.send)
+})
+
+test('matches just one nearby composer and never falls through to another form', () => {
+  for (const depth of [0, 1, 2]) {
+    const f = fixture({form:false, depth})
+    assert.equal(f.check(), depth < 2 ? f.send : null)
+    f.node('button', f.scope, {type:'button'}, 'Emoji')
+    assert.equal(f.check(), null)
+  }
+  for (const add of [
+    f => f.node('button', f.scope, {}, 'Send'),
+    f => f.node('button', f.scope, {}, 'Submit'),
+    f => f.node('form', f.scope),
+    f => Object.defineProperty(f.send, 'form', {value:null}),
+    f => Object.defineProperty(f.scope, 'elements', {value:[f.node('input', f.doc.body)]})
+  ]) {
+    const f = fixture()
+    add(f)
+    assert.equal(f.check(), null)
+  }
+})
+
+test('rejects ambiguous, generic, dangerous or contradictory actions', () => {
+  for (const options of [
+    ...['', 'Submit', '提交', 'Send money', 'Send email', 'Resend', 'Send invitation'].map(name => ({name})),
+    {button:'span'}, {button:'input', attrs:{type:'button', role:'button', value:'Send'}},
+    {button:'a', attrs:{href:'/delete', role:'button'}},
+    {name:'Delete', attrs:{'data-testid':'send-button'}},
+    {attrs:{'aria-label':'Send payment'}}, {attrs:{title:'Send email'}},
+    {attrs:{'aria-labelledby':'missing'}}, {attrs:{formaction:'/send'}}, {attrs:{'aria-haspopup':'menu'}}
+  ]) assert.equal(fixture(options).check(), null, JSON.stringify(options))
+})
+
+test('excludes extra fields, files, mail, payment and password contexts', () => {
+  for (const change of [
+    ...['password','file','email','text','hidden'].map(type => f => f.node('input', f.scope, {type})),
+    f => f.node('textarea', f.scope), f => f.node('select', f.scope),
+    f => f.node('div', f.scope, {role:'textbox'}), f => f.node('div', f.scope, {'data-attachment':'1'}),
+    f => f.node('img', f.input), f => { f.input.attrs.placeholder = '密码' },
+    f => { f.scope.attrs['aria-label'] = '转账' }, f => { f.scope.attrs.action = '/checkout' },
+    f => { f.scope.attrs.action = 'https://other.example.test/send' },
+    f => { f.env.location = new URL('https://mail.example.test/compose') }
+  ]) {
+    const f = fixture()
+    change(f)
+    assert.equal(f.check(), null, String(change))
+  }
+})
+
+test('requires active focus, visibility, enabled state and an unobstructed hit', () => {
+  for (const change of [
+    f => { f.input.blocked = true }, f => { f.doc.focused = null },
+    f => { f.doc.hasFocus = () => false }, f => { f.doc.visibilityState = 'hidden' },
+    f => { f.send.disabled = true }, f => { f.scope.attrs.inert = '' },
+    f => { f.send.attrs['aria-disabled'] = 'true' }, f => { f.send.attrs['aria-hidden'] = 'true' },
+    f => { f.send.checkVisibility = () => false }, f => { f.send.isConnected = false },
+    f => { f.send.style.opacity = '0' }, f => { f.send.style.pointerEvents = 'none' },
+    f => { f.send.rect.right = 1000 }, f => { f.doc.hit = f.node('div', f.doc.body) },
+    f => { f.doc.elementFromPoint = () => { f.doc.focused = null; return f.send } }
+  ]) {
+    const f = fixture()
+    change(f)
+    assert.equal(f.check(), null, String(change))
+  }
+})

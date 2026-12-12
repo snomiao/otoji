@@ -40,6 +40,78 @@
     })
   }
 
+  function localPolish(text) {
+    // Check a folded copy only. Keep the speaker's names, spelling and script.
+    if (typeof text !== 'string' || text.length > 480 || Array.from(text).length > 240) return ''
+    const check = text.normalize('NFKC').toLowerCase().replace(/[\t\r\n]/g, ' ').replace(/\u200d/g, '')
+    if (!/[\p{L}\p{N}]/u.test(check) || /[\p{Cc}\p{Cf}\p{Cs}\p{Sc}]/u.test(check)) return ''
+    const compact = check.replace(/[\s\p{P}\p{S}]/gu, '')
+
+    // Addresses, including spoken or spaced email, domains and IP literals.
+    if (/@|:\s*\/\s*\/|\b(?:https?|www|mailto|otpauth|ftp|localhost)\b|(?:网址|網址|邮箱|郵箱|电邮|電郵)|\be[- ]?mail\b/u.test(check)) return ''
+    if (/[\p{L}\p{N}]\.[\p{Script=Latin}\p{Script=Cyrillic}]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:\.|。|点|點|\bdot\b)\s*(?:com|cn|org|net|io|dev|app|co|me|jp|uk|edu|gov|xyz|ai|中国|中國|香港|公司)(?![a-z])/u.test(check)) return ''
+
+    // Authentication, payment and personal identifiers. Err on the side of manual review.
+    if (/(?:密[码碼钥鑰匙]|[秘私公][钥鑰]|口令|令牌|助[记記][词詞]|[验驗認认][证證][码碼]|动态码|動態碼|安全[码碼]|授[权權][码碼]|取件[码碼]|一次性[代密]?[码碼]|暗証番号|パスワード|認証コード|秘密鍵|비밀번호|인증번호)/u.test(compact)) return ''
+    if (/(?:付款|支付|付[钱錢]|[转轉][帐账帳賬]|[汇匯]款|收款|打款|扣款|[银銀]行|信用卡|借[记記]卡|卡[号號]|[账帳帐賬][号號户戶]|身[份分]|[护護]照|[驾駕]照|社保|税[号號]|手机[号號]|手機號|電話番号|個人番号|マイナンバー|送金|振込|クレジットカード|주민등록번호|계좌번호|송금)/u.test(compact)) return ''
+    if (/(?:password|passcode|passphrase|secret|apikey|accesskey|privatekey|signingkey|recoverykey|seedphrase|verificationcode|securitycode|onetimecode|authcode|credential|passport|socialsecurity|idnumber|nationalid|identity|taxid|driverlicen[cs]e|creditcard|debitcard|cardnumber|bankaccount|accountnumber|routingnumber|payment|paypal|transfer)/u.test(compact)) return ''
+    if (/\b(?:pwd|p[ ._-]*i[ ._-]*n|otp|totp|2fa|mfa|token|bearer|cvv|cvc|iban|ssn|id|pay|bank|invoice|usd|cny|eur|jpy|btc|usdt)\b|\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|akia[a-z0-9])/u.test(check)) return ''
+
+    // Separated digits, spoken codes, and unlabelled token-like strings.
+    if (/[\p{N}零〇一二三四五六七八九幺两兩壹贰貳叁參肆伍陆陸柒捌玖]{6}|(?:zero|one|two|three|four|five|six|seven|eight|nine){6}/u.test(compact)) return ''
+    if (/[\p{Script=Latin}\p{M}\p{N}_+\/=-]{24}|[a-f\d]{16}|(?=[a-z\d_-]*\d)[a-z\d_-]{16}/u.test(check)) return ''
+
+    let out = text.trim().replace(/\s+/gu, ' ')
+      .replace(/ +([，。！？、；：,.!?;:])/gu, '$1')
+      .replace(/([,;!?])(?=\p{Script=Latin})/gu, '$1 ')
+      .replace(/(\p{Script=Han})([,!?;.])(?= *\p{Script=Han}|$)/gu,
+        (_, last, mark) => last + '，！？；。'[',!?;.'.indexOf(mark)])
+      .replace(/([，。！？、；：]) +(?=\p{Script=Han})/gu, '$1')
+
+    if (/[吗嗎]$/u.test(out)) return out + '？'
+    if (/[\p{L}\p{N}\p{M}]$/u.test(out)) {
+      const last = out.split(/[。！？!?]|\.(?=\s)/u).at(-1)
+      if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(last)) out += '。'
+      else if (/\p{Script=Latin}/u.test(last)) out += '.'
+    }
+    return out
+  }
+
+  // A verdict is only a candidate for the exact focused field. The isolated
+  // manager verifies the lock and encrypts the result before routing it.
+  function deliveryCandidate(message, mode) {
+    const {target, tab, page, index, raw, text} = message
+    if (!/^[0-9a-f]{32}$/.test(target) || !/^[0-9a-f]{16}$/.test(tab) ||
+        !/^[0-9a-f]{32}$/.test(page) || !Number.isSafeInteger(index) || index < 0 ||
+        !['local','cloud'].includes(mode) || typeof raw !== 'string') return
+    const safe = !!(localPolish(raw) && localPolish(text))
+    document.dispatchEvent(new CustomEvent('tab-dictation:candidate', {detail:JSON.stringify({
+      target, tab, page, index, mode, raw:safe ? raw : '', text:safe ? text : ''
+    })}))
+  }
+
+  function localSuggestions(msg, first) {
+    // Reconstruct the receipt rather than trusting a possibly stale sentence
+    // count. Blank or truncated editors are never acknowledged as complete.
+    if (msg.reason !== 'written' || !msg.text || msg.text !== msg.delivered ||
+        !Number.isSafeInteger(msg.finalized) || !Array.isArray(msg.sentences) ||
+        msg.finalized > msg.sentences.length || msg.finalized <= first ||
+        !['textarea','input','rich'].includes(msg.field)) return first
+    let at = 0
+    for (const part of msg.sentences) {
+      if (typeof part !== 'string') return first
+      if (!msg.text.startsWith(part,at) && msg.text[at] === ' ') at++
+      if (!msg.text.startsWith(part,at)) return first
+      at += part.length
+    }
+    if (at !== msg.text.length) return first
+    for (let index=first; index<msg.finalized; ++index) {
+      const raw = msg.sentences[index]
+      deliveryCandidate({target:msg.target,tab:msg.tab,page:msg.page,index,raw,text:localPolish(raw)},'local')
+    }
+    return msg.finalized
+  }
+
   function newJournal() {
     // Only plain snapshots are carried across code swaps. No session token,
     // DOM references, original editor contents or persistent browser storage.
@@ -62,7 +134,7 @@
     return [host, short, Object.hasOwn(fields, name) ? fields[name] : ''].filter(Boolean).join(' · ') || '无目标'
   }
 
-  function bindJournal(history, listen, signal, polish) {
+  function bindJournal(history, listen, signal, polish, mode) {
     const box = $('log-list')
     if (!box) return null
     const clear = $('log-clear')
@@ -131,6 +203,11 @@
         }
         set(line.text, sentence)
         line.copy.disabled = !sentence
+        const dispatch = entry.dispatch?.get(index)
+        if (dispatch) {
+          line.receipt ??= add(line.row,'div','dispatch')
+          set(line.receipt,dispatch)
+        }
       })
     }
 
@@ -155,6 +232,7 @@
         key, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
         session:history.session, version:msg.version, sentences, through:offset + sentences.length,
         destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
+        dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0,
         reason, done:!!(msg.done || previous?.done), stopped:false
       }
       // Delivery is a target-wide snapshot, not necessarily split at sentence
@@ -178,8 +256,24 @@
         delivered:msg.text === msg.delivered ? sentences.join(' ') : entry.actual,
         finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
       polish?.update?.(update, views.get(key).section, key)
+      if (!offset && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough)
     }
 
+    listen(document, 'tab-dictation:receipt', event => {
+      let ack
+      try { ack = JSON.parse(event.detail) } catch { return }
+      if (!ack || !Number.isSafeInteger(ack.index) || ack.index < 0) return
+      const entry = history.entries.get(history.session + '/' + ack.target)
+      if (!entry || !entry.sentences[ack.index]) return
+      const messages = {preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
+        stopped:'自动发送已取消', stalled:'发送后输入框未清空，已暂停且不会重试'}
+      if (!Object.hasOwn(messages,ack.result)) return
+      entry.dispatch ??= new Map()
+      const extra = ack.mode === 'local' && ['clicked','stalled'].includes(ack.result)
+        ? ' · ' + localPolish(entry.sentences[ack.index]) : ''
+      entry.dispatch.set(ack.index,messages[ack.result]+extra)
+      render(entry)
+    })
     listen(box, 'scroll', () => {
       history.top = box.scrollTop
       history.pinned = box.scrollHeight - box.clientHeight - box.scrollTop < 24
@@ -250,17 +344,37 @@
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
       state:history.polish,
+      onPolish(message) {
+        if (current?.key && sendMode() === 'cloud') deliveryCandidate(message,'cloud')
+      },
       send(payload) {
         if (!current?.key || current.ws?.readyState !== WebSocket.OPEN) return false
-        try { current.ws.send(JSON.stringify(payload)); return true } catch { return false }
+        try {
+          current.ws.send(JSON.stringify(payload))
+          if (payload.type === 'polish') announce(current.key)
+          return true
+        } catch { return false }
       }
     })
-    const journal = bindJournal(history, listen, ui.signal, polish)
+    const local = $('local-polish')
+    if (local) local.checked = false
+    function sendMode() {
+      return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
+    }
+    const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
+    if (local) listen(local,'change',() => { if (current?.key) announce(current.key) })
+    const sendState = $('send-state')
+    if (sendState) listen(document,'tab-dictation:lock-status', event => {
+      const locked = !!current?.key && ['cloud','local'].includes(event.detail)
+      sendState.dataset.locked = String(locked)
+      sendState.textContent = locked ? (event.detail === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送' : '自动发送已关闭'
+    })
 
     function announce(key, old = '') {
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
+          sendMode:key ? sendMode() : '',
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -319,8 +433,13 @@
     listen($('scope'), 'change', preferences)
     listen($('top'), 'change', () => { $('top').value = limit(); preferences() })
     preferences()
+    const sendHint = $('send-hint')
+    const sendGuide = sendHint?.textContent
     function reflectInstallation() {
       const ready = scriptReady()
+      const oldClient = ready && document.documentElement.dataset.tabDictationAuto !== '1'
+      if (sendHint) sendHint.textContent = oldClient ? '锁定发送需要 1.9.0 或更新版脚本。普通听写仍然可用。' : sendGuide
+      if (local) local.disabled = oldClient
       const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
       $('installed').textContent = ready ? '脚本已连接' : legacy ? '请更新脚本' : '等待安装'
       $('installed').dataset.ready = String(ready)
@@ -371,6 +490,11 @@
       s.engine?.close()
       if (s.key) journal?.end()
       polish?.stop?.()
+      if (local) local.checked = false
+      if (sendState) {
+        sendState.dataset.locked = 'false'
+        sendState.textContent = '自动发送已关闭'
+      }
       bars.forEach(el => { el.style.height = '' })
       peaks.fill(0)
       $('echo').textContent = '回声消除待检测'

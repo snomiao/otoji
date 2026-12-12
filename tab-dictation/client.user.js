@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.8.0
+// @version      1.9.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -10,6 +10,7 @@
 // @sandbox      DOM
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_deleteValue
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -83,12 +84,51 @@
   // The hosted build supplies an encrypted manager transport at this seam.
   const relay = null
 
+  // This shared marker carries only random IDs and an expiry. Candidate text
+  // travels in a separate, authenticated envelope for this one lock and index.
+  const LOCK = 'tab-dictation.lock.v1'
+  const RECEIPT = 'tab-dictation.receipt.v1'
+  const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
+  let sendMode = ''
+  function currentLock() {
+    const item = GM_getValue(LOCK,null)
+    return item && session && item.tag === session.slice(0,12) && item.mode === sendMode &&
+      item.until > now() && item.until - now() <= 7000 ? item : null
+  }
+
+  if (local) {
+    const notice = () => document.dispatchEvent(new CustomEvent('tab-dictation:lock-status',
+      {detail:currentLock()?.mode || ''}))
+    GM_addValueChangeListener(LOCK,notice)
+    GM_addValueChangeListener(RECEIPT, (_name,_old,item) => {
+      if (session && item?.tag === session.slice(0,12) && Math.abs(now() - item.at) < 10000)
+        document.dispatchEvent(new CustomEvent('tab-dictation:receipt',{detail:JSON.stringify(item)}))
+    })
+    on(document,'tab-dictation:candidate',async event => {
+      const lock = currentLock()
+      if (!lock || !crypto.subtle || !event.detail || event.detail.length > 8192) return
+      try {
+        const result = JSON.parse(event.detail)
+        const {target,tab,page,index,mode} = result
+        if (target !== lock.target || tab !== lock.tab || page !== lock.page || mode !== lock.mode ||
+            !Number.isSafeInteger(index) || index < 0 || index > 1000000) return
+        const name = envelope(lock.nonce,index)
+        const packet = await seal(await keyFor(session),name,{...result,at:now()})
+        if (hot?.signal.aborted || currentLock()?.nonce !== lock.nonce) return
+        GM_setValue(name,packet)
+        setTimeout(() => { if (GM_getValue(name,null)) GM_deleteValue(name) },30000)
+      } catch { /* Any invalid or expired result is ineligible to send. */ }
+    })
+  }
+
   // The shared status contains no transcript, page address or plaintext terms.
   function state(value) {
     const key = /^[a-f0-9]{48}$/.test(value?.key) && Math.abs(now() - value.at) < 15000
       ? value.key : ''
     const stale = validUntil < now()
     validUntil = key ? value.at + 15000 : 0
+    sendMode = key && ['cloud','local'].includes(value.sendMode) ? value.sendMode : ''
+    if (active?.group.lock && active.group.lock.mode !== sendMode) release(true)
     const previous = [useContext, scope, topK].join()
     useContext = !!(key && value.context)
     scope = ['viewport', 'page', 'site'].includes(value?.scope) ? value.scope : 'site'
@@ -125,12 +165,13 @@
       if (status.key !== previous?.key || (previous?.context && previous.scope === 'site' &&
           (!status.context || status.scope !== 'site'))) GM_setValue(SITES, null)
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode}
       GM_setValue(STATE, next)
       state(next)
     })
     const install = () => {
       document.documentElement.dataset.tabDictationProtocol = '2'
+      document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictation = '1'
       document.dispatchEvent(new Event('tab-dictation:installed'))
     }
@@ -231,6 +272,95 @@
     const root = el.getRootNode()
     const hit = root.elementFromPoint?.(x, y)
     return !!hit && el.contains(hit)
+  }
+
+  function sendControl(el) {
+    // Resolve again at dispatch time. Never guess from icon shape or button order.
+    if (!el || deepFocus() !== el || !eligible(el) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
+    const form = el.closest('form')
+    if ((!el.isContentEditable && el.form !== form) || (el.hasAttribute('form') && !form)) return null
+    const buttons = 'button,[role="button"],input[type="submit"]'
+    let scope = form || el.parentElement
+    if (!form && scope && !scope.querySelector(buttons)) scope = scope.parentElement
+    if (!scope || scope === document.body || scope === document.documentElement || scope.querySelector('form')) return null
+    if (form && Array.from(form.elements).some(control => !form.contains(control))) return null
+
+    const danger = /(?:e-?mail|mailto|webmail|outlook|mail(?:box|form|compose)|sendmail|(?:^|[\s./:_-])(?:mail|pay|buy|wire|order|post)(?:$|[\s./:_-])|contact[-_ ]?form|newsletter|money|transfer|remit|wallet|paypal|checkout|purchase|invoice|donat|withdraw|delete|publish|confirm|authorize|cancel|discard|attachment|upload|邮箱|郵箱|郵件|邮件|電郵|发信|寄信|轉帳|转账|轉賬|转帐|汇款|匯款|红包|紅包|交易|下单|下單|购买|購買|删除|刪除|确认|確認|取消|停止|发布|發佈|附件|上传|上傳|メール|送金|振込|購入|削除|添付)/i
+    const unsafe = text => sensitive.test(text) || danger.test(text)
+    const risky = node => unsafe(['id','class','name','title','placeholder','aria-label','aria-description',
+      'autocomplete','data-testid','data-action','action','formaction'].map(key => node.getAttribute(key)).join(' '))
+    if (unsafe(location.hostname + location.pathname)) return null
+    for (let node = el; node; node = node.parentElement) {
+      if (risky(node)) return null
+      if (node === scope) break
+    }
+    if (form) {
+      const action = form.getAttribute('action')
+      if (form.hasAttribute('target') || form.getAttribute('method') === 'dialog') return null
+      if (action) {
+        try {
+          const url = new URL(action, document.baseURI)
+          if (url.origin !== location.origin || !/^https?:$/.test(url.protocol) || unsafe(decodeURIComponent(url.pathname))) return null
+        } catch { return null }
+      }
+    }
+    // Never inspect the draft, attachments or another field's value.
+    if (scope.querySelector('[data-attachment],[data-file-id],[data-testid*="attachment" i],[role="searchbox"],[role="combobox"]') ||
+        el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return null
+    const fields = 'input,textarea,select,[contenteditable],[role="textbox"]'
+    for (const field of scope.querySelectorAll(fields)) {
+      if (field !== el && !(field.tagName === 'INPUT' && field.type === 'submit')) return null
+    }
+
+    const named = /^(?:send(?: (?:a )?message)?|发送(?:消息|信息)?|發送(?:消息|訊息)?|傳送(?:訊息|消息)?|(?:メッセージを)?送信)$/i
+    const marked = /^(?:(?:chat|composer)-)?send(?:-message)?-button$/i
+    let result = null
+    const controls = scope.querySelectorAll(buttons)
+    if (!form && controls.length !== 1) return null
+    for (const button of controls) {
+      if (button === el || el.contains(button) || button.contains(el) || risky(button) ||
+          (button.tagName === 'INPUT' && button.type !== 'submit') ||
+          (button.form !== undefined && button.form !== form) || button.closest('form') !== form ||
+          button.closest('a[href],[role="link"],[formaction],[formtarget],[formmethod],[popovertarget],[aria-haspopup]')) return null
+      for (let parent = button.parentElement; parent && parent !== scope; parent = parent.parentElement) {
+        if (risky(parent)) return null
+      }
+      const names = [button.getAttribute('aria-label'), button.getAttribute('title'),
+        button.tagName === 'INPUT' ? button.getAttribute('value') : button.innerText ?? button.textContent]
+      const refs = button.getAttribute('aria-labelledby')?.trim()
+      if (refs) {
+        const parts = []
+        for (const id of refs.split(/\s+/)) {
+          const label = button.getRootNode().getElementById(id)
+          if (!label || label.closest(fields) || label.querySelector(fields)) return null
+          parts.push(label.textContent)
+        }
+        names.push(parts.join(' '))
+      }
+      const labels = names.map(name => name?.trim().replace(/\s+/g, ' ')).filter(Boolean)
+      const marker = marked.test(button.getAttribute('data-testid') || '')
+      if (!marker && !labels.some(text => named.test(text))) {
+        if (!form || button.type === 'submit' || labels.some(unsafe)) return null
+        continue
+      }
+      if (result || labels.some(text => !named.test(text)) || button.isContentEditable) return null
+      result = button
+    }
+    if (!result?.isConnected || result.disabled || result.matches(':disabled') ||
+        result.closest('[hidden],[inert],[disabled],[data-private],[aria-hidden="true"],[aria-disabled="true"],[aria-busy="true"],[data-no-dictation]')) return null
+    if (result.checkVisibility && !result.checkVisibility({checkOpacity:true, checkVisibilityCSS:true, contentVisibilityAuto:true})) return null
+    const style = getComputedStyle(result)
+    if (style.visibility !== 'visible' || style.pointerEvents === 'none' || Number(style.opacity) <= 0) return null
+    const r = result.getBoundingClientRect()
+    if (!(r.width >= 6 && r.height >= 6 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight)) return null
+    const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2
+    for (let node = result; node;) {
+      const root = node.getRootNode()
+      const hit = root.elementFromPoint?.(x, y)
+      if (!hit || !node.contains(hit)) return null
+      node = root.host
+    }
+    return document.hasFocus() && document.visibilityState === 'visible' && deepFocus() === el ? result : null
   }
 
   const value = el => el.isContentEditable ? el.textContent : el.value
@@ -514,6 +644,7 @@
     if (!changes.length) return
     const toast = debug.toast
     toast.textContent = '热词  ' + changes.join('  ')
+    toast.style.bottom = debug.lock.hidden ? '41px' : (debug.lock.offsetHeight + 48) + 'px'
     toast.style.opacity = '.9'
     clearTimeout(debug.dismiss)
     debug.dismiss = setTimeout(() => { toast.style.opacity = '0'; toast.textContent = '' }, 2300)
@@ -579,6 +710,7 @@
     const info = slice.info
     debug.status.textContent = !info ? '连接中' : info.speech ? '正在说话' : info.refining ? '修订中' : '已连接'
     debug.latency(slice.rtt)
+    displayLock()
     debug.stats.textContent = (slice.group.el.isContentEditable ? '富文本' : slice.group.el.tagName.toLowerCase()) +
       '  ·  通信往返 ' + (slice.rtt ?? '–') + ' ms  ·  第 ' + slice.version + ' 次更新'
     debug.echo.textContent = echo || '回声消除模式未知'
@@ -631,6 +763,9 @@
     pop.hidden = true
     const toast = add(root,'div','pointer-events:none!important;user-select:none;position:absolute;bottom:41px;right:0;box-sizing:border-box;width:max-content;max-width:min(350px,calc(100vw - 28px));overflow-wrap:anywhere;color:white;background:rgba(15,50,42,.78);padding:7px 12px;border-radius:12px;box-shadow:0 4px 12px #0001;font:500 12px/1.6 system-ui,sans-serif;opacity:0;transition:opacity .16s')
     toast.setAttribute('aria-hidden', 'true')
+    const lock = add(root,'div','pointer-events:none!important;position:absolute;bottom:42px;right:0;padding:8px 12px;color:white;border-radius:12px;font:600 13px/1.45 system-ui,sans-serif;width:max-content;max-width:min(330px,calc(100vw - 28px));box-sizing:border-box;box-shadow:0 4px 16px #0002;direction:ltr')
+    lock.hidden = true
+    lock.setAttribute('role','status')
     const head = add(pop, 'div', 'display:flex;justify-content:space-between;align-items:center')
     add(head,'strong','font-size:15px','随页听写')
     const status = add(head, 'span', 'font-size:12px;color:#147353')
@@ -652,13 +787,14 @@
     tag.addEventListener('click', e => {
       if (!e.isTrusted) return
       pop.hidden = !pop.hidden
+      lock.style.bottom = pop.hidden ? '42px' : (pop.offsetHeight + 48) + 'px'
       toast.style.opacity = '0'
       tag.setAttribute('aria-expanded', String(!pop.hidden))
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
     })
     document.documentElement.appendChild(host)
-    debug = {status, stats, title, source, words, echo:echoInfo, pop, toast, latency:latencyDisplay(root, output)}
+    debug = {status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     refreshDebug(active)
   }
@@ -758,11 +894,196 @@
     return ''
   }
 
+  let lockNotice = '', lockNoticeUntil = 0
+
+  function displayLock() {
+    if (!debug) return
+    const l = active?.group.lock
+    const message = l ? (l.busy ? '预览中 · Esc 取消' :
+      (l.mode === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送 · Esc 取消') :
+      lockNoticeUntil > now() ? lockNotice : ''
+    if (debug.lock.textContent === message) return
+    debug.lock.textContent = message
+    debug.lock.hidden = !message
+    debug.lock.style.background = l ? '#863714' : '#254541'
+  }
+
+  function lockTip(text) {
+    lockNotice = text
+    lockNoticeUntil = now() + 3800
+    displayLock()
+  }
+
+  function receipt(l,result) {
+    if (!l || !session || l.key !== session) return
+    GM_setValue(RECEIPT,{target:l.target,tag:session.slice(0,12),index:l.index,mode:l.mode,result,at:now()})
+  }
+
+  function writeLease(l) {
+    l.until = now() + 6000
+    GM_setValue(LOCK,{nonce:l.nonce,mode:l.mode,target:l.target,tab:tabId,page:pageId,
+      tag:l.key.slice(0,12),until:l.until})
+  }
+
+  function endLock(group) {
+    const l = group.lock
+    if (!l) return
+    group.lock = null
+    clearTimeout(l.delay)
+    clearTimeout(l.confirm)
+    if (l.busy && !l.clicked) receipt(l,'stopped')
+    if (GM_getValue(LOCK,null)?.nonce === l.nonce) GM_deleteValue(LOCK)
+    GM_deleteValue(envelope(l.nonce,l.index))
+  }
+
+  function stopLock(l,message) {
+    if (!l || active?.group.lock !== l) return
+    if (!l.busy && !l.clicked) receipt(l,'stopped')
+    release(true)
+    lockTip(message)
+    queueMicrotask(reconcile)
+  }
+
+  function locked(slice,l) {
+    if (!l || active !== slice || slice.group.lock !== l || slice.group.dead || slice.until ||
+        slice.id !== l.target || slice.page !== pageId || l.key !== session || l.mode !== sendMode ||
+        !samePage() || currentLock()?.nonce !== l.nonce || l.el !== deepFocus() || !eligible(l.el) ||
+        l.el.parentElement !== l.parent || l.el.form !== l.form || hot?.signal.aborted) return false
+    const state = GM_getValue(STATE,null)
+    return state?.key === session && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000
+  }
+
+  function toggleLock(event) {
+    if (!event.isTrusted || event.repeat || event.isComposing || composing || local ||
+        window !== window.top || !session || !active || active.mode) return
+    const chord = event.key === 'Enter' && event.shiftKey && !event.altKey &&
+      !!event.metaKey !== !!event.ctrlKey
+    const previous = active.group.lock
+    if (!chord && !(previous && event.key === 'Escape')) return
+    const el = deepFocus()
+    if (el !== active.group.el || !eligible(el)) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (previous) return stopLock(previous,'已取消自动发送')
+    if (!crypto.subtle || !sendMode)
+      return lockTip('先在常驻页开启 DeepSeek 或允许本机整理')
+    if (value(el) !== '' || (el.tagName === 'INPUT' && el.type !== 'text') ||
+        el.closest('[data-private]') || el.querySelector('img,video,audio,iframe,object,[contenteditable="false"]'))
+      return lockTip('仅能锁定没有草稿或附件的空白聊天框')
+    // Start a new interval. No utterance from before the trusted shortcut may
+    // acquire permission retroactively, even if its final result arrives late.
+    release(true)
+    reconcile()
+    const slice = active
+    if (!slice || slice.mode || slice.group.el !== el || slice.group.expected !== '' ||
+        slice.group.slices.length !== 1) return
+    const l = slice.group.lock = {nonce:id(), target:slice.id, mode:sendMode, key:session,
+      el, parent:el.parentElement, form:el.form, index:0, consumed:'', busy:false, clicked:false}
+    writeLease(l)
+    displayLock()
+  }
+
+  // Only strip complete, previously clicked sentences. Keep the original
+  // offsets for the target-wide ASR receipt, including one optional space.
+  function unsentOffset(text,consumed) {
+    if (!text.startsWith(consumed)) return -1
+    return consumed.length + (consumed && text[consumed.length] === ' ' ? 1 : 0)
+  }
+
+  function completeSend(slice,l,end) {
+    if (active?.group.lock !== l) return
+    const g = slice.group
+    if (!locked(slice,l)) return stopLock(l,'焦点已变化，已解除锁定')
+    if (value(l.el) === '') {
+      const fresh = newGroup(l.el)
+      if (!fresh || fresh.expected !== '') return stopLock(l,'请检查输入框后重新锁定')
+      g.expected = ''
+      g.originalRange = fresh.originalRange
+      g.points = fresh.points
+      l.consumed = slice.text.slice(0,end)
+      l.index++
+      l.waiting = 0
+      l.busy = l.clicked = false
+      displayLock()
+      render(g)
+      return
+    }
+    if (value(l.el) !== g.expected || now() - l.clickedAt > 1800) {
+      receipt(l,'stalled')
+      return stopLock(l,'发送后未清空，已暂停，不会重试')
+    }
+    l.confirm = setTimeout(()=>completeSend(slice,l,end),60)
+  }
+
+  function preview(slice,l,reply) {
+    const g = slice.group
+    const skip = unsentOffset(slice.text,l.consumed)
+    const matches = () => locked(slice,l) && g.expected === value(l.el) &&
+      skip >= 0 && slice.text.startsWith(reply.raw,skip) && slice.text.startsWith(l.consumed)
+    if (!matches() || !reply.raw || !reply.text || !reply.text.trim() ||
+        reply.raw.length > 480 || reply.text.length > 480 || /[\r\n]/.test(reply.text) ||
+        (!l.el.isContentEditable && l.el.maxLength >= 0 && reply.text.length > l.el.maxLength))
+      return stopLock(l,'润稿未通过检查，保留草稿')
+    const button = sendControl(l.el)
+    if (!button || typeof button.click !== 'function') return stopLock(l,'找不到唯一安全的发送按钮，请手动发送')
+    l.busy = true
+    displayLock()
+    if (reply.text !== g.expected) replaceDraft(g,reply.text,reply.text,reply.text.length)
+    if (!matches() || g.expected !== reply.text) return stopLock(l,'内容已变化，已取消自动发送')
+    receipt(l,'preview')
+    const began = now()
+    l.delay = setTimeout(() => {
+      if (active?.group.lock !== l) return
+      if (!matches() || g.expected !== reply.text || sendControl(l.el) !== button ||
+          now() - began > 3500 || now() - began < 1200)
+        return stopLock(l,'发送条件已变化，已取消自动发送')
+      // The click is a one-way boundary. Never retry it, including when the
+      // site leaves the message in place or replaces the underlying editor.
+      l.clicked = true
+      l.clickedAt = now()
+      try { button.click() }
+      catch { return stopLock(l,'无法确认已发送，请手动核对') }
+      receipt(l,'clicked')
+      completeSend(slice,l,skip + reply.raw.length)
+    },1400)
+  }
+
+  async function drain(slice) {
+    const l = slice.group.lock
+    if (!l) return
+    try {
+      if (!locked(slice,l)) return stopLock(l,'已解除锁定')
+      if (l.until - now() < 3200) writeLease(l)
+      if (l.reading || l.busy || !slice.text || l.consumed === slice.text) return
+      if (slice.written !== slice.version || slice.length !== slice.text.length)
+        return stopLock(l,'输入框未能接收整句，保留草稿')
+      if (!l.waiting) l.waiting = now()
+      if (now() - l.waiting > 35000) return stopLock(l,'等待润稿超时，保留草稿')
+      const name = envelope(l.nonce,l.index)
+      const packet = GM_getValue(name,null)
+      if (!packet) return
+      l.reading = true
+      const reply = await openBox(await keyFor(l.key),name,packet)
+      if (!locked(slice,l)) return stopLock(l,'已解除锁定')
+      GM_deleteValue(name)
+      if (!reply || reply.index !== l.index || reply.mode !== l.mode || reply.tab !== tabId ||
+          reply.page !== pageId || reply.target !== l.target || !Number.isSafeInteger(reply.at) ||
+          Math.abs(now() - reply.at) > 30000 || typeof reply.raw !== 'string' ||
+          typeof reply.text !== 'string') return stopLock(l,'润稿无效，保留草稿')
+      preview(slice,l,reply)
+    } catch { stopLock(l,'润稿校验中断，保留草稿') }
+    finally { l.reading = false }
+  }
+
   function render(group) {
     const el = group.el
     if (group.dead || active?.group !== group || el !== deepFocus() || !eligible(el) || !samePage()) return
+    if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
-    const spoken = combine(group.slices.map(s => s.text))
+    const transcript = combine(group.slices.map(s => s.text))
+    const skip = group.lock ? unsentOffset(transcript,group.lock.consumed) : 0
+    if (skip < 0) return stopLock(group.lock,'识别结果已变化，已停止自动发送')
+    const spoken = transcript.slice(skip)
     if (!spoken) return
     let insert = space(group.prefix, spoken) + spoken
     let tail = space(spoken, group.suffix)
@@ -775,17 +1096,22 @@
       }
     }
     const next = group.prefix + insert + tail + group.suffix
-    const accepted = insert.length - space(group.prefix, spoken).length
+    const accepted = skip + insert.length - space(group.prefix, spoken).length
     if (group.expected === next) return acknowledge(group, accepted)
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
+    replaceDraft(group,next,data,cursor,accepted)
+  }
+
+  function replaceDraft(group,next,data,cursor,accepted) {
+    const el = group.el
     const props = {inputType:'insertReplacementText', data, bubbles:true, composed:true}
     rendering = true
     try {
       if (!el.dispatchEvent(new InputEvent('beforeinput', {...props, cancelable:true}))) return invalidate(group)
       if (el !== deepFocus() || !eligible(el) || value(el) !== group.expected) return invalidate(group)
       if (el.isContentEditable) {
-        if (!richInsert(group, data, insert.length)) return invalidate(group)
+        if (!richInsert(group, data, cursor - group.prefix.length)) return invalidate(group)
       } else {
         const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
         const setter = Object.getOwnPropertyDescriptor(proto, 'value').set
@@ -796,7 +1122,7 @@
       group.points = selection(el)
       el.dispatchEvent(new InputEvent('input', props))
       if (value(el) !== next) invalidate(group)
-      else acknowledge(group, accepted)
+      else if (accepted !== undefined) acknowledge(group, accepted)
     } catch {
       invalidate(group)
     } finally { rendering = false }
@@ -812,6 +1138,10 @@
   function release(discard = false) {
     const slice = active
     if (!slice) return
+    if (slice.group.lock) {
+      endLock(slice.group)
+      discard = true
+    }
     active = null
     showBadge(false)
     clearTimeout(slice.timer)
@@ -903,6 +1233,8 @@
       slice.rtt = now() - sent
       slice.info = response
       refreshDebug(slice)
+      if (!response.done && !slice.until && g.lock) void drain(slice)
+      if (g.dead) return
       if (response.done || (slice.until && now() - slice.until > 30000)) {
         slice.done = true
         if (active === slice) {
@@ -935,7 +1267,8 @@
       }
       return
     }
-    if (!active?.mode && active?.group.el === el && active.group.expected === value(el)) return
+    if (!active?.mode && active?.group.el === el &&
+        (active.group.expected === value(el) || (active.group.lock?.clicked && value(el) === ''))) return
     release()
     let group = fields.get(el)
     if (group && (group.dead || group.expected !== value(el))) {
@@ -969,6 +1302,7 @@
     const el = deepFocus()
     if (!el || (event && !event.composedPath().includes(el))) return
     const group = fields.get(el)
+    if (group?.lock?.clicked && event && !event.isTrusted && value(el) === '') return
     if (group) invalidate(group)
     if (event) {
       // Discard the audio tail of the utterance the user just edited. Hold
@@ -982,9 +1316,11 @@
   function caretMoved() {
     if (rendering || !active || active.mode || !eligible(active.group.el) || active.group.el !== deepFocus()) return
     const g = active.group
+    if (g.lock?.clicked) return
     const points = selection(g.el)
     if (points && g.points && (points[0] !== g.points[0] || points[1] !== g.points[1])) manual()
   }
+  on(window, 'keydown', toggleLock, true)
   on(window, 'pagehide', () => { suspended = true; release(true) })
   on(window, 'pageshow', () => { suspended = false; state(GM_getValue(STATE, null)); reconcile() })
   on(window, 'blur', event => { if (event.target === window) release() }, true)

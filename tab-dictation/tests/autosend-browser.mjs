@@ -1,0 +1,230 @@
+// A disposable loopback chat and an isolated microphone-page manager share
+// synchronous GM-style storage. No real website, microphone, account, OS key
+// handler or network AI service is used. All events stay inside headless Chromium.
+import {readFileSync} from 'node:fs'
+import {chromium} from 'playwright-core'
+import assert from 'node:assert/strict'
+const source = name => readFileSync(new URL('../'+name,import.meta.url),'utf8')
+const script = source('public/tab-dictation.user.js')
+const app = source('public/app.js')
+assert.ok(script.includes('function toggleLock('))
+const local = app.slice(app.indexOf('  function localPolish('),app.indexOf('  function newJournal()'))
+assert.ok(local.includes('function localSuggestions('))
+const base = 'http://127.0.0.1:17860/'
+const browser = await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH || chromium.executablePath(),
+  args:['--disable-gpu','--disable-background-networking']})
+const ctx = await browser.newContext({viewport:{width:1000,height:680},permissions:[]})
+const errors = []
+const page = await ctx.newPage()
+page.on('pageerror',e=>errors.push(e.message))
+try {
+  await page.route('**/*',route=>{
+    assert.equal(route.request().url(),base+'chat/')
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html>
+      <meta charset="utf-8"><link rel="icon" href="data:,"><title>Dictation chat fixture</title>
+      <style>textarea,button{margin:12px;min-height:32px}textarea{width:260px;height:64px}</style>
+      <form id="chat"><textarea id="message"></textarea><button type="button">Send</button></form>
+      <textarea id="second"></textarea>`})
+  })
+  await page.goto(base+'chat/')
+  // The native installer and the browser build share all the target code.
+  // Exercise two instances with separate documents, one fake manager and
+  // deterministic native inference replies. The hub has no focus or input.
+  await page.evaluate(({script,local,base})=>{
+    if (location.href !== base+'chat/') throw Error('Expected loopback fixture')
+    const hub = Object.assign(new EventTarget(),{documentElement:{dataset:{}},hidden:true,hasFocus:()=>false})
+    const store = new Map(), handlers = new Map()
+    const LOCK = 'tab-dictation.lock.v1'
+    const STATE = 'tab-dictation.live.v1'
+    const f = window.fixture = {sent:[],acks:[],skipClear:false,version:0,text:'',requests:[],stored:[]}
+    const set = (key,value) => {
+      const old = store.get(key)
+      if (value == null) store.delete(key)
+      else store.set(key,value)
+      f.stored.push([key,value])
+      for (const fn of handlers.get(key)||[]) fn(key,old,value,true)
+    }
+    const listen = (key,fn) => {
+      if (!handlers.has(key)) handlers.set(key,[])
+      handlers.get(key).push(fn)
+    }
+    const noop=()=>{}
+    const request = ({headers,url,onload}) => {
+      const key=headers['X-TD-Target']
+      const enabled=store.get(LOCK)?.target === key
+      const old=url.endsWith('/release')
+      const version=enabled && !old ? f.version : 0
+      const text=enabled && !old ? f.text : ''
+      if (enabled && !old) f.requests.push(headers)
+      const response={version,text,hotwords:[],manual:0,done:old,polish:store.get(STATE)?.sendMode==='cloud'}
+      queueMicrotask(()=>onload({status:200,responseText:JSON.stringify(response)}))
+    }
+    const mount = new Function('document','location','GM_getValue','GM_setValue','GM_deleteValue',
+      'GM_addValueChangeListener','GM_registerMenuCommand','GM_openInTab','GM_xmlhttpRequest',script)
+    const gm = [(key,d)=>store.get(key)??d,set,key=>set(key,null),listen,noop,noop,request]
+    mount(hub,new URL(base),...gm)
+    mount(document,location,...gm)
+    const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
+    f.mode = 'local'
+    const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,sendMode:f.mode})}))
+    f.heartbeat = setInterval(advertise,1700)
+    f.setting = mode=>{f.mode=mode;advertise()}
+    f.active = ()=>!!store.get(LOCK)
+    f.raw = text=>{ f.text=text; f.version++ }
+    f.fresh = ()=>{f.text='';f.version=0;f.requests=[]}
+    f.reply = (raw,index=0,text=null,extra={})=>{
+      const lock=store.get(LOCK)
+      if (!lock) throw Error('Fixture expected an active lock')
+      const {target,tab,page,mode} = lock
+      if (mode==='local') {
+        const sentences = Array.isArray(raw)? raw : [raw]
+        return localSuggestions({target,tab,page,text:f.text,delivered:f.text,field:'textarea',
+          reason:'written',sentences,finalized:sentences.length,...extra},index)
+      }
+      deliveryCandidate({target,tab,page,index,raw,text,...extra},mode)
+    }
+    hub.addEventListener('tab-dictation:receipt',event=>f.acks.push(JSON.parse(event.detail)))
+    document.querySelector('button').addEventListener('click',()=>{
+      const field = document.querySelector('#message')
+      f.sent.push(field.value)
+      if (!f.skipClear) {
+        field.value=''
+        field.dispatchEvent(new InputEvent('input',{bubbles:true}))
+      }
+    })
+    advertise()
+  },{script,local,base})
+  const field = page.locator('#message')
+  const chord = async (modifier='Meta') => {
+    assert.equal(page.url(),base+'chat/')
+    await page.keyboard.press(modifier+'+Shift+Enter')
+  }
+  const wait = (fn,arg) => page.waitForFunction(fn,arg,{timeout:9000})
+  const value = text => wait(t=>document.getElementById('message').value===t,text)
+  const locked = (expected=true) => wait(e=>window.fixture.active()===e,expected)
+  const start = async (mode='local',modifier='Meta')=>{
+    await page.evaluate(mode=>{window.fixture.fresh();window.fixture.setting(mode)},mode)
+    await field.fill('')
+    await field.blur()
+    await field.focus()
+    await wait(()=>document.hasFocus()&&document.activeElement.id==='message')
+    await wait(()=>!!document.documentElement.querySelector(':scope > div'))
+    await chord(modifier)
+    await locked()
+  }
+  const hear = async text=>{
+    await page.evaluate(t=>window.fixture.raw(t),text)
+    await wait(()=>window.fixture.requests.some(h=>+h['X-TD-Written']===window.fixture.version))
+  }
+  const reply = (...args)=>page.evaluate(args=>window.fixture.reply(...args),args)
+  const sent = ()=>page.evaluate(()=>window.fixture.sent)
+  const preview = async (text,index=0)=>{
+    await value(text)
+    await wait(i=>window.fixture.acks.some(r=>r.result==='preview' && r.index===i),index)
+  }
+  await field.focus()
+  await page.evaluate(()=>{
+    const event=new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,ctrlKey:true,bubbles:true,cancelable:true})
+    document.activeElement.dispatchEvent(event)
+  })
+  await locked(false)
+  await page.evaluate(()=>window.fixture.setting(''))
+  await chord()
+  await locked(false)
+  await page.evaluate(()=>window.fixture.setting('local'))
+  await field.fill('Existing draft')
+  await field.blur()
+  await field.focus()
+  await wait(()=>!!document.documentElement.querySelector(':scope > div'))
+  await chord()
+  await locked(false)
+  assert.equal(await field.inputValue(),'Existing draft')
+  console.log('Untrusted shortcut, no polishing provider and preexisting text cannot arm the lock')
+
+  await start()
+  await hear('First utterance')
+  assert.equal(await reply('First utterance',0,null,{finalized:0}),0)
+  assert.equal(await reply('First utterance',0,null,{delivered:'First'}),0)
+  assert.equal(await reply('Not the acknowledged sentence'),0)
+  assert.deepEqual(await sent(),[])
+  await reply('First utterance')
+  await preview('First utterance.')
+  await reply('First utterance')
+  await wait(()=>window.fixture.sent.length===1)
+  await value('')
+  await hear('First utterance Second utterance Third utterance')
+  await value('Second utterance Third utterance')
+  await reply(['First utterance','Second utterance','Third utterance'],1)
+  await preview('Second utterance.',1)
+  await preview('Third utterance.',2)
+  await wait(()=>window.fixture.sent.length===3)
+  await value('')
+  await locked()
+  await chord()
+  await locked(false)
+  assert.deepEqual(await sent(),['First utterance.','Second utterance.','Third utterance.'])
+  console.log('Local sentences were sent once each and cumulative ASR did not replay an earlier message')
+
+  await start('cloud','Control')
+  await hear('Open oto ji')
+  await reply('Open oto ji',0,'Do not deliver.',{page:'a'.repeat(32)})
+  await reply('Open oto ji',0,'Open Otoji.')
+  await preview('Open Otoji.')
+  await wait(()=>window.fixture.sent.length===4)
+  await value('')
+  await hear('Open oto ji More words')
+  await reply('More words',1,'')
+  await locked(false)
+  assert.equal(await field.inputValue(),'More words')
+  assert.equal((await sent()).at(-1),'Open Otoji.')
+  console.log('Ctrl shortcut, private suggestions, matching destination and no raw fallback on failure')
+
+  for (const reason of ['escape','edit','blur','button','revoke','provider','hidden']) {
+    await start()
+    await hear('Cancel this sentence')
+    await reply('Cancel this sentence')
+    await preview('Cancel this sentence.')
+    if (reason==='escape') await page.keyboard.press('Escape')
+    if (reason==='edit') await field.fill('Rewritten by hand')
+    if (reason==='blur') await page.locator('#second').focus()
+    if (reason==='button') await page.locator('button').evaluate(b=>{b.innerText='Buy'})
+    if (reason==='hidden') await page.locator('button').evaluate(b=>{b.hidden=true})
+    if (reason==='revoke') await page.evaluate(()=>{window.fixture.setting('')})
+    if (reason==='provider') await page.evaluate(()=>{window.fixture.setting('cloud')})
+    await locked(false)
+    await page.locator('button').evaluate(b=>{b.innerText='Send';b.hidden=false})
+    if (reason==='edit') assert.equal(await field.inputValue(),'Rewritten by hand')
+    assert.equal((await sent()).length,4,reason)
+  }
+  await start()
+  await hear('Password 123456')
+  await reply('Password 123456')
+  await locked(false)
+  assert.equal((await sent()).length,4)
+  console.log('Escape, edits, focus changes, changed or hidden controls, provider changes and private text cancel sending')
+
+  await page.evaluate(()=>{window.fixture.skipClear=true})
+  await start()
+  await hear('One attempt')
+  await reply('One attempt')
+  await locked(false)
+  assert.equal((await sent()).length,5)
+  assert.equal((await sent()).at(-1),'One attempt.')
+  assert.equal(await field.inputValue(),'One attempt.')
+  const events = await page.evaluate(()=>{
+    clearInterval(window.fixture.heartbeat)
+    return {stored:JSON.stringify(window.fixture.stored),results:window.fixture.acks.map(r=>r.result)}
+  })
+  assert.ok(events.results.includes('stalled'))
+  assert.doesNotMatch(events.stored,/One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand/)
+  assert.deepEqual(errors,[])
+  console.log('No second click after uncertain delivery and no plaintext in manager messages')
+} catch (error) {
+  console.error('Fixture state',await page.evaluate(()=>({
+    focus:document.activeElement?.id, current:document.querySelector('#message')?.value,
+    locked:window.fixture?.active?.(), reasons:window.fixture?.acks.map(r=>r.result),
+    sent:window.fixture?.sent, responses:window.fixture?.requests?.length
+  })).catch(()=>null),errors)
+  throw error
+} finally { await browser.close() }

@@ -1,5 +1,6 @@
 // Optional Workers AI suggestions. The microphone page alone owns this module.
-// Never put a token, context, transcript or model response in manager storage.
+// Keep credentials and history here. Only a matching locked editor receives
+// a suggestion, encrypted by the isolated manager before transport.
 (() => {
   'use strict'
 
@@ -23,23 +24,88 @@
     return [...new Set(value.filter(w => safe(w,24) && /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w)))].slice(0,16)
   }
 
+  // Count the finalized prefix that is still present in the actual editor receipt.
+  // A newer, unacknowledged draft may follow a sentence already being proofread.
+  function confirmed(msg) {
+    if (!['written','waiting'].includes(msg.reason) || typeof msg.text !== 'string' ||
+        !msg.text.trim() || typeof msg.delivered !== 'string' || !Array.isArray(msg.sentences)) return 0
+    let at = 0, through = 0
+    for (const [index,sentence] of msg.sentences.entries()) {
+      if (typeof sentence !== 'string') return 0
+      let part = sentence
+      if (!msg.text.startsWith(part,at) && msg.text[at] === ' ') part = ' ' + part
+      if (!msg.text.startsWith(part,at)) return 0
+      if (index === through && msg.delivered.startsWith(part,at)) through++
+      at += part.length
+    }
+    if (at !== msg.text.length) return 0
+    return Number.isSafeInteger(msg.finalized) ? Math.min(through,msg.finalized) :
+      msg.done ? through : 0
+  }
+
+  // Only timings and hit/miss flags are used for this in-memory estimate.
+  // These gap bands are a local heuristic, not a provider cache lifetime.
+  function historyPlan(page) {
+    const elapsed = page.completedAt == null ? -1 : Date.now() - page.completedAt
+    const band = elapsed < 0 ? null : elapsed <= 10000 ? 'short' : elapsed <= 60000 ? 'medium' : 'idle'
+    const samples = page.samples.filter(s => s.band === band)
+    const hits = samples.filter(s => s.hit).length
+    const estimate = samples.length >= 3 ? hits / samples.length : null
+    const expand = band !== 'idle' && page.measured && estimate != null && estimate >= .8
+    const label = estimate == null ? '样本不足' :
+      Math.round(estimate * 100) + '%（' + hits + '/' + samples.length + '）'
+    return {band, limit:expand ? 6 : 2, label}
+  }
+
+  function recordUsage(page, plan, turns, usage) {
+    const prompt = usage?.promptTokens, cached = usage?.cachedTokens
+    const measured = Number.isSafeInteger(prompt) && prompt > 0 &&
+      Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt
+    page.completedAt = Date.now()
+    page.measured = measured
+    if (measured && plan.band != null) {
+      page.samples.push({band:plan.band, hit:cached > 0})
+      if (page.samples.length > 12) page.samples.shift()
+    }
+    const tokens = measured ? '缓存 ' + cached + '/' + prompt + ' tokens' : '缓存指标缺失'
+    return '近 ' + turns + ' 轮 · ' + tokens + ' · 前缀命中估计 ' + plan.label
+  }
+
   // Each live document and SPA route has a random ID. A page is its own
   // serialized queue, so a second sentence sees the first sentence's edit.
   // Independent pages can complete out of order. Nothing survives a stop.
-  function conversations(endpoint, token, report) {
+  function conversations(endpoint, token, report, onPolish) {
     const pages = new Map()
     const seen = new Map()
     const calls = new Map()
+    const overflow = new Map()
     const since = Date.now()
     let open = true
 
-    function cancel(target) {
-      const list = calls.get(target)
-      if (list) for (const [controller,index] of list) {
+    function complete(key,job,result) {
+      if (!open) return
+      const {target,tab,page,index,raw} = job
+      report(key,index,result)
+      // UI restoration and cancellation never pass through this completion path.
+      // A page that hit the capacity limit may retry for display only.
+      if (!open || !onPolish || typeof target !== 'string' || !target || !raw ||
+          index < (overflow.get(key) || 0)) return
+      try {
+        const pending = onPolish({target,tab,page,index,raw,text:result.text || ''})
+        pending?.catch?.(() => {})
+      } catch { /* A dashboard action must never trigger a second completion. */ }
+    }
+
+    function cancel(key,keep) {
+      const jobs = calls.get(key)
+      if (!jobs) return
+      for (const [controller,job] of jobs) {
+        if (keep?.(job)) continue
+        jobs.delete(controller)
         controller.abort()
-        if (open) report(target,index,{note:'已取消润稿，保留原句'})
+        if (open) report(key,job.index,{note:'已取消润稿，保留原句'})
       }
-      calls.delete(target)
+      if (!jobs.size) calls.delete(key)
     }
 
     function close() {
@@ -47,30 +113,44 @@
       for (const key of calls.keys()) cancel(key)
       pages.clear()
       seen.clear()
+      overflow.clear()
       token = ''
     }
 
-    async function submit(page, key, index, text, context, controller) {
+    async function submit(page, key, job, context, controller) {
       if (!open || controller.signal.aborted) return
-      const history = page.history.slice(-6)
+      const text = job.raw
+      // Decide here, after the preceding call has actually finished. A failed
+      // or cancelled request breaks the chain of comparable completions.
+      const plan = historyPlan(page)
+      page.completedAt = null
+      const history = page.history = page.history.slice(-plan.limit)
       let body = JSON.stringify({text, context, history})
       const bytes = new TextEncoder()
       while (history.length && bytes.encode(body).length > 32768) {
         history.shift()
         body = JSON.stringify({text, context, history})
       }
-      const timer = setTimeout(() => controller.abort('timeout'), 20000)
+      const finish = result => {
+        if (open && calls.get(key)?.delete(controller)) complete(key,job,result)
+      }
+      const fail = () => finish({note:'润稿未完成，已保留原句'})
+      const timer = setTimeout(() => {
+        controller.abort('timeout')
+        fail()
+      }, 20000)
       try {
         const response = await fetch(endpoint, {
           method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
           mode:'cors', cache:'no-store', signal:controller.signal,
-          headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token}, body
+          headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token,
+            'X-Session-Affinity':page.affinity}, body
         })
         if (!open || controller.signal.aborted) return
         if (!response.ok) {
           const reason = response.status === 429 ? '请求较多，已保留原句' :
             response.status === 401 ? '服务口令无效' : '服务暂不可用，已保留原句'
-          report(key,index,{note:reason})
+          finish({note:reason})
           return
         }
         const result = await response.json()
@@ -79,71 +159,65 @@
         if (!safe(edit,Math.min(768,Array.from(text).length * 2 + 32)) ||
             /<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(edit) ||
             edit.includes(token)) throw new Error('Unexpected suggestion')
-        page.history.push({user:text, assistant:edit})
-        if (page.history.length > 6) page.history.shift()
-        report(key,index,{text:edit})
+        const cacheInfo = recordUsage(page,plan,history.length,result.usage)
+        history.push({user:text, assistant:edit})
+        if (history.length > 6) history.shift()
+        finish({text:edit,cacheInfo})
       } catch {
-        if (open && (!controller.signal.aborted || controller.signal.reason === 'timeout'))
-          report(key,index,{note:'润稿未完成，已保留原句'})
+        fail()
       } finally { clearTimeout(timer) }
     }
 
     function update(msg,key) {
-      if (!open || !(msg.start >= since) || !/^[a-f0-9]{32}$/.test(msg.page) ||
-          !/^[a-f0-9]{16}$/.test(msg.tab) || !['textarea','input','rich'].includes(msg.field)) return
-      if (['edited','cancelled','sensitive','paused'].includes(msg.reason)) {
-        cancel(key)
-        return
-      }
-      if (msg.reason !== 'written' || typeof msg.text !== 'string' || !msg.text.trim() ||
-          msg.text !== msg.delivered || !Array.isArray(msg.sentences)) return
-      // A receipt must cover these sentences, in this order. The recognizer
-      // may insert a single space at language-dependent boundaries.
-      let at = 0
-      for (const sentence of msg.sentences) {
-        if (typeof sentence !== 'string') return
-        if (!msg.text.startsWith(sentence,at) && msg.text[at] === ' ') at++
-        if (!msg.text.startsWith(sentence,at)) return
-        at += sentence.length
-      }
-      if (at !== msg.text.length) return
-      const count = Number.isSafeInteger(msg.finalized) ? Math.min(msg.sentences.length,msg.finalized) :
-        msg.done ? msg.sentences.length : 0
+      if (!open || !(msg.start >= since)) return
+      if (!/^[a-f0-9]{32}$/.test(msg.page) || !/^[a-f0-9]{16}$/.test(msg.tab) ||
+          !['textarea','input','rich'].includes(msg.field)) return cancel(key)
+      const count = confirmed(msg)
+      const {target,tab,page:pageId,start,field} = msg
+      cancel(key,job => job.target === target && job.tab === tab && job.page === pageId &&
+        job.start === start && job.field === field && job.index < count &&
+        job.raw === msg.sentences[job.index])
+      if (msg.reason !== 'written' || msg.text !== msg.delivered) return
       const offset = seen.get(key) || 0
       if (count <= offset) return
-      const name = msg.tab + '/' + msg.page
+      const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index]})
+      const name = tab + '/' + pageId
       let page = pages.get(name)
       if (!page) {
         if (pages.size >= 32) {
           const expired = [...pages].find(([,value]) => !value.pending)
           if (!expired) {
-            report(key,offset,{note:'页面队列已满，已保留原句'})
+            for (let i=offset; i<count && open; i++)
+              complete(key,item(i),{note:'页面队列已满，已保留原句'})
+            if (open) overflow.set(key,Math.max(count,overflow.get(key) || 0))
             return
           }
           pages.delete(expired[0])
         }
-        page = {history:[],pending:0,tail:Promise.resolve()}
+        const affinity = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          byte => byte.toString(16).padStart(2,'0')).join('')
+        page = {affinity,history:[],samples:[],completedAt:null,measured:false,pending:0,tail:Promise.resolve()}
       }
       pages.delete(name)
       pages.set(name,page)
       seen.set(key,count)
       const context = publicTerms(msg.context)
-      for (let i=offset; i<count; i++) {
-        const text = msg.sentences[i]
-        if (!safe(text,512) || text.includes(token)) {
-          if (text) report(key,i,{note:'可能含隐私信息或句子过长，仅本地保留'})
+      for (let i=offset; i<count && open; i++) {
+        const job = item(i)
+        if (!safe(job.raw,512) || job.raw.includes(token)) {
+          if (job.raw) complete(key,job,{note:'可能含隐私信息或句子过长，仅本地保留'})
           continue
         }
         if (page.pending >= 8) {
-          report(key,i,{note:'等待润稿的句子较多，已保留原句'})
+          complete(key,job,{note:'等待润稿的句子较多，已保留原句'})
           continue
         }
         const controller = new AbortController()
         if (!calls.has(key)) calls.set(key,new Map())
-        calls.get(key).set(controller,i)
+        calls.get(key).set(controller,job)
         page.pending++
         report(key,i,{note:'正在润稿…'})
-        const next = () => submit(page,key,i,text,context,controller)
+        const next = () => submit(page,key,job,context,controller)
         page.tail = page.tail.then(next,next).finally(() => {
           page.pending--
           const jobs = calls.get(key)
@@ -156,7 +230,7 @@
     return {update,close}
   }
 
-  function mount({root,send,state}) {
+  function mount({root,send,state,onPolish}) {
     const lifetime = new AbortController()
     const slots = new Map()
     const entries = state.entries ??= new Map()
@@ -174,8 +248,8 @@
     const status = build('span',header,'polish-mode','已关闭')
     const marker = build('span',document.querySelector('header .local'),'polish-live','云端润稿已开启')
     marker.hidden = true
-    build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和本页最近 6 轮对话。不同页面分别处理。生效前的语音、未投递的语音和自定义词表不会上传。')
-    build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。润稿只显示在听写记录里，可单独复制。')
+    build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和本页最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。不同页面分别处理。生效前的语音、未投递的语音和自定义词表不会上传。')
+    build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。默认只在听写记录里显示建议，可单独复制。仅手动锁定的聊天输入框可自动发送。')
     const fields = build('div',form,'polish-fields')
     const makeInput = (name,id,type,placeholder) => {
       const wrapper = build('label',fields,'',name)
@@ -220,6 +294,10 @@
       }
       const content = build('div',block,'')
       build('span',content,'','DeepSeek 建议')
+      if (result.cacheInfo) {
+        const info = build('small',content,'polish-cache',result.cacheInfo)
+        info.title = '按本页相近间隔的历史请求估计。仅命中系统提示也计入一次。'
+      }
       build('p',content,'polish-text',result.text).dir = 'auto'
       const copy = build('button',block,'polish-copy','复制润稿')
       copy.type = 'button'
@@ -274,13 +352,14 @@
       endpoint = url.value = checked
       token = secret.value
       secret.value = ''
-      agent = conversations(endpoint,token,report)
+      agent = conversations(endpoint,token,report,onPolish)
       if (ready) send({type:'polish',enabled:true})
       reflect()
     },{signal:lifetime.signal})
     reflect()
 
     return {
+      isEnabled() { return !!agent },
       ready() {
         ready = true
         if (agent) send({type:'polish',enabled:true})
@@ -299,7 +378,7 @@
         clearPending()
         entries.clear()
         slots.clear()
-        if (enabled) agent = conversations(endpoint,token,report)
+        if (enabled) agent = conversations(endpoint,token,report,onPolish)
       },
       stop() { ready = false; disable() },
       dispose() {

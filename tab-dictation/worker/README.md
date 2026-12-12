@@ -39,7 +39,15 @@ Send `POST /polish` with `Content-Type: application/json`, `Authorization: Beare
 | History from this page | Last 6 user and assistant pairs in chronological order |
 | Each prior assistant sentence and the returned edit | 768 code points each |
 
-The model receives one quoted JSON payload and fixed proofreading instructions. Calls disable reasoning and request a single JSON object. The Worker returns only a validated edit such as `{"text":"Open Otoji."}`. Unusually long edits, incomplete generations and unexpected model output fail closed. Keep the local transcript on any failure. A `429` carries a retry interval. Errors include a numeric status without input, provider messages or stack traces.
+The model receives one quoted JSON payload and fixed proofreading instructions. Calls disable reasoning and request a single JSON object. The Worker returns a validated edit such as `{"text":"Open Otoji."}`. Unusually long edits, incomplete generations and unexpected model output fail closed. Keep the local transcript on any failure. A `429` carries a retry interval. Errors include a numeric status without input, provider messages or stack traces.
+
+## Prefix caching
+
+Clients may send `X-Session-Affinity` with a fresh, cryptographically random 16-byte value encoded as 32 lowercase hexadecimal characters. Reuse the value only within one page's proofreading conversation. Rotate it for a different page or session. Keep it separate from credentials, page identifiers and transcript content. The Worker forwards it in the AI binding's routing headers and excludes it from the prompt. Requests without this header remain supported.
+
+The prompt starts with fixed instructions, followed by a JSON object containing history, page terms and finally the current sentence. [Workers AI prefix caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/) can reuse matching input tokens on supported models. Routing affinity increases the chance of reuse. A first request, short input, a different model instance or a change to early history can prevent a hit. There is no guaranteed hit rate. The endpoint does not cache completed edits.
+
+When Cloudflare reports valid counters, a response can include `{"text":"Open Otoji.","usage":{"promptTokens":200,"cachedTokens":128}}`. The total prompt count includes cached input tokens. The Worker reads [the documented cached token count](https://developers.cloudflare.com/ai-gateway/features/prompt-caching/#workers-ai-models) first and accepts `prompt_cache_hit_tokens` as a fallback. An explicit zero means zero cached tokens. Missing or inconsistent counters leave `usage` absent.
 
 ## Test offline
 

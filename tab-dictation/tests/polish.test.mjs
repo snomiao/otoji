@@ -15,14 +15,14 @@ const now = 120000
 function load(bindings = {}) {
   const window = {}
   runInNewContext(source, {
-    URL, window, AbortController, TextEncoder, Date: { now: () => now }, ...bindings,
+    URL, window, crypto, AbortController, TextEncoder, Date: { now: () => now }, ...bindings,
   })
-  return window.testing
+  return { ...window.testing, ...window.TabDictationPolish }
 }
 
 function log(text, fields = {}) {
   return {
-    type: 'log', tab: 'a'.repeat(16), page: 'b'.repeat(32), site: 'private.example',
+    type: 'log', target: 'test-target', tab: 'a'.repeat(16), page: 'b'.repeat(32), site: 'private.example',
     start: now, field: 'textarea', text, delivered: text, sentences: [text],
     reason: 'written', done: true, context: ['Otoji'], ...fields,
   }
@@ -30,23 +30,47 @@ function log(text, fields = {}) {
 
 // Complete requests explicitly to exercise out-of-order responses without scheduling sleeps.
 // A fake fetch can also ignore cancellation, as a response body can already be in flight.
-function session(handler) {
-  const calls = [], reports = [], timers = new Map()
-  const { conversations } = load({
+function session(handler, ui, callback) {
+  const calls = [], reports = [], timers = new Map(), events = []
+  let clock = now
+  const { conversations, mount } = load({
+    Date: { now: () => clock }, document: ui?.document,
     setTimeout(fn, ms) { timers.set(fn, ms); return fn },
     clearTimeout(fn) { timers.delete(fn) },
     fetch(url, options) {
       const gate = Promise.withResolvers()
       const call = { url, options, data: JSON.parse(options.body), ...gate,
-        answer(text) { gate.resolve(Response.json({ text })) } }
+        answer(text, usage) { gate.resolve(Response.json({ text, usage })) } }
       calls.push(call)
       return handler ? handler(call) : gate.promise
     },
   })
-  const agent = conversations(endpoint, token, (key, index, value) => {
+  function onPolish(event) {
+    events.push({ ...event })
+    return callback?.(event)
+  }
+  const agent = ui ? mount({ ...ui, onPolish }) : conversations(endpoint, token, (key, index, value) => {
     reports.push({ key, index, ...value })
-  })
-  return { ...agent, calls, reports, timers }
+  }, onPolish)
+  return { ...agent, calls, reports, timers, events, advance(ms) { clock += ms } }
+}
+
+const hit = { promptTokens: 400, cachedTokens: 256 }
+const miss = { promptTokens: 400, cachedTokens: 0 }
+const affinity = call => call.options.headers['X-Session-Affinity']
+
+async function turn(s, usage, elapsed = 0, fields = {}) {
+  s.advance(elapsed)
+  const i = s.calls.length
+  s.update(log('word ' + i, fields), 'turn' + i)
+  await flush()
+  const call = s.calls[i]
+  assert.equal(s.calls.length, i + 1)
+  call.answer('Word ' + i + '.', usage)
+  await flush()
+  const report = s.reports.at(-1)
+  assert.equal(report.text, 'Word ' + i + '.')
+  return { history: call.data.history.map(h => h.user), info: report.cacheInfo }
 }
 
 test('accepts only private HTTPS workers.dev endpoints and canonicalizes the path', () => {
@@ -87,6 +111,8 @@ test('a page waits for its preceding edit, while other tabs and SPA routes progr
   assert.equal(calls.length, 3)
   calls[0].answer('First.')
   await flush()
+  assert.equal(affinity(calls[3]), affinity(calls[0]))
+  assert.equal(new Set(calls.map(affinity)).size, 3)
   assert.deepEqual(calls[3].data.history, [{ user: 'first', assistant: 'First.' }])
   calls[3].answer('Second.')
   await flush()
@@ -143,6 +169,94 @@ test('retries snapshots only after delivery and submits newly finalized sentence
   await flush()
 })
 
+test('a cold request is excluded and the page switches above 75% at exactly 80%', async () => {
+  const s = session()
+  const cold = await turn(s, hit)
+  assert.match(cold.info, /近 0 轮 · 缓存 256\/400 tokens · 前缀命中估计 样本不足/)
+  assert.match((await turn(s, miss)).info, /缓存 0\/400 tokens/)
+  await turn(s, hit)
+  assert.match((await turn(s, hit)).info, /样本不足/)
+  await turn(s, hit)
+  const low = await turn(s, hit)
+  assert.match(low.info, /75%（3\/4）/)
+  assert.deepEqual(low.history, ['word 3', 'word 4'])
+  const high = await turn(s, miss)
+  assert.match(high.info, /80%（4\/5）/)
+  assert.deepEqual(high.history, ['word 3', 'word 4', 'word 5'])
+  const back = await turn(s, hit)
+  assert.deepEqual(back.history, ['word 5', 'word 6'])
+  assert.match(back.info, /67%（4\/6）/)
+})
+
+test('the timing window starts on completion and queued work cannot inflate the gap', async () => {
+  const s = session()
+  for (let i = 0; i < 4; ++i) await turn(s, hit, 10000)
+  s.update(log('pending'), 'running')
+  await flush()
+  s.advance(11000)
+  s.update(log('queued'), 'later')
+  await flush()
+  assert.equal(s.calls.length, 5)
+  s.calls[4].answer('Pending.', hit)
+  await flush()
+  assert.equal(s.calls[5].data.history.length, 4)
+  s.calls[5].answer('Queued.', hit)
+  await flush()
+  const medium = await turn(s, hit, 10001)
+  assert.deepEqual(medium.history, ['pending', 'queued'])
+  assert.match(medium.info, /样本不足/)
+  for (let i = 0; i < 2; ++i) await turn(s, hit, 60000)
+  assert.equal((await turn(s, hit, 60000)).history.length, 3)
+  for (let i = 0; i < 4; ++i) {
+    const idle = await turn(s, hit, 60001)
+    assert.equal(idle.history.length, 2)
+  }
+  assert.deepEqual((await turn(s, hit)).history, ['word 11', 'word 12', 'word 13'])
+})
+
+test('invalid or missing counters do not create misses, expand history or leak values', async () => {
+  const s = session()
+  for (let i = 0; i < 5; ++i) await turn(s, hit)
+  const invalid = [
+    undefined, null, {}, [], { promptTokens: 10 }, { cachedTokens: 3 },
+    ...[-1, 1.2, 401, '0', token, false, null].map(cachedTokens => ({ ...hit, cachedTokens })),
+    ...[0, -1, 500.1, 2 ** 54, '400', null].map(promptTokens => ({ ...miss, promptTokens })),
+  ]
+  for (const [i, usage] of invalid.entries()) {
+    const result = await turn(s, usage)
+    if (i) assert.equal(result.history.length, 2)
+    assert.match(result.info, /缓存指标缺失/)
+    assert.doesNotMatch(result.info, /缓存 0\//)
+    assert.ok(!result.info.includes(token))
+  }
+  const next = await turn(s, hit)
+  assert.equal(next.history.length, 2)
+  assert.match(next.info, /100%（4\/4）/)
+  assert.equal((await turn(s, hit)).history.length, 3)
+})
+
+test('a page keeps at most 12 measured gaps and no other tab inherits its estimate', async () => {
+  const s = session()
+  for (let i = 0; i < 4; ++i) await turn(s, miss)
+  for (let i = 0; i < 12; ++i) await turn(s, hit)
+  assert.match((await turn(s, hit)).info, /100%（12\/12）/)
+  for (const fields of [{ page: 'e'.repeat(32) }, { tab: 'f'.repeat(16) }]) {
+    const first = await turn(s, hit, 0, fields)
+    assert.equal(first.history.length, 0)
+    assert.match(first.info, /样本不足/)
+  }
+  assert.equal(new Set(s.calls.map(affinity)).size, 3)
+  assert.ok(s.calls.every(call => /^[a-f0-9]{32}$/.test(affinity(call))))
+  for (const call of s.calls) {
+    assert.deepEqual(Object.keys(call.data).sort(), ['context', 'history', 'text'])
+    assert.ok(!call.options.body.includes(affinity(call)))
+    assert.ok(!JSON.stringify(s.reports).includes(affinity(call)))
+    assert.ok(!JSON.stringify(s.events).includes(affinity(call)))
+    for (const secret of [log('').tab, log('').page, log('').site, token])
+      assert.ok(!affinity(call).includes(secret) && !call.options.body.includes(secret))
+  }
+})
+
 test('retains six successful turns at most and trims older turns to fit 32 KiB', async () => {
   for (const large of [false, true]) {
     const { update, calls } = session()
@@ -154,8 +268,10 @@ test('retains six successful turns at most and trims older turns to fit 32 KiB',
       await flush()
       const { data, options, answer } = calls[i]
       assert.ok(Buffer.byteLength(options.body) <= 32768)
-      assert.deepEqual(data.history, prior.slice(large ? -5 : -6))
-      answer(edit)
+      const limit = i < 4 ? 2 : large ? 5 : 6
+      prior.splice(0, Math.max(0, prior.length - limit))
+      assert.deepEqual(data.history, prior)
+      answer(edit, hit)
       prior.push({ user: text, assistant: edit })
     }
     await flush()
@@ -202,7 +318,7 @@ test('closing the session suppresses a late JSON body, queued work and subsequen
 })
 
 test('a fetch timeout keeps the original and allows the next queued sentence to start', async () => {
-  const { update, calls, reports, timers } = session(call => {
+  const { update, calls, reports, timers, events } = session(call => {
     const { signal } = call.options
     signal.addEventListener('abort', () => call.reject(signal.reason))
     return call.promise
@@ -220,10 +336,11 @@ test('a fetch timeout keeps the original and allows the next queued sentence to 
   calls[1].answer('Second.')
   await flush()
   assert.equal(timers.size, 0)
+  assert.deepEqual(events.map(e => [e.raw, e.text]), [['first', ''], ['second', 'Second.']])
 })
 
 test('errors, rate limits and invalid model output preserve the original and stay out of history', async () => {
-  const { update, calls, reports } = session()
+  const { update, calls, reports, events } = session()
   const failures = [
     [c => c.resolve(new Response(null, { status: 429 })), /请求较多/],
     [c => c.resolve(new Response(null, { status: 401 })), /口令/],
@@ -245,16 +362,20 @@ test('errors, rate limits and invalid model output preserve the original and sta
     update(msg, key)
     await flush()
     assert.equal(calls.length, i + 1)
+    assert.equal(events.length, i + 1)
+    assert.equal(events.at(-1).raw, 'keep me')
+    assert.equal(events.at(-1).text, '')
   }
   assert.ok(!reports.some(r => r.text))
 })
 
 test('a single page accepts at most eight queued sentences', async () => {
-  const { update, calls, reports, close } = session()
+  const { update, calls, reports, close, events } = session()
   for (let i = 0; i < 9; ++i) update(log('word ' + i), 'queued' + i)
   await flush()
   assert.equal(calls.length, 1)
   assert.match(reports.findLast(r => r.key === 'queued8').note, /保留原句/)
+  assert.deepEqual(events.map(e => [e.raw, e.text]), [['word 8', '']])
   close()
   calls[0].answer('Late answer.')
   await flush()
@@ -262,12 +383,14 @@ test('a single page accepts at most eight queued sentences', async () => {
 })
 
 test('a busy 32-page pool allows retry after one queue drains without replacing an active queue', async () => {
-  const { update, calls, reports, close, timers } = session()
+  const { update, calls, reports, close, timers, events } = session()
   const page = n => ({ page: n.toString(16).padStart(32, '0') })
   for (let i = 0; i < 32; ++i) update(log('page ' + i, page(i)), 'p' + i)
   const next = log('new page', page(32))
   update(next, 'p32')
+  update(next, 'p32')
   await flush()
+  assert.deepEqual(events.map(e => [e.raw, e.text]), [['new page', '']])
   assert.equal(calls.length, 32)
   assert.match(reports.findLast(r => r.key === 'p32').note, /保留原句/)
   calls[0].answer('Page zero.')
@@ -279,7 +402,9 @@ test('a busy 32-page pool allows retry after one queue drains without replacing 
   assert.deepEqual(calls[32].data.history, [])
   assert.equal(calls[32].data.text, 'new page')
   calls[31].answer('Page thirty one.')
+  calls[32].answer('New page.')
   await flush()
+  assert.equal(events.filter(e => e.raw === 'new page').length, 1)
   assert.deepEqual(calls[33].data.history, [{ user: 'page 31', assistant: 'Page thirty one.' }])
   close()
   for (const call of calls) call.answer('Late result.')
@@ -288,7 +413,7 @@ test('a busy 32-page pool allows retry after one queue drains without replacing 
 })
 
 test('mixed-script receipts keep sentence indexes intact while private sentences stay local', async () => {
-  const { update, calls, reports } = session(({ data }) => Response.json({ text: data.text + '。' }))
+  const { update, calls, reports, events } = session(({ data }) => Response.json({ text: data.text + '。' }))
   const sentences = ['go', 'home', '東京', '密碼', '明天']
   update(log('go home東京密碼明天', { sentences }), 'mixed')
   await flush()
@@ -296,6 +421,9 @@ test('mixed-script receipts keep sentence indexes intact while private sentences
   assert.ok(calls.every(c => !c.options.body.includes('密碼')))
   assert.deepEqual(reports.filter(r => r.text).map(r => r.index), [0, 1, 2, 4])
   assert.match(reports.find(r => r.index === 3).note, /本地/)
+  assert.deepEqual(events.find(e => e.index === 3), {
+    target: 'test-target', tab: 'a'.repeat(16), page: 'b'.repeat(32), index: 3, raw: '密碼', text: '',
+  })
 })
 
 test('dashboard and Worker interoperate using only bounded text fields and an in-memory credential', async () => {
@@ -304,9 +432,10 @@ test('dashboard and Worker interoperate using only bounded text fields and an in
   const env = {
     ALLOWED_ORIGINS: 'https://otoji.org', POLISH_TOKEN: token,
     POLISH_LIMIT: { limit: () => ({ success: true }) },
-    AI: { run(_model, { messages }) {
+    AI: { run(_model, { messages }, options) {
       prompts.push(JSON.parse(messages[1].content))
-      return { choices: [{ finish_reason: 'stop',
+      assert.equal(new Headers(options.extraHeaders).get('X-Session-Affinity'), affinity(calls[0]))
+      return { usage: { prompt_tokens: 400, prompt_tokens_details: { cached_tokens: 256 } }, choices: [{ finish_reason: 'stop',
         message: { content: JSON.stringify({ text: '打开 Otoji。' }) } }] }
     } },
   }
@@ -328,4 +457,133 @@ test('dashboard and Worker interoperate using only bounded text fields and an in
   assert.equal(options.cache, 'no-store')
   assert.equal(options.headers.Authorization, 'Bearer ' + token)
   assert.equal(reports.at(-1).text, '打开 Otoji。')
+  assert.match(reports.at(-1).cacheInfo, /缓存 256\/400 tokens/)
+})
+
+test('one callback per confirmed sentence survives a changing draft after the acknowledged prefix', async () => {
+  const { update, calls, events } = session()
+  const first = log('one', { finalized: 1, done: false })
+  update(first, 'slice')
+  await flush()
+  assert.equal(events.length, 0)
+  update(log('one provisional', {
+    sentences: ['one', 'provisional'], finalized: 1, done: false, reason: 'waiting', delivered: 'one',
+  }), 'slice')
+  calls[0].answer('One.')
+  await flush()
+  assert.deepEqual(events, [{
+    target: first.target, tab: first.tab, page: first.page, index: 0, raw: 'one', text: 'One.',
+  }])
+  const final = log('one two', { sentences: ['one', 'two'], finalized: 2 })
+  update(final, 'slice')
+  update(final, 'slice')
+  await flush()
+  calls[1].answer('Two.')
+  await flush()
+  assert.deepEqual(events[1], {
+    target: first.target, tab: first.tab, page: first.page, index: 1, raw: 'two', text: 'Two.',
+  })
+  assert.equal(events.length, 2)
+})
+
+test('stale receipts and changed destinations invalidate pending success and failure callbacks', async () => {
+  const { update, calls, events } = session()
+  const changes = [
+    { target: 'other' }, { tab: 'd'.repeat(16) }, { page: 'c'.repeat(32) },
+    { field: 'rich' }, { page: undefined }, { start: now + 1 }, { finalized: 0 },
+    { reason: 'waiting', delivered: '' }, { delivered: 'o' }, { reason: 'edited' },
+    { reason: 'cancelled' }, { reason: 'sensitive' }, { reason: 'paused' },
+    { text: 'new', delivered: 'new', sentences: ['new'] },
+  ]
+  for (const [i, change] of changes.entries()) {
+    const key = 'target' + i
+    update(log('original'), key)
+    await flush()
+    update(log('original', change), key)
+    if (i % 2) calls[i].answer('Original.')
+    else calls[i].reject(new Error('late failure'))
+    await flush()
+    assert.equal(calls[i].options.signal.aborted, true)
+    assert.equal(events.length, 0)
+  }
+  update(log('old session', { start: now - 1 }), 'old')
+  await flush()
+  assert.equal(calls.length, changes.length)
+})
+
+test('callback failures never cause duplicate notifications or break a page queue', async () => {
+  const { update, reports, events } = session(
+    ({ data }) => Response.json({ text: data.text + '.' }), null,
+    ({ index }) => {
+      if (index === 0) throw new Error('unavailable')
+      return Promise.reject(new Error('failed send'))
+    })
+  update(log('one two', { sentences: ['one', 'two'] }), 'slice')
+  await flush()
+  assert.deepEqual(events.map(e => e.text), ['one.', 'two.'])
+  assert.deepEqual(reports.filter(r => r.text).map(r => r.text), ['one.', 'two.'])
+})
+
+test('dashboard enables by trusted click only and never replays callbacks on restore, clear, stop or unload', async () => {
+  const byId = new Map(), sent = [], rendered = []
+  const node = () => ({
+    set id(value) { byId.set(value, this) },
+    appendChild(child) { rendered.push(child); return child },
+    setAttribute() {}, replaceChildren() {}, remove() {}, querySelector() {},
+    querySelectorAll(selector) { return selector === '.log-row' ? [node()] : [] },
+    addEventListener(type, listener, { signal }) {
+      this[type] = (isTrusted = true) => { if (!signal.aborted) listener({ isTrusted }) }
+    },
+  })
+  const ui = {
+    root: node(), state: {}, document: { createElement: node, querySelector: node },
+    send(value) { sent.push({ ...value }) },
+  }
+  const dashboard = session(null, ui)
+  const { update, calls, events, isEnabled } = dashboard
+  const enable = trusted => {
+    byId.get('polish-url').value = endpoint
+    byId.get('polish-token').value = token
+    byId.get('polish-toggle').click(trusted)
+  }
+  assert.equal(isEnabled(), false)
+  enable(false)
+  assert.equal(isEnabled(), false)
+  enable(true)
+  assert.equal(isEnabled(), true)
+  update(log('before ready'), node(), 'early')
+  await flush()
+  assert.equal(calls.length, 0)
+  dashboard.ready()
+  assert.deepEqual(sent, [{ type: 'polish', enabled: true }])
+  update(log('hello'), node(), 'first')
+  await flush()
+  calls[0].answer('Hello.', hit)
+  await flush()
+  const info = rendered.find(child => child.className === 'polish-cache')
+  assert.match(info.textContent, /缓存 256\/400 tokens · 前缀命中估计 样本不足/)
+  assert.equal(events.length, 1)
+  dashboard.restore('test-target', node(), 'first')
+  assert.equal(events.length, 1)
+  for (const [i, action] of ['clear', 'stop', 'dispose'].entries()) {
+    update(log('late'), node(), 'late' + i)
+    await flush()
+    if (i === 0) assert.equal(affinity(calls[1]), affinity(calls[0]))
+    else {
+      assert.notEqual(affinity(calls[i + 1]), affinity(calls[i]))
+      assert.deepEqual(calls[i + 1].data.history, [])
+    }
+    dashboard[action]()
+    assert.equal(isEnabled(), action === 'clear')
+    assert.equal(calls[i + 1].options.signal.aborted, true)
+    if (action === 'stop') {
+      enable(true)
+      dashboard.ready()
+    }
+    calls[i + 1].answer('Late.')
+    await flush()
+    assert.equal(events.length, 1)
+  }
+  enable(true)
+  assert.equal(isEnabled(), false)
 })

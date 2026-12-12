@@ -12,7 +12,7 @@ const browser = await chromium.launch({headless:true, args:['--disable-gpu'],
   executablePath:process.env.CHROME_PATH || chromium.executablePath()})
 try {
   const page = await browser.newPage({viewport:{width:1100,height:840}})
-  const errors = [], calls = []
+  const errors = [], calls = [], routes = []
   const token = randomBytes(32).toString('base64url')
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
   const fake = `
@@ -40,6 +40,9 @@ try {
     }
     document.documentElement.dataset.tabDictation='1'
     document.documentElement.dataset.tabDictationProtocol='2'
+    document.documentElement.dataset.tabDictationAuto='1'
+    window.candidates=[]
+    document.addEventListener('tab-dictation:candidate',event=>window.candidates.push(JSON.parse(event.detail)))
     window.online=false
     window.copies=[]
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>window.copies.push(v)}})
@@ -63,7 +66,7 @@ try {
       return route.abort()
     }
     const headers = {'Access-Control-Allow-Origin':new URL(site.root).origin,
-      'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'POST'}
+      'Access-Control-Allow-Headers':'Content-Type, Authorization, X-Session-Affinity','Access-Control-Allow-Methods':'POST'}
     if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers})
     if (request.headers().authorization !== 'Bearer '+token || request.headers().referer) {
       errors.push('Unexpected credentials or referrer')
@@ -71,12 +74,15 @@ try {
     }
     const data = request.postDataJSON()
     calls.push(data)
-    return route.fulfill({status:200, headers, json:{text:data.text.replace('欧头吉','Otoji') + '。'}})
+    routes.push(request.headers()['x-session-affinity'])
+    return route.fulfill({status:200, headers, json:{text:data.text.replace('欧头吉','Otoji') + '。',
+      usage:{promptTokens:400,cachedTokens:256}}})
   })
   await page.goto(site.root)
   assert.equal(await page.locator('#context').isChecked(),true)
   assert.equal(await page.locator('#scope').inputValue(),'site')
   assert.equal(await page.locator('.polish-live').isVisible(),false)
+  assert.equal(await page.locator('#local-polish').isChecked(),false)
   await page.locator('#toggle').click()
   await page.waitForFunction(()=>document.body.dataset.mode==='waiting')
   const log = async (text,id,overrides={}) => page.evaluate(({text,id,overrides})=>{
@@ -97,13 +103,24 @@ try {
   assert.equal(await page.locator('#polish-token').inputValue(),'')
   assert.equal(await page.locator('.polish-live').isVisible(),true)
   await log('这句话没有目标','orphan',{reason:'no-target',delivered:'',site:'',tab:'',field:'',page:''})
-  await log('打开欧头吉','one')
+  await log('打开欧头吉','1'.repeat(32))
   await page.locator('.polish-text').first().waitFor()
   await log('查看词表','two')
   await log('切到另一页','three',{tab:'c'.repeat(16),page:'d'.repeat(32),site:'other.example'})
   await log('编辑器限制了字数','short',{delivered:'编辑器'})
   await page.waitForFunction(()=>document.querySelectorAll('.polish-text').length===3)
   assert.equal(calls.length,3)
+  assert.match(routes[0],/^[a-f0-9]{32}$/)
+  assert.equal(routes[0],routes[calls.findIndex(c=>c.text==='查看词表')])
+  assert.notEqual(routes[0],routes[calls.findIndex(c=>c.text==='切到另一页')])
+  assert.match(await page.locator('.polish-cache').first().innerText(),/缓存 256\/400 tokens/)
+  const candidates=await page.evaluate(()=>window.candidates)
+  assert.equal(candidates.length,1)
+  assert.equal(candidates[0].mode,'cloud')
+  assert.equal(candidates[0].text,'打开Otoji。')
+  await page.evaluate(()=>document.dispatchEvent(new CustomEvent('tab-dictation:receipt',
+    {detail:JSON.stringify({target:'1'.repeat(32),index:0,result:'clicked',mode:'cloud'})})))
+  assert.match(await page.locator('.log-dispatch').innerText(),/已点击发送/)
   assert.deepEqual(calls.find(c=>c.text==='查看词表').history,[{user:'打开欧头吉',assistant:'打开Otoji。'}])
   assert.deepEqual(calls.find(c=>c.text==='切到另一页').history,[])
   assert.deepEqual(calls[0].context,['Otoji'])
@@ -126,6 +143,7 @@ try {
   await log('清空后重新开始','again')
   await page.locator('.polish-text').first().waitFor()
   assert.deepEqual(calls.at(-1).history,[])
+  assert.notEqual(routes.at(-1),routes[0])
   await page.locator('#toggle').click()
   assert.equal(await page.evaluate(()=>window.testTrack.readyState),'ended')
   assert.equal(await page.locator('.polish-live').isVisible(),false)
