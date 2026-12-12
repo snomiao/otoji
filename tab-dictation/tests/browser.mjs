@@ -245,6 +245,26 @@ try {
     await shot(a,'first')
   }
   await until(async()=> (await tree(a)).includes('FjordZebra'), 'no active hotwords or no badge')
+  if (dev) {
+    // Keep an object reference in the target document. A page navigation
+    // would lose the reference, and an in-place no-op would leave it attached.
+    await a.evaluate(() => {
+      window.previousBadge = document.documentElement.querySelector(':scope > div')
+      if (!window.previousBadge) throw new Error('Missing initial badge')
+    })
+    await hub.evaluate(() => {
+      document.dispatchEvent(new CustomEvent('tab-dictation:update', {detail:JSON.stringify({
+        revision:String(Date.now()), files:['client.user.js']
+      })}))
+    })
+    await until(async()=>await a.evaluate(()=>!!window.previousBadge && !window.previousBadge.isConnected &&
+      document.documentElement.querySelectorAll(':scope > div').length === 1) &&
+      (await tree(a)).includes('FjordZebra'), 'new client did not replace the old badge in place')
+    assert.deepEqual(await a.locator('#draft').evaluate(el=>
+      [el.value,el.selectionStart,el.selectionEnd,el === document.activeElement]),['Before X after',7,8,true])
+    assert.equal(await hub.evaluate(()=>window.micRequests),1)
+    console.log('Live client replacement retained the document, draft, selection, focus and microphone')
+  }
   let view = await tree(a)
   assert.ok(view.includes('Otoji') && view.includes('Kaka') && view.includes('張凌嶸') && !view.includes('HiddenZebra'))
   for (const name of ['AstraPeony','RavenQuill','UlmoDrift']) assert.ok(view.includes(name),'missing ARIA term ' + name)
@@ -328,7 +348,10 @@ try {
   }
   await focus(a,'#rich')
   await a.locator('#rich').evaluate(el=>window.getSelection().collapse(el,el.childNodes.length))
-  await until(async()=> (await tree(a)).includes('富文本'), 'missing rich editor badge')
+  await until(async()=> {
+    const badge = await tree(a)
+    return badge.includes('富文本') && badge.includes('Otoji')
+  }, 'rich editor did not finish connecting')
   await play(.24)
   await until(async()=> (await a.locator('#rich').textContent()).includes('Alpha'), 'missing rich draft')
   await play(0)

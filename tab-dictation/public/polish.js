@@ -172,6 +172,8 @@
     const form = build('details',root,'')
     const header = build('summary',form,'polish-heading','DeepSeek 润稿')
     const status = build('span',header,'polish-mode','已关闭')
+    const marker = build('span',document.querySelector('header .local'),'polish-live','云端润稿已开启')
+    marker.hidden = true
     build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和本页最近 6 轮对话。不同页面分别处理。生效前的语音、未投递的语音和自定义词表不会上传。')
     build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。润稿只显示在听写记录里，可单独复制。')
     const fields = build('div',form,'polish-fields')
@@ -233,15 +235,15 @@
     }
 
     function report(key,index,result) {
-      if (lifetime.signal.aborted) return
       if (!entries.has(key)) entries.set(key,new Map())
       entries.get(key).set(index,result)
       const section = slots.get(key)
-      if (section) render(section,index,result)
+      if (section && !lifetime.signal.aborted) render(section,index,result)
     }
 
     function reflect() {
       const active = !!agent
+      marker.hidden = !active
       status.textContent = active ? '已开启 · 每页独立' : '已关闭'
       url.disabled = secret.disabled = active
       toggle.textContent = active ? '关闭润稿' : '开启润稿'
@@ -304,6 +306,7 @@
         ready = false
         disable()
         lifetime.abort()
+        marker.remove()
         slots.clear()
       }
     }

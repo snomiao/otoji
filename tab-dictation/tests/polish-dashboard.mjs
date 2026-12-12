@@ -1,0 +1,140 @@
+// Exercise the actual production UI in one isolated Chromium page. The page
+// gets a synthetic input device, fake manager handshake and scripted results.
+// All outbound requests are intercepted. No live Worker or microphone is used.
+import { chromium } from 'playwright-core'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { serveSite } from './site.mjs'
+
+const site = await serveSite()
+const browser = await chromium.launch({headless:true, args:['--disable-gpu'],
+  executablePath:process.env.CHROME_PATH || chromium.executablePath()})
+try {
+  const page = await browser.newPage({viewport:{width:1100,height:840}})
+  const errors = [], calls = []
+  const token = randomBytes(32).toString('base64url')
+  const endpoint = 'https://proofread.test-account.workers.dev/polish'
+  const fake = `
+    window.TabDictationBrowser = {
+      async prepare() {
+        return {
+          close() {},
+          connect() {
+            let connected = true
+            const ws = window.fakeSocket = {
+              readyState:1, bufferedAmount:0,
+              send(data) {
+                if (typeof data !== 'string' || data === 'stop') return
+                const msg = JSON.parse(data)
+                if (msg.type === 'polish') window.online = msg.enabled
+              },
+              close() { connected = false; this.readyState=3 },
+              push(msg) { if (connected) this.onmessage({data:JSON.stringify(msg)}) }
+            }
+            queueMicrotask(() => ws.push({type:'ready',key:'a'.repeat(48),vocabulary:true}))
+            return ws
+          }
+        }
+      }
+    }
+    document.documentElement.dataset.tabDictation='1'
+    document.documentElement.dataset.tabDictationProtocol='2'
+    window.online=false
+    window.copies=[]
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>window.copies.push(v)}})
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ctx = new AudioContext()
+      const stream = ctx.createMediaStreamDestination().stream
+      window.testTrack = stream.getAudioTracks()[0]
+      return stream
+    }
+    const auth = new EventTarget()
+    auth.state = 'granted'
+    navigator.permissions.query = async () => auth
+  `
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.route('**/*',async route=>{
+    const request = route.request()
+    if (request.url() === site.root+'engine.js') return route.fulfill({contentType:'text/javascript',body:fake})
+    if (request.url().startsWith(site.root)) return route.continue()
+    if (request.url() !== endpoint) {
+      errors.push('Unexpected request outside test page')
+      return route.abort()
+    }
+    const headers = {'Access-Control-Allow-Origin':new URL(site.root).origin,
+      'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'POST'}
+    if (request.method() === 'OPTIONS') return route.fulfill({status:204,headers})
+    if (request.headers().authorization !== 'Bearer '+token || request.headers().referer) {
+      errors.push('Unexpected credentials or referrer')
+      return route.fulfill({status:403,headers})
+    }
+    const data = request.postDataJSON()
+    calls.push(data)
+    return route.fulfill({status:200, headers, json:{text:data.text.replace('欧头吉','Otoji') + '。'}})
+  })
+  await page.goto(site.root)
+  assert.equal(await page.locator('#context').isChecked(),true)
+  assert.equal(await page.locator('#scope').inputValue(),'site')
+  assert.equal(await page.locator('.polish-live').isVisible(),false)
+  await page.locator('#toggle').click()
+  await page.waitForFunction(()=>document.body.dataset.mode==='waiting')
+  const log = async (text,id,overrides={}) => page.evaluate(({text,id,overrides})=>{
+    window.fakeSocket.push({type:'log',target:id,start:Date.now(),version:1,sentences:[text],
+      delivered:text,reason:'written',text,field:'textarea',site:'example.test',tab:'a'.repeat(16),
+      page:'b'.repeat(32),finalized:1,done:true,context:['Otoji','person@example.test'],...overrides})
+  },{text,id,overrides})
+  await log('开始听写','off')
+  assert.equal(calls.length,0)
+  await page.locator('.polish-heading').click()
+  await page.locator('#polish-url').fill('https://other.invalid/polish')
+  await page.locator('#polish-token').fill(token)
+  await page.locator('#polish-toggle').click()
+  assert.equal(await page.evaluate(()=>window.online),false)
+  await page.locator('#polish-url').fill(endpoint)
+  await page.locator('#polish-toggle').click()
+  assert.equal(await page.evaluate(()=>window.online),true)
+  assert.equal(await page.locator('#polish-token').inputValue(),'')
+  assert.equal(await page.locator('.polish-live').isVisible(),true)
+  await log('这句话没有目标','orphan',{reason:'no-target',delivered:'',site:'',tab:'',field:'',page:''})
+  await log('打开欧头吉','one')
+  await page.locator('.polish-text').first().waitFor()
+  await log('查看词表','two')
+  await log('切到另一页','three',{tab:'c'.repeat(16),page:'d'.repeat(32),site:'other.example'})
+  await log('编辑器限制了字数','short',{delivered:'编辑器'})
+  await page.waitForFunction(()=>document.querySelectorAll('.polish-text').length===3)
+  assert.equal(calls.length,3)
+  assert.deepEqual(calls.find(c=>c.text==='查看词表').history,[{user:'打开欧头吉',assistant:'打开Otoji。'}])
+  assert.deepEqual(calls.find(c=>c.text==='切到另一页').history,[])
+  assert.deepEqual(calls[0].context,['Otoji'])
+  assert.doesNotMatch(JSON.stringify(calls),/example|编辑器|这句话|开始听写/)
+  await page.locator('.polish-copy').first().click()
+  await page.locator('.log-copy').nth(2).click()
+  assert.deepEqual(await page.evaluate(()=>window.copies),['打开Otoji。','打开欧头吉'])
+  assert.equal(await page.locator('#test').inputValue(),'')
+  assert.equal(await page.locator('#log-count').innerText(),'6 句')
+  for (const width of [1100,375]) {
+    await page.setViewportSize({width,height:840})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+    if (process.argv.includes('--capture')) {
+      mkdirSync('.run',{recursive:true})
+      await page.screenshot({path:'.run/journal-'+width+'.png',fullPage:true})
+    }
+  }
+  await page.locator('#log-clear').click()
+  assert.equal(await page.locator('.log-segment').count(),0)
+  await log('清空后重新开始','again')
+  await page.locator('.polish-text').first().waitFor()
+  assert.deepEqual(calls.at(-1).history,[])
+  await page.locator('#toggle').click()
+  assert.equal(await page.evaluate(()=>window.testTrack.readyState),'ended')
+  assert.equal(await page.locator('.polish-live').isVisible(),false)
+  assert.equal(await page.locator('#polish-token').inputValue(),'')
+  assert.equal(await page.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
+  assert.deepEqual(errors,[])
+  assert.deepEqual(site.unexpected,[])
+  console.log('Dashboard, mobile layout, explicit consent, per-page history, both copy controls, clear and stop passed')
+} finally {
+  site.close()
+  await browser.close()
+}

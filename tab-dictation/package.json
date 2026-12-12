@@ -8,7 +8,8 @@
     "build": "vite build",
     "test": "node --test --test-concurrency=1 tests/client.test.mjs tests/relay.test.mjs tests/browser-engine.test.mjs tests/dashboard-hot.test.mjs tests/loader.test.mjs tests/delivery-retry.test.mjs tests/polish.test.mjs worker/index.test.mjs",
     "test:browser": "node tests/browser.mjs",
-    "test:site": "node tests/browser.mjs --site"
+    "test:site": "node tests/browser.mjs --site",
+    "test:dashboard": "node tests/polish-dashboard.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.61.0",

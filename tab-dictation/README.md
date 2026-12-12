@@ -116,9 +116,11 @@ bun run test:browser
 bun run test:browser --stable
 ```
 
-The fixture uses loopback port 17862, a disposable profile, two synthetic sites, synthetic waveforms and deterministic decoding. It tests routing, input protection, live vocabulary, click-through notifications, device loss and permission revocation. The browser test never uses an existing profile.
+The fixture uses loopback port 17862, a disposable profile, two synthetic sites, synthetic waveforms and deterministic decoding. It tests routing, input protection, live vocabulary, click-through notifications, device loss and permission revocation. The browser test never uses an existing profile. In development mode it also sends a client revision through the loader and checks that the badge is replaced without reloading the document, changing its draft or opening a second microphone.
 
 To test the public site, build the Otoji web app in the sibling `web/` directory. Its Vite plugin emits eight files under `dist/dictation/` and excludes that path from the main service worker's navigation fallback. Run `bun run test:site` here. This serves the built files temporarily on loopback, adjusts the installer origin and replaces only model inference with a synthetic worker. The site test checks that the dashboard opens no WebSocket.
+
+For a lightweight interface test, run `bun run test:dashboard` after building the site, with `CHROME_PATH` set. It uses an isolated Chromium page, a synthetic input device and scripted delivery events. `bun run test:site --polish` also tests the userscript and the complete focus flow. Both tests intercept Worker requests locally, use a disposable token and leave the system clipboard untouched.
 
 For an optional offline model check, provide two distinct short 16 kHz mono PCM16 WAV clips to `python tests/asr_smoke.py first.wav second.wav`. It prints both transcripts to your terminal.
 
