@@ -117,9 +117,12 @@ test('framed commands bind the focused field, report in chat and route a draft o
 
 test('selection command reaches only the focused document and handles no editor',async()=>{
   const {hub,first,second,log}=fixture()
-  log(['小音小音绑定选区朗读完毕'],{target:'gap',tab:'',field:'',reason:'no-target'})
-  await sleep(10)
-  assert.equal(first.ui.read,true)
+  for (const [i,command] of ['小音小音绑定选区朗读完毕','小音小音绑定选区朗读完畢','Otoji Otoji 绑定选区朗读 over'].entries()) {
+    first.ui.read=false
+    log([command],{target:'gap',start:i+1,tab:'',field:'',reason:'no-target'})
+    await sleep(10)
+    assert.equal(first.ui.read,true)
+  }
   assert.equal(second.ui.read,undefined)
   assert.equal(hub.ui.status.textContent,'已绑定选区朗读')
 })

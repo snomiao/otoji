@@ -524,7 +524,7 @@ test('callback failures never cause duplicate notifications or break a page queu
   assert.deepEqual(reports.filter(r => r.text).map(r => r.text), ['one.', 'two.'])
 })
 
-test('dashboard enables by trusted click only and never replays callbacks on restore, clear, stop or unload', async () => {
+function dashboardUI() {
   const byId = new Map(), sent = [], rendered = []
   const node = () => ({
     set id(value) { byId.set(value, this) },
@@ -539,7 +539,73 @@ test('dashboard enables by trusted click only and never replays callbacks on res
     root: node(), state: {}, document: { createElement: node, querySelector: node },
     send(value) { sent.push({ ...value }) },
   }
+  return { ui, byId, sent, rendered, node }
+}
+
+test('local suggestions need a supported private server, trusted opt-in and a ready connection', async () => {
+  const { ui, byId, node, sent, rendered } = dashboardUI()
+  const requests = []
+  ui.localRequest = (body, signal) => {
+    const gate = Promise.withResolvers()
+    requests.push({ body, signal, ...gate })
+    return gate.promise
+  }
   const dashboard = session(null, ui)
+  const toggle = byId.get('polish-offline-toggle')
+  byId.get('polish-token').value = token
+  assert.equal(dashboard.isLocal(), false)
+  toggle.click(false)
+  assert.equal(dashboard.isEnabled(), false)
+  toggle.click()
+  assert.equal(dashboard.isLocal(), true)
+  assert.equal(byId.get('polish-token').value, '')
+  assert.equal(byId.get('polish-toggle').disabled, true)
+  assert.equal(byId.get('polish-rewrite').disabled, true)
+  dashboard.update(log('early'), node(), 'early')
+  dashboard.ready()
+  assert.deepEqual(sent, [{ type: 'polish', enabled: true }])
+  dashboard.update(log('hello'), node(), 'first')
+  await flush()
+  assert.equal(requests.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), { text:'hello', context:['Otoji'], history:[] })
+  requests[0].resolve({text:'Hello.', model:'Qwen3-0.6B'})
+  await flush()
+  assert.ok(rendered.some(el => el.textContent === '本机 · Qwen3-0.6B 建议'))
+  rendered.findLast(el => el.className === 'polish-trace').ontoggle()
+  assert.ok(rendered.some(el => /Qwen3-0.6B[\s\S]*Hello\.[\s\S]*仅供复制/.test(el.textContent)))
+  dashboard.update(log('next'), node(), 'second')
+  await flush()
+  assert.equal(requests[1].body.history[0].assistant, 'Hello.')
+  requests[1].reject(new Error('insufficient memory'))
+  await flush()
+  assert.ok(rendered.some(el => el.textContent === '润稿未完成，已保留原句'))
+  dashboard.clear()
+  dashboard.update(log('stop'), node(), 'third')
+  await flush()
+  assert.equal(requests[2].body.history.length, 0)
+  dashboard.stop()
+  assert.equal(requests[2].signal.aborted, true)
+  requests[2].resolve({text:'Late.'})
+  await flush()
+  assert.equal(dashboard.isLocal(), false)
+  assert.equal(dashboard.isEnabled(), false)
+  assert.equal(dashboard.events.length, 0)
+  assert.equal(dashboard.calls.length, 0)
+  assert.ok(!rendered.some(el => el.textContent === 'Late.'))
+})
+
+test('browser mode hides the local provider even with a transport', () => {
+  const { ui, byId } = dashboardUI()
+  ui.document.documentElement = { dataset:{browser:'true'} }
+  ui.localRequest = () => assert.fail()
+  session(null, ui)
+  assert.equal(byId.has('polish-offline-toggle'), false)
+})
+
+test('dashboard enables by trusted click only and never replays callbacks on restore, clear, stop or unload', async () => {
+  const { ui, byId, node, sent, rendered } = dashboardUI()
+  const dashboard = session(null, ui)
+  assert.equal(byId.has('polish-offline-toggle'), false)
   const { update, calls, events, isEnabled } = dashboard
   const enable = trusted => {
     byId.get('polish-url').value = endpoint

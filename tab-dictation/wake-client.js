@@ -1,5 +1,5 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,bindSelection,enableTransform,seal,openBox,keyFor}) {
+    eligible,value,privateEditor,insert,sendButton,bindSelection,enableTransform,seal,openBox,keyFor}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
@@ -58,7 +58,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (key === next) return
     reset()
     key = next
-    if (local) status(key ? '唤醒词模式已开启。只按唤醒词写入，不自动发送。' : '唤醒词模式已关闭')
+    if (local) status(key ? '唤醒词模式已开启。单叫只写草稿。' : '唤醒词模式已关闭')
   }
   const valid = n => !!key && epoch === n && current() === key
   async function publish(channel,msg,n) {
@@ -86,7 +86,9 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       !privateEditor(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable ||
         (el.tagName === 'INPUT' && el.type === 'text'))
   }
-  function apply(msg) {
+  const maySend = () => !!current() && GM_getValue('tab-dictation.live.v1',null)?.wakeSend === true
+  const wait = ms => new Promise(resolve=>setTimeout(resolve,ms))
+  async function apply(msg,n) {
     if (msg.action === 'forget') return fields.delete(msg.ref)
     if (msg.page !== pageId()) return false
     if (msg.action === 'bind') {
@@ -99,18 +101,38 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       return true
     }
     const dest = fields.get(msg.ref)
-    if (!dest || msg.action !== 'write' || typeof msg.text !== 'string' || !msg.text.trim() ||
+    const sending = msg.action === 'send'
+    if (!dest || (!sending && msg.action !== 'write') || typeof msg.text !== 'string' || !msg.text.trim() ||
         msg.text.length > 2048) return false
     const {el} = dest
-    if (dest.href !== location.href || !safe(el) || el.parentElement !== dest.parent ||
-        el.form !== dest.form || el.getAttribute('aria-label') !== dest.label ||
-        value(el) !== dest.previous) return false
+    const same = () => valid(n) && fields.get(msg.ref) === dest && msg.page === pageId() &&
+      dest.href === location.href && safe(el) && el.parentElement === dest.parent &&
+      el.form === dest.form && el.getAttribute('aria-label') === dest.label
+    if (!same() || value(el) !== dest.previous || (sending &&
+        (!maySend() || dest.previous || msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
     writing = el
     try {
-      if (!insert(el,msg.text)) return false
+      if (!insert(el,msg.text,sending)) return false
       for (const item of fields.values()) if (item.el === el) item.previous = value(el)
-      return true
     } finally { writing = null }
+    if (!sending) return true
+    // Allow controlled editors to enable their send button after input.
+    await wait(120)
+    const ready = () => same() && maySend() && value(el) === msg.text && Math.abs(now()-msg.at) < 3800
+    if (!ready()) return false
+    const button = sendButton(el)
+    if (!button || typeof button.click !== 'function') return 'draft'
+    await wait(180)
+    if (!ready() || sendButton(el) !== button) return false
+    // A click is never retried, even if the page fails to acknowledge it.
+    writing = el
+    dest.clicked = true
+    try { button.click() } finally { writing = null }
+    for (let i=0;i<8 && value(el) && valid(n);i++) await wait(80)
+    dest.clicked = false
+    if (!same() || value(el)) return 'uncertain'
+    for (const item of fields.values()) if (item.el === el) item.previous = ''
+    return 'sent'
   }
   function foreground() {
     return window === window.top && !document.hidden && document.hasFocus()
@@ -196,17 +218,20 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       received.add(msg.ticket)
       if (received.size > 256) received.delete(received.values().next().value)
       let ok = false
-      try { ok = msg.action === 'script' ? await runPage(msg,n) : apply(msg) } catch { /* instructions never retry a write */ }
+      try { ok = msg.action === 'script' ? await runPage(msg,n) : await apply(msg,n) } catch { /* instructions never retry a write */ }
       if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
     on(document,'input',event => {
       for (const [ref,dest] of fields) {
-        if (dest.el !== writing && event.composedPath().includes(dest.el)) fields.delete(ref)
+        if (dest.el !== writing && event.composedPath().includes(dest.el)) {
+          if (dest.clicked && !value(dest.el)) dest.previous = ''
+          else fields.delete(ref)
+        }
       }
     },true)
   } else {
     listen(ack,msg => {
-      if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (msg.ok === 'off' ? 'off' : msg.ok === true))
+      if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (['off','sent','draft','uncertain'].includes(msg.ok) ? msg.ok : msg.ok === true))
     })
   }
   function call(msg,n) {
@@ -354,29 +379,46 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       const name = [...bindings.keys()].sort((a,b)=>b.length-a.length).find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
       if (!name) return
       tone('route')
-      composing = {name,at:now(),text:'',end}
+      composing = {name,at:now(),text:'',end,armed:maySend(),first:true}
       body = body.slice(body.toLowerCase().indexOf(name.toLowerCase())+name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
+    if (task.first && trim(body)) {
+      task.first = false
+      const second = new RegExp('^'+task.name+'(?=$|[\\s，。！？、,.!?:：；;]|[^a-z0-9])','iu')
+      if (second.test(body)) {
+        task.send = true
+        body = body.slice(task.name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+      }
+    }
     task.text += (/[a-z0-9]$/i.test(task.text) && /^[a-z0-9]/i.test(body) ? ' ' : '') + body
     if (task.text.length > 2048) {
       composing = null
       return status('内容过长，已取消写入')
     }
     const normalized = trim(task.text)
-    const suffix = task.end === '完毕' && normalized.endsWith('完畢') ? '完畢' : task.end
+    const suffix = /(?:^|[^a-z0-9])over$/i.test(normalized) ? normalized.slice(-4) :
+      task.end === '完毕' && normalized.endsWith('完畢') ? '完畢' : task.end
     if (!normalized.endsWith(suffix)) return status('正在听取 ' + task.name + '，说「' + task.end + '」结束')
     composing = null
     const text = normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim()
     const dest = bindings.get(task.name)
     if (!dest || !text) return status('没有需要写入的内容')
-    const ok = await call({...dest,action:'write',text},n)
+    if (task.send) {
+      const check = new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail:text})
+      if (!task.armed || !maySend() || !node('send')?.checked || document.dispatchEvent(check))
+        return status('双呼发送未开启或内容需要核对，未写入或发送')
+    }
+    const ok = await call({...dest,action:task.send ? 'send' : 'write',text},n)
     if (!valid(n)) return
-    if (!ok) {
+    if (ok === 'sent') return status('已发送至 ' + task.name + '（输入框已清空）')
+    if (ok === 'draft') return status('找不到唯一可用的发送按钮，已保留草稿')
+    if (!ok || ok === 'uncertain') {
       bindings.delete(task.name)
       forget(dest)
       draw()
     }
+    if (task.send) return status('未确认发送，不会重试。请核对目标后重新绑定')
     status(ok ? '已写入 ' + task.name + '，未发送' : '未确认写入，不会重试。请核对目标后重新绑定')
   }
   if (local) {

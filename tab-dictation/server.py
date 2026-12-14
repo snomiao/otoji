@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 import secrets
 import struct
+import sys
+import time
 from urllib.parse import urlsplit
 
 from websockets.asyncio.server import serve
@@ -30,6 +32,85 @@ HOST = "127.0.0.1"
 PORT = 17860
 # Preserve a warm recognizer across short reconnects and Vite module swaps.
 LAZY_IDLE_SECONDS = 30
+# Budget for the two native recognizers, tokenization and peak decode buffers.
+# The Windows service can consume ~4.6 GiB. Leave room for the OS and clients.
+MIB = 1024 ** 2
+COLD_QWEN = (5120 * MIB, 7168 * MIB)
+COLD_LITE = (768 * MIB, 2560 * MIB)
+WARM_FLOOR = (1024 * MIB, 1800 * MIB)
+RESOURCE_PERIOD = 2.0
+
+
+def resource_sample():
+    """Return local available RAM, commit and cumulative (idle, total) CPU ticks."""
+    if sys.platform == "win32":
+        import ctypes as c
+
+        class Memory(c.Structure):
+            _fields_ = [("length", c.c_uint32), ("load", c.c_uint32)] + [
+                (name, c.c_uint64) for name in
+                ("physical", "available", "limit", "commit", "virtual", "address", "extended")]
+
+        api = c.windll.kernel32
+        memory = Memory(length=c.sizeof(Memory))
+        ok = api.GlobalMemoryStatusEx(c.byref(memory))
+        idle, kernel, user = c.c_uint64(), c.c_uint64(), c.c_uint64()
+        cpu = None
+        if api.GetSystemTimes(c.byref(idle), c.byref(kernel), c.byref(user)):
+            # Windows includes idle time in kernel time.
+            cpu = idle.value, kernel.value + user.value
+        return (memory.available, memory.commit, cpu) if ok else (None, None, cpu)
+    if sys.platform.startswith("linux"):
+        fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        ram = int(fields["MemAvailable"].split()[0]) * 1024
+        # Container limits may be substantially lower than host free RAM.
+        try:
+            group = Path("/sys/fs/cgroup")
+            limit = int((group / "memory.max").read_text())
+            ram = min(ram, max(0, limit - int((group / "memory.current").read_text())))
+        except (OSError, ValueError):
+            pass
+        with open("/proc/stat", encoding="ascii") as stream:
+            ticks = [int(v) for v in stream.readline().split()[1:9]]
+        return ram, None, (ticks[3] + ticks[4], sum(ticks))
+    return None, None, None
+
+
+def below(sample, floor):
+    return any(value is not None and value < minimum for value, minimum in zip(sample, floor))
+
+
+def sample_safely():
+    try:
+        return resource_sample()
+    except (OSError, ValueError, KeyError, IndexError, AttributeError):
+        return None, None, None
+
+
+class Resources:
+    """One cached, coarse sample shared by all profiles on the event loop."""
+
+    def __init__(self):
+        self.next_poll = 0
+        self.sample = (None, None, None)
+        self.high_cpu = False
+
+    def status(self, warm=False, *, fresh=False):
+        now = time.monotonic()
+        if now >= self.next_poll:
+            previous = self.sample[2]
+            self.sample = sample_safely()
+            self.next_poll = now + RESOURCE_PERIOD
+            current = self.sample[2]
+            if previous and current and current[1] > previous[1]:
+                idle = current[0] - previous[0]
+                self.high_cpu = 0 <= idle <= .15 * (current[1] - previous[1])
+        elif fresh:
+            self.sample = (*sample_safely()[:2], self.sample[2])
+        return {"lowMemory": below(self.sample, WARM_FLOOR if warm else COLD_QWEN),
+                "highCpu": self.high_cpu}
+
+
 ORIGIN = f"http://{HOST}:{PORT}"
 PUBLIC = {
     "/": ("index.html", "text/html"),
@@ -101,16 +182,32 @@ def vocabulary(words):
     return tuple(result)
 
 
-def load_native(mode, threads, existing=None):
+def load_native(mode, threads, existing=None, *, check_memory=False):
     """Only run from the selected local microphone's startup thread."""
     from recognizer import Models
     from setup_models import ensure, VAD, SENSE, QWEN
 
+    def check():
+        if not check_memory:
+            return mode
+        sample = sample_safely()
+        if existing is None and below(sample, COLD_LITE):
+            raise MemoryError("Insufficient headroom for SenseVoice")
+        if mode != "lite" and below(sample, COLD_QWEN):
+            if mode == "qwen":
+                raise MemoryError("Insufficient headroom for Qwen3")
+            return "lite"
+        return mode
+
+    check()
     ensure(VAD)
     ensure(SENSE)
-    if mode != "lite":
+    if check() != "lite":
         try:
             ensure(QWEN)
+            # Downloads can take minutes. Recheck immediately before allocation.
+            if check() == "lite":
+                return existing or Models(ROOT / "models", threads, fast_only=True)
             if existing is not None:
                 existing.enable_precise(ROOT / "models", threads)
                 return existing
@@ -119,10 +216,13 @@ def load_native(mode, threads, existing=None):
                 models.close()
                 raise RuntimeError("Qwen3 ASR is missing")
             return models
+        except MemoryError:
+            raise
         except Exception:
             if mode != "auto":
                 raise
             logging.warning("Qwen3 ASR unavailable, using SenseVoice", exc_info=True)
+    check()
     return existing or Models(ROOT / "models", threads, fast_only=True)
 
 
@@ -156,8 +256,12 @@ def hotword_spans(text, words):
 class Session:
     """One microphone owns all audio, preferences, focus history and replies."""
 
-    def __init__(self, models):
+    def __init__(self, models, resources=None, model_lock=None):
         self.models = models
+        self.resources = resources
+        self.model_lock = model_lock
+        self.suggestions = set()
+        self.polish_epoch = 0
         self.manual = ()
         self.context = False
         self.polish = False
@@ -248,14 +352,37 @@ class Session:
         engine.hotwords, engine.word_source, engine.hint_cost = budget.fit(terms, len(self.manual))
         engine.word_input = (self.manual, page)
 
+    async def local_suggestion(self, ws, request, epoch):
+        """Serialize optional inference with model loads, never with the PCM loop."""
+        result = {"error": "unavailable"}
+        def active():
+            return self.socket is ws and self.polish and epoch == self.polish_epoch
+        try:
+            from offline_polish import suggest
+            async with self.model_lock:
+                if not active():
+                    return
+                result = await asyncio.to_thread(suggest, request.get("body"), sample_safely)
+        except Exception:
+            pass  # Keep model diagnostics, prompts and text out of service logs.
+        if active():
+            try:
+                await ws.send(json.dumps({"type":"local-polish", "id":request["id"], **result}))
+            except ConnectionClosed:
+                pass
+
     async def run(self, ws):
         self.socket = ws
         last_status = 0
         try:
             from recognizer import Recognizer
             self.timeline = Timeline(lambda: Recognizer(self.models), log_gaps=True)
-            await ws.send(json.dumps({"type": "ready", "key": self.capability,
-                                      "vocabulary": bool(self.models.precise), "timing": True}))
+            ready = {"type": "ready", "key": self.capability,
+                     "vocabulary": bool(self.models.precise), "timing": True}
+            reported = None
+            if self.resources:
+                reported = ready["resources"] = self.resources()
+            await ws.send(json.dumps(ready))
             async for packet in ws:
                 if packet == "stop":
                     break
@@ -268,11 +395,23 @@ class Session:
                             self.sync_clock(prefs.get("at"), now_ms())
                             continue
                         if isinstance(prefs, dict) and prefs.get("type") == "polish":
+                            self.polish_epoch += 1
                             self.polish = prefs.get("enabled") is True
                             if not self.polish:
                                 for target in self.timeline.targets.values():
                                     if target.entry:
                                         target.entry.context = ()
+                            continue
+                        if isinstance(prefs, dict) and prefs.get("type") == "local-polish":
+                            ticket = prefs.get("id")
+                            if type(ticket) is not int or not 0 < ticket < 2**31:
+                                continue
+                            if not self.polish or self.model_lock is None or len(self.suggestions) >= 4:
+                                await ws.send(json.dumps({"type":"local-polish", "id":ticket, "error":"busy"}))
+                                continue
+                            task = asyncio.create_task(self.local_suggestion(ws, prefs, self.polish_epoch))
+                            self.suggestions.add(task)
+                            task.add_done_callback(self.suggestions.discard)
                             continue
                         if isinstance(prefs, dict) and prefs.get("type") == "vocabulary":
                             self.manual = vocabulary(prefs.get("manual"))
@@ -302,6 +441,13 @@ class Session:
                 if now - last_status >= 160:
                     last_status = now
                     active_timeline = self.timeline
+                    if self.resources:
+                        resource_state = self.resources()
+                        if resource_state != reported:
+                            reported = resource_state
+                            await ws.send(json.dumps({"type": "resources", **reported}))
+                            if ws is not self.socket:
+                                return
                     for msg in active_timeline.log_events(self.polish):
                         if ws is not self.socket:
                             return
@@ -338,11 +484,35 @@ class Hub:
         self.sessions = {}
         self.loading = 0
         self.model_lock = asyncio.Lock()
+        self.resources = Resources()
+
+    def pressure(self, *, fresh=False):
+        return self.resources.status(bool(self.models and self.models.precise), fresh=fresh)
+
+    def effective_mode(self, mode):
+        if self.model_selection and mode == "auto" and self.pressure(fresh=True)["lowMemory"]:
+            return "lite"
+        return mode
 
     def cancel_idle_release(self):
         if self.idle_release is not None:
             self.idle_release.cancel()
             self.idle_release = None
+
+    def check_idle(self, deadline):
+        self.idle_release = None
+        if not self.lazy or self.sessions or self.loading or self.models is None:
+            return
+        loop = asyncio.get_running_loop()
+        remaining = deadline - loop.time()
+        # A canceled coroutine cannot cancel an already running native decode.
+        # Keep its weights reusable until the worker actually exits.
+        busy = getattr(self.models, "decoding", False) is True or self.model_lock.locked()
+        if busy or (remaining > 0 and not self.pressure(fresh=True)["lowMemory"]):
+            self.idle_release = loop.call_later(
+                RESOURCE_PERIOD if busy else min(remaining, RESOURCE_PERIOD), self.check_idle, deadline)
+        else:
+            self.release_idle_models()
 
     def release_idle_models(self):
         self.idle_release = None
@@ -407,7 +577,7 @@ class Hub:
                     "ws://127.0.0.1:17860", ("wss://" if external else "ws://") + host)
             return response
         if path == "/health":
-            return reply(200, {"ok": True, "service": "tab-dictation",
+            return reply(200, {"ok": True, "resources": self.pressure(), "service": "tab-dictation",
                                "model": "SenseVoice + Qwen3 ASR" if self.precise else "SenseVoice",
                                "active": bool(self.sessions or self.loading),
                                "activeSessions": len(self.sessions), "multiSession": True,
@@ -464,9 +634,18 @@ class Hub:
         # The lock covers the installer and model construction only. Existing
         # microphones and their per-target VADs continue to run independently.
         async with self.model_lock:
+            mode = self.effective_mode(mode)
             if not self.available(mode):
                 args = (mode, self.models) if self.model_selection else ()
-                self.models = await asyncio.to_thread(self.load_models, *args)
+                loading = asyncio.create_task(asyncio.to_thread(self.load_models, *args))
+                try:
+                    self.models = await asyncio.shield(loading)
+                except asyncio.CancelledError:
+                    # A canceled connection must not release the loader lock
+                    # before the native constructor exits.
+                    self.models = await loading
+                    self.precise = bool(self.models.precise)
+                    raise
                 self.precise = bool(self.models.precise)
             return self.selected(mode)
 
@@ -477,6 +656,7 @@ class Hub:
         if self.model_selection:
             query = ws.request.path.partition("?")[2]
             mode = {"model=lite": "lite", "model=qwen": "qwen"}.get(query, "auto")
+        mode = self.effective_mode(mode)
         self.cancel_idle_release()
         self.loading += 1
         token = None
@@ -496,11 +676,17 @@ class Hub:
                             break
                 try:
                     models = await pending
+                except MemoryError:
+                    await ws.send(json.dumps({"type": "model-error", "lowMemory": True}))
+                    return
                 except Exception:
                     logging.exception("Cannot prepare speech models")
                     await ws.send(json.dumps({"type": "model-error"}))
                     return
-            session = Session(models)
+            def resources():
+                return {**self.pressure(), "model": "qwen" if models.precise else "lite"}
+
+            session = Session(models, resources, self.model_lock)
             token = session.capability
             self.sessions[token] = session
             self.loading -= 1
@@ -513,8 +699,9 @@ class Hub:
             else:
                 self.sessions.pop(token, None)
             if self.lazy and self.models is not None and not self.sessions and not self.loading:
-                self.idle_release = asyncio.get_running_loop().call_later(
-                    LAZY_IDLE_SECONDS, self.release_idle_models)
+                loop = asyncio.get_running_loop()
+                self.idle_release = loop.call_later(
+                    min(LAZY_IDLE_SECONDS, RESOURCE_PERIOD), self.check_idle, loop.time() + LAZY_IDLE_SECONDS)
 
 
 async def main():
@@ -528,7 +715,7 @@ async def main():
     args = parser.parse_args()
     build_client()
     def load_models(mode="lite", existing=None):
-        return load_native(mode, args.threads, existing)
+        return load_native(mode, args.threads, existing, check_memory=True)
 
     hub = Hub(None, args.public_url, args.port, load_models=load_models, dev=args.dev,
               precise=not args.fast_only, model_selection=not args.fast_only, release_idle=args.lazy)

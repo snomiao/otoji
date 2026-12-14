@@ -156,7 +156,7 @@ function fixture({multiSession = false, dev = true, loader = false, browser = fa
   const cancel = id => state.timers.delete(id)
   const context = createContext({
     document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
-    Event, CustomEvent, URL, DOMParser:class { parseFromString() { return layout() } },
+    Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
     navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
     TabDictationBrowser:browser ? engine() : undefined,
@@ -228,17 +228,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.14\.0/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.15\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.14\.0 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.15\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.14.0'
+  data.tabDictationVersion = '1.15.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.15.0'
+  data.tabDictationVersion = '1.16.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -253,7 +253,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.14.0'
+  data.tabDictationVersion = '1.15.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -513,6 +513,40 @@ function find(node, name) {
   }
 }
 
+test('activation titles match only their target and stay local across revisions and reloads', async () => {
+  const h = fixture({polish:true})
+  await h.start()
+  const socket = h.sockets[0], list = h.field('log-list')
+  const ids = {tab:'a'.repeat(16),page:'b'.repeat(32),target:'c'.repeat(32)}
+  const log = {...ids,site:'unit.test',field:'textarea',text:'hello',reason:'written'}
+  const address = i => find(h.field('log-list').childNodes[i],'destination')
+  h.emit('title',{...ids,title:'<Alpha>\n工作区'})
+  socket.log(log)
+  socket.log({...log,version:2,text:'new'})
+  assert.equal(address(0).textContent,'<Alpha> 工作区')
+  assert.equal(address(0).childNodes.length,0)
+  assert.match(address(0).title,/unit.test · Tab aaaaaaaa · 多行文本框/)
+  const other = {...ids,target:'d'.repeat(32)}
+  socket.log({...log,...other})
+  h.emit('title',{...other,tab:'f'.repeat(16),title:'wrong'})
+  assert.match(address(1).textContent,/unit.test/)
+  h.emit('title',{...other,title:'Beta'})
+  assert.equal(address(1).textContent,'Beta')
+  const masked = {...ids,target:'e'.repeat(32)}
+  h.emit('title',{...masked,title:'hidden'})
+  socket.log({...log,...masked,reason:'sensitive'})
+  h.emit('title',{...masked,title:'hidden'})
+  assert.ok(!address(2).title.includes('hidden'))
+  assert.equal(list.childNodes.length,3)
+  assert.ok(!JSON.stringify(h.polishes[0].updates.map(u => u.msg)).includes('Alpha'))
+  assert.ok(!JSON.stringify(socket.sent).includes('Alpha'))
+  h.update('titles','public/app.js')
+  await flush()
+  assert.equal(address(0).textContent,'<Alpha> 工作区')
+  assert.equal(address(1).textContent,'Beta')
+  h.emit('stop')
+})
+
 test('sentence revisions update in place and copy preserves whitespace without touching the draft', async () => {
   const h = fixture()
   await h.start()
@@ -639,6 +673,40 @@ test('an active microphone in another profile does not block a new session', asy
 })
 
 const managerCode = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+test('only the owning dashboard can open activation titles and delivery headers omit them', async () => {
+  const source = managerCode.slice(managerCode.indexOf('  const decoder ='),managerCode.indexOf('  // The hosted build')) +
+    managerCode.slice(managerCode.indexOf('  function showTitle('),managerCode.indexOf('  // Report only the version')) +
+    '\nheadersFor'
+  const session = 'a'.repeat(48), tabId = 'b'.repeat(16)
+  const written = Promise.withResolvers()
+  let receive
+  const titles = []
+  const env = {
+    crypto, TextDecoder, encoder:new TextEncoder(), atob, btoa, hot:null, tabId, session,
+    TITLE:'tab-dictation.title.v1', local:false, now:()=>1234, location:new URL('https://unit.test'),
+    CustomEvent, document:{title:'Private title',dispatchEvent:event=>titles.push(JSON.parse(event.detail))},
+    GM_setValue:(_name,box)=>written.resolve(box), setTimeout:()=>{},
+    GM_addValueChangeListener:(_name,handler)=>{receive = handler}
+  }
+  const headers = runInContext(source,createContext({...env}))
+  const slice = {id:'c'.repeat(32),page:'d'.repeat(32),key:session,start:1234,version:0,field:'input'}
+  const masked = {...slice,mode:'sensitive'}
+  headers(masked,1234)
+  assert.equal(masked.titleAnnounced,undefined)
+  const fields = headers(slice,1234)
+  env.document.title = 'Changed'
+  assert.ok(!JSON.stringify(fields).includes('Private title'))
+  const box = await written.promise
+  assert.deepEqual(Object.keys(box).sort(),['data','iv'])
+  const dashboard = createContext({...env,local:true,micOwner:''})
+  runInContext(source,dashboard)
+  await receive(null,null,box)
+  assert.equal(titles.length,0)
+  dashboard.micOwner = session
+  await receive(null,null,box)
+  assert.deepEqual(titles,[{target:slice.id,tab:tabId,page:slice.page,title:'Private title',at:1234}])
+})
+
 const handoffCode = managerCode.slice(managerCode.indexOf('  function handoff()'),
   managerCode.indexOf('  if (local) {\n    const noteOwner')) + '\nhandoff()'
 
@@ -753,4 +821,53 @@ test('route changes sound once, speech updates stay quiet, activation plays a pa
   h.field('route-sound').checked=false
   activate()
   assert.deepEqual(notes,[740,740,370,660,990])
+})
+
+test('offline suggestions stay on the native audio socket and correlate by id',async()=>{
+  const h=fixture({polish:true})
+  await h.start()
+  const ws=h.sockets[0]
+  const {localRequest}=h.polishes[0].options
+  const request=new AbortController()
+  const job=localRequest({text:'sample',context:[],history:Array(6).fill({user:'x'.repeat(500),assistant:'ok'})},request.signal)
+  const raw=ws.sent.at(-1)
+  const msg=JSON.parse(raw)
+  assert.equal(msg.type,'local-polish')
+  assert.ok(Buffer.byteLength(raw)<=4096)
+  ws.log({type:msg.type,id:msg.id,text:'Sample.',model:'mock'})
+  assert.equal((await job).text,'Sample.')
+  const other=localRequest({text:'next',context:[],history:[]},request.signal)
+  request.abort()
+  await assert.rejects(other,/Cancelled/)
+  assert.equal(fixture({polish:true,browser:true}).polishes[0].options.localRequest,undefined)
+})
+
+test('resource pressure warns without closing the active socket or changing the preference',async()=>{
+  const h=fixture()
+  await h.start()
+  const ws=h.sockets[0]
+  ws.log({type:'resources',model:'lite',lowMemory:true,highCpu:true})
+  assert.match(h.field('resource-note').textContent,/SenseVoice.*CPU/)
+  ws.log({type:'resources',model:'lite',lowMemory:false,highCpu:false})
+  assert.equal(h.field('resource-note').hidden,true)
+  assert.equal(h.field('asr-model').value,'auto')
+  assert.equal(ws.readyState,1)
+})
+
+test('double wake sending needs live consent and a safe payload, reset when wake mode ends',async()=>{
+  const h=fixture()
+  await h.start()
+  const wake=h.field('wake-enabled'),send=h.field('wake-send')
+  const allowed=detail=>!h.document.dispatchEvent(new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail}))
+  wake.checked=true
+  wake.dispatchEvent(new Event('change'))
+  assert.equal(allowed('hello'),false)
+  send.checked=true
+  send.dispatchEvent(new Event('change'))
+  assert.equal(allowed('hello'),true)
+  assert.equal(allowed('password 123456'),false)
+  wake.checked=false
+  wake.dispatchEvent(new Event('change'))
+  assert.equal(send.checked,false)
+  assert.equal(allowed('hello'),false)
 })

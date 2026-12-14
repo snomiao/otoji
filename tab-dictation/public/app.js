@@ -143,6 +143,34 @@
     const statuses = {written:'已写入', waiting:'等待原框', 'no-target':'未投递', sensitive:'敏感跳过',
       paused:'暂停 · 未投递', edited:'手动编辑 · 已停止修订', cancelled:'已取消投递'}
     const views = new Map()
+    // A title can arrive before or after the first log via the encrypted
+    // userscript channel. Never attach it to messages forwarded to polish.
+    const pendingTitles = history.pendingTitles ??= new Map()
+    const canLabel = entry => entry.tab && entry.page &&
+      !['sensitive','paused','no-target'].includes(entry.reason)
+    function label(entry, snapshot) {
+      if (!canLabel(entry)) entry.title = ''
+      else if (!entry.title && snapshot && snapshot.tab === entry.tab && snapshot.page === entry.page)
+        entry.title = snapshot.title
+    }
+    listen(document,'tab-dictation:title',event => {
+      let snapshot
+      try { snapshot = JSON.parse(event.detail) } catch { return }
+      if (!snapshot || !/^[a-f0-9]{32}$/.test(snapshot.target) ||
+          !/^[a-f0-9]{16}$/.test(snapshot.tab) || !/^[a-f0-9]{32}$/.test(snapshot.page) ||
+          typeof snapshot.title !== 'string') return
+      snapshot.title = snapshot.title.slice(0,180).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').trim()
+      if (!snapshot.title) return
+      const key = history.session + '/' + snapshot.target
+      const entry = history.entries.get(key)
+      if (entry) {
+        label(entry,snapshot)
+        render(entry)
+      } else {
+        pendingTitles.set(key,snapshot)
+        if (pendingTitles.size > 64) pendingTitles.delete(pendingTitles.keys().next().value)
+      }
+    })
     const buttons = new WeakMap()
     let count = 0
     const set = (node, text) => { if (node.textContent !== text) node.textContent = text }
@@ -179,12 +207,12 @@
         if (after) box.insertBefore(section, after.section)
         views.set(entry.key, view)
       }
-      set(view.address, entry.destination)
+      set(view.address, entry.title || entry.destination)
       view.status.dataset.state = entry.reason
       set(view.status, statuses[entry.reason])
       const phase = entry.done ? '已定稿' : entry.stopped ? '已停止' : '识别中'
       set(view.version, phase + (entry.version > 1 ? ' · 第 ' + entry.version + ' 版' : ''))
-      view.address.title = [entry.destination, view.version.textContent, '第 ' + entry.number + ' 段'].join(' · ')
+      view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段'].filter(Boolean).join(' · ')
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
       count += entry.sentences.length - view.rows.length
@@ -233,6 +261,7 @@
       const entry = {
         key, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
         session:history.session, version:msg.version, sentences, through:offset + sentences.length,
+        tab:msg.tab ?? previous?.tab, page:msg.page ?? previous?.page, title:previous?.title,
         destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
         dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0,
         reason, done:!!(msg.done || previous?.done), stopped:false
@@ -251,6 +280,8 @@
           if (cut > 0 && msg.delivered.startsWith(msg.text.slice(0, cut))) entry.actual = msg.delivered.slice(cut)
         }
       }
+      label(entry,pendingTitles.get(key))
+      pendingTitles.delete(key)
       history.entries.set(key, entry)
       render(entry)
       sync()
@@ -298,6 +329,7 @@
       }
       polish?.clear?.()
       history.entries.clear()
+      pendingTitles.clear()
       views.clear()
       history.top = history.sequence = count = 0
       history.pinned = true
@@ -314,9 +346,10 @@
     sync()
     if (!history.pinned) box.scrollTop = history.top
     return {
-      begin() { history.session++; history.cleared.clear() },
+      begin() { history.session++; history.cleared.clear(); pendingTitles.clear() },
       record,
       end() {
+        pendingTitles.clear()
         for (const entry of history.entries.values()) {
           if (entry.session !== history.session) continue
           entry.stopped = true
@@ -355,13 +388,26 @@
         if (['auto','qwen','lite'].includes(saved)) choice = saved
       } catch { /* private browsing */ }
     }
+    function showPressure(state) {
+      const line = $('resource-note')
+      if (!line) return
+      const notes = []
+      if (state?.lowMemory) {
+        if (state.model === 'lite') notes.push('内存紧张，正在使用轻量模型 SenseVoice。')
+        else if (state.model === 'qwen') notes.push('内存紧张。当前听写不中断，下次开启时自动模式会重新评估。')
+        else notes.push('可用内存偏低，自动模式优先选择轻量模型。')
+      }
+      if (state?.highCpu) notes.push('CPU 繁忙，识别可能稍慢，模型保持不变。')
+      line.textContent = notes.join(' ')
+      line.hidden = !notes.length
+    }
     function updatePicker() {
       if (!picker) return
       picker.value = choice
       const estimate = choice === 'lite' ? '228 MiB' : inBrowser ? '595 MiB' : '1.15 GiB'
       const hint = current && choice !== current.choice ? '下次开启生效。' : ''
       $('asr-note').textContent = hint + '开启时自动下载缺少的文件，首次约 ' + estimate + '。' +
-        (choice === 'auto' ? '不可用时改用 SenseVoice。' : '')
+        (choice === 'auto' ? '内存紧张或不可用时改用 SenseVoice。' : '')
       if (!current && !$('asr-picker').hidden) {
         $('model').textContent = choice === 'lite' ? 'SenseVoice Small'
           : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
@@ -374,9 +420,38 @@
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
     })
+    let nextSuggestion = 0
+    const suggestions = new Map()
+    function localRequest(body,signal) {
+      return new Promise((resolve,reject)=>{
+        const s = current
+        if (!s?.key || s.ws?.readyState !== WebSocket.OPEN || signal.aborted)
+          return reject(new Error('Microphone unavailable'))
+        const id = ++nextSuggestion
+        const packet = {type:'local-polish',id,body:{...body,history:body.history.slice()}}
+        const bytes = new TextEncoder()
+        // Keep control messages within the same 4096-byte ceiling as audio.
+        while (packet.body.history.length && bytes.encode(JSON.stringify(packet)).length > 4096)
+          packet.body.history.shift()
+        const raw = JSON.stringify(packet)
+        if (bytes.encode(raw).length > 4096) return reject(new Error('Suggestion too large'))
+        const cancel = ()=>finish(null)
+        function finish(reply) {
+          signal.removeEventListener('abort',cancel)
+          s.abort.signal.removeEventListener('abort',cancel)
+          suggestions.delete(id)
+          if (!reply) return reject(new Error('Cancelled'))
+          resolve(reply)
+        }
+        signal.addEventListener('abort',cancel,{once:true})
+        s.abort.signal.addEventListener('abort',cancel,{once:true})
+        suggestions.set(id,finish)
+        try { s.ws.send(raw) } catch { cancel() }
+      })
+    }
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
-      state:history.polish,
+      state:history.polish, localRequest:inBrowser ? undefined : localRequest,
       onPolish(message) {
         if (current?.key && sendMode() === 'cloud') deliveryCandidate(message,'cloud')
       },
@@ -569,9 +644,23 @@
         try { localStorage.setItem('otoji.nickname',nickname.value) } catch {}
       })
     }
+    const wakeSend = $('wake-send')
+    if (wakeSend) {
+      wakeSend.disabled = true
+      wakeSend.checked = false
+      listen(wakeSend,'change',()=>{ if (current?.key) announce(current.key) })
+      listen(document,'tab-dictation:check-wake-send',event=>{
+        if (current?.key && wake?.checked && wakeSend.checked && localPolish(event.detail))
+          event.preventDefault()
+      })
+    }
     if (wake) {
       wake.checked = false
       listen(wake,'change',() => {
+        if (wakeSend) {
+          wakeSend.disabled = !wake.checked
+          wakeSend.checked = false
+        }
         if (current?.key) announce(current.key)
       })
     }
@@ -601,6 +690,7 @@
       })
     }
     function sendMode() {
+      if (polish?.isLocal?.()) return ''
       return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
@@ -619,7 +709,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          wake:!!(key && wake?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && rule() && local?.checked),
+          wake:!!(key && wake?.checked), wakeSend:!!(key && wake?.checked && wakeSend?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && !polish?.isLocal?.() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -656,7 +746,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.14.0', latestLoader = '1.4.1'
+    const latestClient = '1.15.0', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -710,6 +800,7 @@
       const s = current
       if (!s) return
       current = null
+      showPressure(null)
       document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
@@ -728,6 +819,7 @@
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
       if (wake) wake.checked = false
+      if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       reading?.stop()
       if (s.key) announce('', s.key)
       if (s.ws) {
@@ -890,6 +982,8 @@
         ws.onmessage = e => {
           if (s !== current) return
           const msg = JSON.parse(e.data)
+          if (msg.type === 'resources') return showPressure(msg)
+          if (!inBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
           if (!inBrowser && msg.type === 'loading' && !s.key) {
             clearTimeout(s.timeout)
             s.timeout = setTimeout(() => fail('本机识别模型加载超时，请检查服务与可用内存。'), 120000)
@@ -899,6 +993,7 @@
             return
           }
           if (!inBrowser && msg.type === 'model-error') {
+            if (msg.lowMemory) return fail('可用内存不足，已暂停加载。请释放内存或选择轻量模型。')
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
@@ -928,6 +1023,7 @@
           if (msg.type !== 'ready' || s.key) return
           clearTimeout(s.timeout)
           s.key = msg.key
+          if (msg.resources) showPressure(msg.resources)
           journal?.begin()
           polish?.ready?.()
           const heartbeat = () => {
@@ -1012,6 +1108,7 @@
           .then(r => r.ok).catch(() => false)
         if (ui.signal.aborted) return
         if (!current) {
+          showPressure(health.resources)
           $('model').textContent = health.model
           $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
         }

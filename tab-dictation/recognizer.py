@@ -6,6 +6,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import unicodedata
 
 import numpy as np
 
@@ -34,6 +35,61 @@ def join_text(parts):
     return result
 
 
+# Keep the existing partial cadence but bound the native pass to four seconds.
+# Advancing by ~2 s leaves another ~2 s for matching each overlapping window.
+PREVIEW_WINDOW = 4 * RATE // WINDOW
+PREVIEW_STEP = PREVIEW_WINDOW // 2
+_PREVIEW_WORD = re.compile(fr"[{CJK}]|[^\W_{CJK}]+")
+
+
+def _preview_tokens(text):
+    # Keep offsets in the original spelling, including its punctuation. Han,
+    # kana and hangul characters are individual anchors even without spaces.
+    return [(match.start(), unicodedata.normalize("NFKC", match[0]).casefold())
+            for match in _PREVIEW_WORD.finditer(text) if match[0][0].isalnum()]
+
+
+def preview_cut(previous, current, fraction):
+    """Find where the new provisional text begins in the previous window."""
+    if fraction >= 1:
+        return previous
+    left, right = _preview_tokens(previous), _preview_tokens(current)[:16]
+    if not left or not right:
+        return previous
+    # If the overlap was fully reworded, use the audio boundary. Never wait
+    # for a perfect textual match before displaying the new speech.
+    expected = round(len(left) * fraction)
+    # Do not reward a match extending beyond the expected overlap: repeated
+    # phrases could otherwise collapse to a single copy.
+    right = right[:max(2, len(left) - expected)]
+    cut, score = expected, (0, 0)
+    for i in range(len(left)):
+        matches = sum(a[1] == b[1] for a, b in zip(left[i:i+len(right)], right))
+        # A single common character in the middle is a weak anchor.
+        if matches < 2 and not (matches and left[i][1] == right[0][1] and i + 1 == len(left)):
+            continue
+        rank = matches, -abs(i - expected)
+        if rank > score:
+            cut, score = i, rank
+    return previous[:left[cut][0]] if cut < len(left) else previous
+
+
+class Preview:
+    """Only the portion before the moving audio window is stable."""
+
+    def __init__(self):
+        self.start = self.end = 0
+        self.prefix = self.tail = ""
+
+    def update(self, start, end, text):
+        if start > self.start and self.tail:
+            fraction = (start - self.start) / (self.end - self.start)
+            kept = preview_cut(self.tail, text, fraction)
+            self.prefix = join_text((self.prefix, kept))
+        self.start, self.end, self.tail = start, end, text
+        return join_text((self.prefix, self.tail))
+
+
 class Models:
     def __init__(self, root: Path, threads=3, fast_only=False):
         import sherpa_onnx as so
@@ -52,6 +108,7 @@ class Models:
             self.enable_precise(root, threads)
         # A cancelled asyncio task cannot cancel a native inference in progress.
         # Dedicated single-worker pools keep each recognizer serialized even then.
+        self._pending = set()
         self.quick_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live")
         self.final_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="final")
 
@@ -99,10 +156,17 @@ class Models:
         model.decode_stream(stream)
         return clean(stream.result.text)
 
+    @property
+    def decoding(self):
+        return bool(self._pending)
+
     async def decode(self, audio, precise=False, hotwords=()):
-        loop = asyncio.get_running_loop()
         pool, model = (self.final_pool, self.precise) if precise else (self.quick_pool, self.fast)
-        return await loop.run_in_executor(pool, self._run, model, audio, hotwords if precise else ())
+        task = pool.submit(self._run, model, audio, hotwords if precise else ())
+        # Track native futures, which can outlive canceled asyncio wrappers.
+        self._pending.add(task)
+        task.add_done_callback(self._pending.discard)
+        return await asyncio.wrap_future(task)
 
 
 class Recognizer:
@@ -119,6 +183,7 @@ class Recognizer:
         self.jobs = set()
         self.partial = None
         self.last_decode = 0
+        self.preview = None
         self.closed = False
         self.failed = False
         self.version = 0
@@ -161,7 +226,10 @@ class Recognizer:
         if self.live and len(self.live) - self.last_decode >= 8 and (
                 not self.partial or self.partial.done()):
             self.last_decode = len(self.live)
-            self.partial = self._spawn(self._partial(len(self.results) - 1, np.concatenate(self.live)))
+            excess = max(0, self.last_decode - PREVIEW_WINDOW)
+            start = (excess + PREVIEW_STEP - 1) // PREVIEW_STEP * PREVIEW_STEP
+            self.partial = self._spawn(self._partial(
+                len(self.results) - 1, np.concatenate(self.live[start:]), start))
 
     def _step(self, window):
         voice = self.vad.is_speech(window)
@@ -172,6 +240,7 @@ class Recognizer:
             self.live = list(self.before)
             self.before.clear()
             self.results.append("")
+            self.preview = Preview()
             self.last_decode = 0
         else:
             self.live.append(window)
@@ -183,6 +252,7 @@ class Recognizer:
             return
         self._spawn(self._finish_sentence(len(self.results) - 1, np.concatenate([PAD, *self.live, PAD]), self.hotwords))
         self.live = []
+        self.preview = None
         self.before.clear()
         if self.partial:
             self.partial.cancel()
@@ -203,10 +273,11 @@ class Recognizer:
             self.results[index] = result
             self.version += 1
 
-    async def _partial(self, index, audio):
+    async def _partial(self, index, audio, start):
+        preview = self.preview
         result = await self.models.decode(audio)
-        if self.live and index == len(self.results) - 1:
-            self._publish(index, result)
+        if result and preview is self.preview and self.live and index == len(self.results) - 1:
+            self._publish(index, preview.update(start, start + len(audio) // WINDOW, result))
 
     async def _final(self, index, audio, hotwords):
         provisional = self.models.decode(audio)
@@ -242,6 +313,7 @@ class Recognizer:
         for job in tuple(self.jobs):
             job.cancel()
         self.results.clear()
+        self.preview = None
         self.live.clear()
         self.before.clear()
         self.rest = self.vad = None
