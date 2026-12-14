@@ -185,7 +185,7 @@
       this.silent = voiced ? 0 : this.silent + samples.length
       if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
         this.finish(queue)
-      } else if (this.length >= this.nextDraft && !this.jobs && !queue.busy) {
+      } else if (!queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
         this.nextDraft = this.length + RATE * .6
         queue.push(this, false)
       }
@@ -248,13 +248,36 @@
 
   // Only a single decoding job is in flight. Final jobs survive a tab switch,
   // and interim jobs are skipped whenever the worker is already busy.
+  let verificationId = 0
   class Queue {
-    constructor(worker) {
+    constructor(worker, speaker, emit) {
       this.worker = worker
+      this.speaker = speaker
+      this.emit = emit
       this.endpointSamples = 200 * PER_MS
       this.waiting = []
       this.busy = null
       this.id = 0
+      if (speaker) {
+        this.onVerification = ({data}) => {
+          if (data?.type === 'verified') this.decide(data.id,data.ok === true)
+          else if (data?.type === 'error') this.decide(data.id ?? this.busy?.verification,false)
+        }
+        this.onFailure = () => this.decide(this.busy?.verification,false)
+        speaker.addEventListener('message',this.onVerification)
+        speaker.addEventListener('error',this.onFailure)
+        speaker.addEventListener('messageerror',this.onFailure)
+      }
+    }
+
+    dispose() {
+      if (!this.speaker) return
+      clearTimeout(this.timeout)
+      this.speaker.removeEventListener('message',this.onVerification)
+      this.speaker.removeEventListener('error',this.onFailure)
+      this.speaker.removeEventListener('messageerror',this.onFailure)
+      this.busy = null
+      this.waiting.length = 0
     }
 
     push(target, final) {
@@ -283,14 +306,44 @@
       if (this.busy || !this.waiting.length) return
       this.busy = this.waiting.shift()
       const { samples, final } = this.busy
+      if (this.speaker) {
+        // Clone before transferring the ASR buffer. Both workers receive the
+        // same complete utterance, never a preview or a later focus interval.
+        const id = this.busy.verification = ++verificationId
+        const copy = samples.slice()
+        this.timeout = setTimeout(() => this.decide(id,false),8000)
+        try { this.speaker.postMessage({type:'verify',id,samples:copy},[copy.buffer]) }
+        catch { this.decide(id,false) }
+        if (!this.busy) return
+      }
       this.worker.postMessage({ type:'decode', id:++this.id, samples, final }, [samples.buffer])
     }
 
+    decide(id,ok) {
+      const job = this.busy
+      if (!job || id !== job.verification || job.allowed !== undefined) return
+      clearTimeout(this.timeout)
+      job.allowed = ok
+      if (!ok) delete job.text
+      this.emit({type:'speaker',ok})
+      if (this.busy === job && job.decoded) this.complete()
+    }
+
     result({ id, text }) {
-      if (!this.busy || id !== this.id) return
-      const { target, index, words, final, rolling, speech } = this.busy
+      const job = this.busy
+      if (!job || id !== this.id || job.decoded) return
+      job.decoded = true
+      if (job.allowed !== false) job.text = text
+      if (!this.speaker || job.allowed !== undefined) this.complete()
+    }
+
+    complete() {
+      const { target, index, words, final, rolling, speech, text, allowed } = this.busy
       this.busy = null
       target.jobs--
+      // Drain both workers before advancing so even rapid failures cannot
+      // build up unbounded decodes. Rejections must not repeat an earlier log.
+      if (this.speaker && !allowed) return this.next()
       if ((text || final) && !target.discarded) {
         // Even an empty final supersedes the preview. Never promote draft
         // words rejected by the full decode into an automatic send.
@@ -651,6 +704,7 @@
         signal?.removeEventListener('abort', abort)
         worker.onmessage = worker.onerror = worker.onmessageerror = null
         worker.terminate()
+        timeline?.queue.dispose()
         timeline = null
         if (!ready) reject(error || aborted())
         if (socket) {
@@ -696,14 +750,14 @@
         } catch (error) { close(error) }
       }
 
-      function connect() {
+      function connect({speaker} = {}) {
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
-        timeline = new Timeline(new Queue(worker), emit)
+        timeline = new Timeline(new Queue(worker,speaker,emit), emit)
         socket = { readyState:1, bufferedAmount:0, send, close:abort }
         document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return
-          emit({ type:'ready', key:randomKey(), vocabulary:true })
+          emit({ type:'ready', key:randomKey(), vocabulary:true, speaker:speaker ? true : undefined })
           resources(Date.now())
           if (!stopped) observeCpu()
         })
