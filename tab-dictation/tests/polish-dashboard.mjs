@@ -85,11 +85,15 @@ try {
   assert.equal(await page.locator('#top').inputValue(),'128')
   assert.equal(await page.locator('.polish-live').isVisible(),false)
   assert.equal(await page.locator('#local-polish').isChecked(),false)
+  assert.equal(await page.locator('#lock-level').inputValue(),'1')
+  assert.equal(await page.locator('#wake-enabled').isChecked(),false)
+  assert.equal(await page.locator('#reading-enabled').isChecked(),false)
+  await page.locator('#screen-nav').waitFor()
   await page.locator('#toggle').click()
   await page.waitForFunction(()=>document.body.dataset.mode==='waiting')
   const log = async (text,id,overrides={}) => page.evaluate(({text,id,overrides})=>{
     window.fakeSocket.push({type:'log',target:id,start:Date.now(),version:1,sentences:[text],
-      delivered:text,reason:'written',text,field:'textarea',site:'example.test',tab:'a'.repeat(16),
+      delivered:text,reason:'written',text,field:'textarea',site:'example.test',origin:'https://example.test',tab:'a'.repeat(16),
       page:'b'.repeat(32),finalized:1,done:true,context:['Otoji','person@example.test'],...overrides})
   },{text,id,overrides})
   await log('开始听写','off')
@@ -107,8 +111,8 @@ try {
   await log('这句话没有目标','orphan',{reason:'no-target',delivered:'',site:'',tab:'',field:'',page:''})
   await log('打开欧头吉','1'.repeat(32))
   await page.locator('.polish-text').first().waitFor()
-  await log('查看词表','two')
-  await log('切到另一页','three',{tab:'c'.repeat(16),page:'d'.repeat(32),site:'other.example'})
+  await log('查看词表','two',{tab:'e'.repeat(16),page:'f'.repeat(32)})
+  await log('切到另一页','three',{tab:'c'.repeat(16),page:'d'.repeat(32),site:'other.example',origin:'https://other.example'})
   await log('编辑器限制了字数','short',{delivered:'编辑器'})
   await page.waitForFunction(()=>document.querySelectorAll('.polish-text').length===3)
   assert.equal(calls.length,3)
@@ -139,7 +143,8 @@ try {
   assert.equal(await page.locator('#log-count').innerText(),'6 句')
   for (const width of [1100,375]) {
     await page.setViewportSize({width,height:840})
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth &&
+      document.body.scrollHeight <= innerHeight && document.querySelector('#toggle').getBoundingClientRect().bottom <= innerHeight))
     if (process.argv.includes('--capture')) {
       mkdirSync('.run',{recursive:true})
       await page.screenshot({path:'.run/journal-'+width+'.png',fullPage:true})
@@ -158,7 +163,7 @@ try {
   assert.equal(await page.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
   assert.deepEqual(errors,[])
   assert.deepEqual(site.unexpected,[])
-  console.log('Dashboard, mobile layout, explicit consent, per-page history, both copy controls, clear and stop passed')
+  console.log('Dashboard, mobile layout, explicit consent, cross-tab same-origin history, both copy controls, clear and stop passed')
 } finally {
   site.close()
   await browser.close()
