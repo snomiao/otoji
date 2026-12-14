@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.14
+// @version      1.19.15
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -533,7 +533,17 @@
     else if (remoteNonce) syncLock()
     refreshFocus()
   }
-  GM_addValueChangeListener(STATE, (_name, _old, next) => state(next))
+  const RESUME_GATE = 'tab-dictation.resume-gate.v1'
+  function resumeGate(source) {
+    if (local || !session || validUntil<now() || suspended || blocked || hot?.signal.aborted || !foreground()) return
+    const live=GM_getValue(STATE,null)
+    if (live?.key!==session || !live.sleeping) return
+    GM_setValue(RESUME_GATE,{source,tag:session.slice(0,12),at:now()})
+  }
+  GM_addValueChangeListener(STATE, (_name, _old, next) => {
+    state(next)
+    debug?.showSleep(!!next?.sleeping)
+  })
 
   // Only hubs in this userscript's storage partition can negotiate a handoff.
   // The shared live key alone does not prove that this document owns the mic.
@@ -622,6 +632,14 @@
 
   if (local) {
     const noteOwner = handoff()
+    GM_addValueChangeListener(RESUME_GATE,(_name,_old,item)=>{
+      if (!item || !session || session!==micOwner || hot?.signal.aborted || validUntil<now() ||
+          item.tag!==session.slice(0,12) || !Number.isFinite(item.at) || Math.abs(now()-item.at)>2000 ||
+          !['click','focus'].includes(item.source)) return
+      const live=GM_getValue(STATE,null)
+      if (live?.key===session && live.sleeping)
+        document.dispatchEvent(new CustomEvent('tab-dictation:resume-gate',{detail:item.source}))
+    })
     GM_addValueChangeListener(STOP, (_name, _old, tag) => {
       if (session && session.slice(0, 12) === tag) document.dispatchEvent(new Event('tab-dictation:stop'))
     })
@@ -640,7 +658,7 @@
         GM_setValue(TITLE, null)
         GM_setValue(EXCLUDED, null)
       }
-      const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
+      const next = {key: status.key, at: status.at, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
         scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay),
         focusTime:status.focusTime !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
@@ -648,7 +666,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.14'
+      document.documentElement.dataset.tabDictationVersion = '1.19.15'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1693,8 +1711,9 @@ SOFTWARE.
         debug.dismiss=setTimeout(()=>{if(n===received&&debug?.selectionOnly)streamToast('')},3000)
       }catch{}
     })
-    on(document,'focusin',()=>{
+    on(document,'focusin',event=>{
       const el=deepFocus(), at=now()
+      if (event.isTrusted && session && foreground() && eligible(el)) resumeGate('focus')
       pendingSpeech=null
       if(!idleSince||!session||!samePage()||!focusTime||!inputAllowed()||wakeMode||
          !foreground()||!eligible(el)||active||remoteNonce||currentLock()||el.closest('.xterm'))return
@@ -1975,6 +1994,7 @@ SOFTWARE.
     for (const name of ['pointerdown','mousedown']) root.addEventListener(name, e => e.preventDefault())
     tag.addEventListener('click', e => {
       if (!e.isTrusted) return
+      resumeGate('click')
       if (selectionOnly) {
         pinnedMenu = !pinnedMenu
         tag.setAttribute('aria-expanded', String(pinnedMenu))
@@ -1990,9 +2010,16 @@ SOFTWARE.
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
     })
+    const caption=tag.firstChild
+    const listening=caption.data
+    function showSleep(sleeping) {
+      const text=sleeping ? (selectionOnly?'🌙 OTOJI':'🌙 休眠中') : listening
+      if (caption.data!==text) caption.data=text
+    }
+    showSleep(!!GM_getValue(STATE,null)?.sleeping)
     document.documentElement.appendChild(host)
     const stopPosition = installBadgePosition(host, tag, stack, menu, pop, updateMenu)
-    debug = {selectionOnly, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
+    debug = {selectionOnly, showSleep, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     if (active) refreshDebug(active)
   }

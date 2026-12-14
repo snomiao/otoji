@@ -372,6 +372,121 @@
     }
   }
 
+  // The clock advances with captured PCM, including in throttled background tabs.
+  // Sleep has no access to page text and never changes a frame's capture time.
+  function sleepGate({read,show,notify,stop,release,reload,send,pressure}) {
+    let cfg = read(), phase = '', last, latest, retry = 0, noise = .002, attack = 0
+    let pending = false, disposed = false, recent = [], armed = false, wordSince = 0
+    function set(next) {
+      if (phase === next || disposed) return
+      const before = phase
+      phase = next
+      show(next)
+      notify(next,armed,!!before && cfg.tones && ((before==='on') !== (next==='on')))
+    }
+    function reset() {
+      cfg = read()
+      last = undefined
+      recent = []
+      attack = 0
+      armed = cfg.enabled && cfg.mode==='wake'
+      wordSince = Date.now()
+      if (phase==='deep') return resume()
+      if (!pending) set(armed?'word':'on')
+      else notify(phase,armed,false)
+    }
+    function resume() {
+      if (disposed || pending || phase!=='deep') return
+      pending = true
+      set('loading')
+      Promise.resolve(reload()).then(ok=>{
+        if (disposed) return
+        pending = false
+        if (!ok) return stop('模型唤醒失败，请重新开启麦克风。')
+        last = latest
+        set(armed?'word':'on')
+      }).catch(()=>{if(!disposed)stop('模型唤醒失败，请重新开启麦克风。')})
+    }
+    function wake(source) {
+      if (disposed || !phase || (source==='focus' && (!cfg.focus || armed)) ||
+          (source==='click' && !cfg.click)) return
+      last = latest
+      armed = false
+      if (phase==='deep') resume()
+      else if (phase!=='loading') set('on')
+      const frames = recent
+      recent = []
+      if (source==='voice') for (const frame of frames) send(frame)
+    }
+    function tick(frame,stamp,rms) {
+      latest = stamp
+      if (!phase) reset()
+      if ((!cfg.enabled || cfg.mode==='always') && phase!=='deep') {
+        if (rms>.009 || last===undefined) last=stamp
+        return send(frame)
+      }
+      if (last===undefined || stamp<last) last=stamp
+      const threshold = .003 * 10 ** cfg.threshold
+      const loud = rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
+      if (!loud) noise = noise*.98 + Math.min(rms,.012)*.02
+      attack = loud ? attack+1 : 0
+      if (phase==='on' || phase==='word' || phase==='loading') {
+        if (loud) last=stamp
+      }
+      const idle = stamp-last
+      if (cfg.enabled && cfg.mode!=='always' && cfg.mode!=='privacy' && cfg.off && idle>=cfg.off*1000) return stop('静音超时，麦克风已关闭。')
+      if (phase==='loading') return send(frame)
+      const light = cfg.light && idle >= Math.max(3000,cfg.light*1000+cfg.post)
+      const deep = release && cfg.mode!=='wake' && cfg.mode!=='privacy' &&
+        ((cfg.deep && idle>=Math.max(3000,cfg.deep*1000)) || (cfg.memory && idle>=5000 && pressure()))
+      if (phase==='on' && (light || deep)) {
+        if (cfg.mode==='privacy') return stop('已进入隐私休眠，麦克风已关闭。')
+        armed = cfg.mode==='wake'
+        wordSince = Date.now()
+        set(armed?'word':'light')
+      }
+      if (phase==='on' || phase==='word') return send(frame)
+      if (cfg.voice || !cfg.enabled || cfg.mode==='always') {
+        recent.push(frame)
+        if (recent.length > Math.ceil(cfg.pre/20)+2) recent.shift()
+        if (attack>=2) return wake('voice')
+      }
+      if (deep && phase==='light' && release && !pending && stamp>=retry) {
+        retry = stamp+1500
+        pending = true
+        Promise.resolve(release()).then(ok=>{
+          if (disposed) return
+          pending = false
+          if (!ok) return
+          const needed = phase!=='light'
+          set('deep')
+          if (needed) resume()
+        }).catch(()=>{pending=false})
+      }
+    }
+    function match(msg) {
+      if (!armed) return false
+      const fold = word => word.toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,'')
+      if (!['paused','sensitive','edited','cancelled'].includes(msg.reason) && msg.finalized &&
+          (msg.speechStart??msg.start)>=wordSince && msg.finalized===msg.sentences?.length) {
+        const text = fold(String(msg.sentences.at(-1)))
+        if (text && cfg.words.split(/[,，、\n]/).some(w=>fold(w)===text)) wake('word')
+      }
+      return true
+    }
+    async function unload() {
+      if (!release || pending || disposed || armed || phase==='loading' || phase==='deep' ||
+          latest===undefined || latest-last<3000 || attack) return false
+      pending=true
+      let ok
+      try { ok=await release() } finally { pending=false }
+      if (!ok || disposed) return false
+      set('deep')
+      return true
+    }
+    return {tick,wake,reset,match,unload,dispose(){disposed=true;recent=[]}}
+  }
+
   function mount(carry, revision = '', history = newJournal()) {
     const ui = new AbortController()
     try { activate(ui, carry, revision, history) }
@@ -397,7 +512,7 @@
         quiet = loud ? 0 : quiet+1
         if (!speaking && attack >= 2) {speaking=true; reading?.activity?.(true)}
         else if (speaking && quiet >= 18) {speaking=false; reading?.activity?.(false)}
-        if (!current?.key || current.standalone || current.externalAudio || !writing() || !history.focusTime || wake?.checked) return
+        if (!current?.key || current.standalone || current.externalAudio || !writing() || !history.focusTime || wake?.checked) return rms
         const stamp=Math.round(new DataView(frame).getFloat64(0,true))
         if(!onset && attack>=2)onset=stamp-20
         if(onset && quiet>=6){
@@ -407,6 +522,7 @@
           last=stamp
           document.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:onset}))
         }
+        return rms
       }
     }
     const engine = globalThis.TabDictationBrowser
@@ -419,6 +535,30 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const sleepUI = window.mountSleep?.(document, (settings,action)=>{
+      if (action==='wake') current?.gate?.wake('button')
+      else if (current?.externalAudio && settings.enabled && settings.mode==='wake')
+        stop('外部语音 API 不支持口令待机。')
+      else current?.gate?.reset()
+    })
+    if (sleepUI) ui.signal.addEventListener('abort',()=>sleepUI.destroy())
+    listen(document,'tab-dictation:resume-gate',event=>{
+      if (['focus','click'].includes(event.detail)) current?.gate?.wake(event.detail)
+    })
+    if (window.TabDictationLocations) {
+      window.TabDictationLocations.inventory = async () => {
+        if (inBrowser) return engine?.modelStatus?.()
+        const s=current
+        const row=(id,mb)=>({mb,shared:true, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
+          s.actual===id || (id==='lite' && s.actual==='qwen'))})
+        return {lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
+      }
+      window.TabDictationLocations.unload = async id => {
+        const s=current
+        if (!inBrowser || !s || s.gated || s.actual!==id || s.catching || !s.ready) return false
+        return !!(await s.gate?.unload())
+      }
+    }
     const wordWeights = Array.from('320210110', Number)
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
@@ -550,22 +690,12 @@
       line.textContent = notes.join(' ')
       line.hidden = !notes.length
     }
-    const asrHelp = $('asr-help')
-    function toggleAsrNote(open) {
-      $('asr-note').hidden = !open
-      asrHelp?.setAttribute?.('aria-expanded', String(open))
-    }
-    if (asrHelp) listen(asrHelp,'click',()=>toggleAsrNote($('asr-note').hidden))
     function updatePicker() {
       if (!picker) return
       picker.value = choice
       locations?.refresh()
       const remote = locations?.apiOnly('asr')
       if (!current && place) place.textContent = remote ? 'API ' : nativeName
-      if (asrHelp) {
-        if (remote || asrHelp.hidden) toggleAsrNote(remote)
-        asrHelp.hidden = remote
-      }
       if (remote) {
         $('asr-note').textContent = '仅转写已聚焦的普通输入框。语音会发送至 '+new URL(locations.config('asr').endpoint).host
         if (!current) $('model').textContent = locations.config('asr').model
@@ -573,7 +703,6 @@
       }
       const estimate = choice === 'lite' ? '228 MiB' : inBrowser ? '595 MiB' : '1.15 GiB'
       const hint = current && choice !== current.choice ? '下次开启生效。' : ''
-      if (hint) toggleAsrNote(true)
       $('asr-note').textContent = hint + '开启时自动下载缺少的文件，首次约 ' + estimate + '。' +
         (choice === 'auto' ? '内存紧张或不可用时改用 SenseVoice。' : '')
       if (!current && !$('asr-picker').hidden) {
@@ -1203,7 +1332,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
-          autoInput:writing() || !!wake?.checked, focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
+          sleeping:current?.sleeping || false, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
@@ -1308,7 +1437,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.14', latestLoader = '1.4.2'
+    const latestClient = '1.19.15', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1335,8 +1464,8 @@
         input.disabled = !standalone() && clientUpdate
       }
       const hint = $('connect-hint')
-      if (hint) hint.textContent = !useScript() ? '收发已关闭，仅在本页记录。' : !ready ? '5、6 区需要收发连接。请安装并启用 Userscript。' :
-        standalone() ? '脚本已连接，重新开麦后 5、6 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
+      if (hint) hint.textContent = !useScript() ? '收发已关闭，仅在本页记录。' : !ready ? '4、5 区需要收发连接。请安装并启用 Userscript。' :
+        standalone() ? '脚本已连接，重新开麦后 4、5 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
       const popup = $('connect-popup')
       if (popup) popup.dataset.ready = String(ready)
       reflectInput()
@@ -1399,9 +1528,12 @@
       latency?.stop()
       locations?.active(false)
       if (choice==='byok') choice='auto'
+      s.gate?.dispose()
+      sleepUI?.status('')
       s.clearAudio?.()
       clearTimeout(s.speakerTimer)
       s.worker?.terminate()
+      if (s.worker && !s.externalSpeaker) engine?.setSpeakerLoaded?.(false)
       s.sample?.fill(0)
       if ($('capability-script')) $('capability-script').disabled=false
       if (input) input.disabled=false
@@ -1537,6 +1669,8 @@
       s.gated = !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
       s.externalAudio = s.externalSpeaker || s.choice==='byok'
+      if (s.externalAudio && sleepUI?.get().enabled && sleepUI.get().mode==='wake')
+        return stop('外部语音 API 不支持口令待机。')
       if (s.externalAudio && (!writing() || wake?.checked)) return stop('外部语音 API 仅支持聚焦输入，请关闭唤醒模式并启用自动输入。')
       locations?.active(true)
       if (s.externalAudio) {
@@ -1632,12 +1766,13 @@
                 return
               }
               const frame = ring[head]
-              if (s.catching && inBrowser) ws.send(frame,true)
+              if ((s.catching || s.replaying) && inBrowser) ws.send(frame,true)
               else ws.send(frame)
               ring[head] = undefined
               head = (head+1)%ring.length
               count--
             }
+            if (!count) s.replaying=false
             if (!count && s.catching && current===s && s.ready) {
               s.catching = false
               s.recordOnlyUntil = Date.now()
@@ -1645,6 +1780,41 @@
             }
           } catch { reconnect('音频连接中断，正在重连') }
           finally { draining = false }
+        }
+        function transmit(frame) {
+          if (buffered) return enqueue(frame)
+          const ws=s.ws
+          if (ws?.readyState !== WebSocket.OPEN) return
+          if (ws.bufferedAmount>64000) return fail('连接拥堵，已关闭麦克风。')
+          ws.send(frame)
+        }
+        function configureGate() {
+          if (!sleepUI || s.gate) return
+          const canRelease = buffered && !!s.ws.sleep
+          s.gate = sleepGate({
+            read:sleepUI.get, send:transmit, stop:fail,
+            pressure:()=>{
+              const m=performance.memory
+              return !!m?.jsHeapSizeLimit && m.usedJSHeapSize/m.jsHeapSizeLimit>.85
+            },
+            release:canRelease ? ()=>!count && s.ws.sleep() : null,
+            reload:async()=>{
+              s.replaying=true
+              const ready=await s.ws.wake()
+              if (ready && current===s) drain()
+              return ready
+            },
+            show:phase=>sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
+              deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase]),
+            notify:(phase,armed,tone)=>{
+              s.sleeping=['light','deep','word'].includes(phase)
+              if (s.armed && !armed) s.ignoreThrough=Date.now()
+              s.armed=armed
+              if (s.key) announce(s.key)
+              if (tone) cue(phase==='on'?'route':'leave')
+            }
+          })
+          s.gate.reset()
         }
         function capture() {
           const node = s.node = new AudioWorkletNode(ctx, 'capture', {
@@ -1665,7 +1835,7 @@
             const stamp = origin + data.start
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
-            if (!s.registering) senseSpeech(data.frame)
+            const rms = s.registering ? 0 : senseSpeech(data.frame)
             if (s.registering) {
               // Measure background locally. No calibration audio goes to ASR,
               // the speaker model, the private service or the journal.
@@ -1697,11 +1867,8 @@
                 speakerStatus(left)
                 if (step) step.textContent = left
               }
-            } else if (buffered) enqueue(data.frame)
-            else if (ws?.readyState === WebSocket.OPEN) {
-              if (ws.bufferedAmount>64000) return fail('连接拥堵，已关闭麦克风。')
-              ws.send(data.frame)
-            }
+            } else if (s.gate && s.ready && !s.catching) s.gate.tick(data.frame,stamp,rms)
+            else transmit(data.frame)
             if (now - last >= 50 && !document.hidden) {
               last = now
               peaks.shift()
@@ -1785,12 +1952,17 @@
               ? new Worker(asset('speaker-api.js',revision))
               : new Worker(asset('speaker-worker.js',revision),{type:'module'})
             worker.remote = !!s.externalSpeaker
+            if (!worker.remote) engine.setSpeakerLoaded?.('loading')
             await new Promise((resolve,reject)=>{
               s.speakerTimer = setTimeout(reject,120000)
               s.abort.signal.addEventListener('abort',()=>reject(),{once:true})
               worker.onerror = () => { reject(); speakerFail() }
               worker.onmessage = ({data})=>{
-                if (data?.type === 'ready') { clearTimeout(s.speakerTimer); resolve() }
+                if (data?.type === 'ready') {
+                  if (!worker.remote && current===s) engine.setSpeakerLoaded?.(true)
+                  clearTimeout(s.speakerTimer)
+                  resolve()
+                }
                 if (data?.type === 'error') { reject(); speakerFail() }
                 if (data?.type === 'enrolled') enrolled()
               }
@@ -1867,6 +2039,7 @@
                 if (s.key) journal?.record(msg)
                 return
               }
+              if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
               const draft=msg.sentences?.at(-1)
               if(s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
                  !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
@@ -1971,6 +2144,7 @@
                 else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
               }
               s.ready = true
+              configureGate()
               if (s.catching) {
                 setMode('starting','正在补识别','')
                 notice('正在补识别')

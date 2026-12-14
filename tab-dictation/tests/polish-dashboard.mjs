@@ -17,6 +17,8 @@ try {
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
   const fake = `
     window.TabDictationBrowser = {
+      async modelStatus(){return {lite:{mb:228,downloaded:!window.removed,loaded:false}}},
+      async deleteModel(id){window.removed=id;return true},
       async prepare() {
         return {
           close() {},
@@ -77,9 +79,19 @@ try {
   assert.ok(await standalone.locator('#speaker-start').isEnabled())
   assert.equal(await standalone.evaluate(()=>!!window.testTrack),false)
   await standalone.locator('#speaker-cancel').click()
+  await standalone.locator('#sleep-config').click()
+  await standalone.locator('#sleep-light').fill('3')
+  await standalone.locator('#sleep-close').click()
   await standalone.locator('#toggle').click()
   await standalone.waitForFunction(()=>document.querySelector('#state').textContent==='仅记录')
-  assert.ok(await standalone.locator('#auto-input').isDisabled())
+  assert.ok(await standalone.locator('#auto-input').isEnabled())
+  await standalone.waitForFunction(()=>document.querySelector('#sleep-status').textContent.includes('浅眠'),null,{timeout:10000})
+  assert.equal(await standalone.evaluate(()=>window.testTrack.readyState),'live')
+  await standalone.locator('#sleep-config').click()
+  await standalone.locator('#sleep-wake').click()
+  assert.equal(await standalone.locator('#sleep-status').textContent(),'')
+  await standalone.locator('#sleep-reset').click()
+  await standalone.locator('#sleep-close').click()
   await standalone.evaluate(()=>fakeSocket.push({type:'log',target:'no-target-1',start:Date.now(),
     text:'仅本页',sentences:['仅本页'],version:1,finalized:1,reason:'no-target',done:true}))
   assert.match(await standalone.locator('#log-list').innerText(),/仅本页/)
@@ -122,13 +134,26 @@ try {
   assert.ok(await page.locator('#asr-enabled').isChecked())
   assert.ok(await page.locator('#asr-enabled').isDisabled())
   assert.ok(await page.locator('#asr-model').isEnabled())
+  await page.locator('#asr-model-trigger').click()
+  const option=page.locator('.model-option:has(input[value="lite"])')
+  const state=await option.locator('input').isChecked()
+  await option.getByText(/228 MB · 已下载 · 未加载/).waitFor()
+  const remove=option.getByRole('button',{name:'删除'})
+  await remove.hover()
+  assert.match(await option.innerText(),/保留勾选.*自动重新下载/)
+  page.once('dialog',dialog=>dialog.accept())
+  await remove.click()
+  await option.getByText(/228 MB · 未下载 · 未加载/).waitFor()
+  assert.equal(await option.locator('input').isChecked(),state)
+  await page.keyboard.press('Escape')
   await page.locator('#capability-trigger').click()
   assert.equal(await page.locator('#capability-list input:disabled').count(),4)
   await page.locator('#capability-script').uncheck()
-  assert.match(await page.locator('#capability-trigger').textContent(),/仅记录/)
+  assert.match(await page.locator('#capability-trigger').textContent(),/关闭/)
   await page.locator('#capability-script').check()
   await page.locator('#capability-trigger').click()
-  for(const id of ['words-rule','name-style','reply-mode','reply-priority','polish-range']){
+  for(const id of ['words-rule','sleep-mode','name-style','reply-mode','reply-priority','polish-range']){
+    if(id==='words-rule')await page.locator('#words-config').click()
     const trigger=page.locator('#'+id+'-trigger'), menu=page.locator('#'+id+'-menu')
     await trigger.click()
     assert.equal(await menu.locator('input').count(),0)
@@ -136,6 +161,7 @@ try {
     assert.equal(await page.locator('#'+id).evaluate(el=>el.selectedIndex),1)
     await trigger.click()
     await menu.locator('[role=option]').first().click()
+    if(id==='words-rule')await page.locator('#words-close').click()
   }
   const asrMenu = page.locator('#asr-model-menu')
   assert.ok(await asrMenu.isHidden())
@@ -170,7 +196,9 @@ try {
   await cam.uncheck()
   assert.ok(!await page.locator('#speaker-filter').isChecked())
   await page.keyboard.press('Escape')
+  await page.locator('#sleep-config').click()
   await page.locator('#wake-filter').check()
+  await page.locator('#sleep-close').click()
   assert.ok(await page.locator('#wake-enabled').isChecked())
   await page.locator('#wake-enabled').uncheck()
   assert.equal(await page.locator('#wake-filter').isChecked(),false)

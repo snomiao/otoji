@@ -109,7 +109,7 @@
       restore.push(()=>{watch.disconnect();button.remove();menu.remove();select.hidden=false})
       sync()
     }
-    for(const id of ['polish-range','words-rule','name-style','reply-mode','reply-priority'])singleChoice(id)
+    for(const id of ['polish-range','words-rule','sleep-mode','name-style','reply-mode','reply-priority'])singleChoice(id)
     // Relocate the live settings only for the lifetime of the modal. The
     // userscript and microphone page retain their original nodes and listeners.
     function bindDialog(id,settings=id) {
@@ -163,7 +163,7 @@
     main.before(nav)
     body.classList.add('td-screen')
     const items = [
-      ['模型','.intro'], ['连接','.guide'], ['热词','#words-rule'],
+      ['模型','.intro'], ['连接','.guide'], ['热词','#words-config'],
       ['润稿','#polish-settings'], ['发送','.send-settings'],
       ['朗读','#reply-mode'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
     ].map(([label,selector]) => {
@@ -174,7 +174,7 @@
       const item = {btn,selector}
       on(btn,'click',() => {
         if (selector==='#reply-mode') return main.querySelector('#reply-config')?.click()
-        if (selector==='#words-rule') return main.querySelector('#words-config')?.click()
+        if (selector==='#words-config') return main.querySelector('#words-config')?.click()
         const panel = item.panel
         if (!panel || panel.hidden) return
         if (!panel.hasAttribute('tabindex')) panel.tabIndex = -1
@@ -234,3 +234,124 @@
   }
   window.TabDictationScreen = {mount}
 })()
+
+// Own only the controls. The audio session decides when each transition is safe.
+window.mountSleep = function mountSleep(document,onChange) {
+  const field = id => document.getElementById('sleep-'+id)
+  const dialog = field('dialog')
+  if (!dialog) return
+  const controller = new AbortController()
+  const listen = (id,type,fn) => field(id).addEventListener(type,fn,{signal:controller.signal})
+  const defaults = {enabled:true,mode:'auto',light:15,deep:300,off:0,vad:'auto',threshold:.5,
+    pre:500,post:200,voice:true,focus:true,click:true,words:'小音小音,Otoji Otoji',tones:true,memory:true}
+  const key = 'otoji.sleep.v1'
+  let values = {...defaults}
+  const browser=document.documentElement.dataset.browser==='true'
+  const get = () => ({...values,
+    off:values.mode==='privacy'?0:values.off,
+    deep:browser?values.deep:0,
+    memory:browser && values.memory
+  })
+  function validate(id,raw) {
+    const input = field(id)
+    const fallback = defaults[id]
+    if (input.type==='checkbox') return typeof raw==='boolean' ? raw : fallback
+    if (input.options) return [...input.options].some(o=>o.value===raw) ? raw : fallback
+    if (id==='words') return raw.split(/[,，、]/).map(w=>w.trim()).filter(Boolean).join(',') || fallback
+    if (raw==='' || !Number.isFinite(Number(raw))) return fallback
+    const step=Number(input.step)
+    const rounded=Math.round(Number(raw)/step)*step
+    return Math.max(Number(input.min),Math.min(Number(input.max),Number(rounded.toFixed(2))))
+  }
+  try {
+    const stored=JSON.parse(localStorage.getItem(key))
+    if (stored) for (const id of Object.keys(defaults)) {
+      if (id!=='words') values[id]=validate(id,stored[id])
+    }
+  } catch { /* Session settings remain available when storage is blocked. */ }
+  function render() {
+    const {mode,enabled}=values
+    const privacy=mode==='privacy', wake=mode==='wake', always=mode==='always'
+    const inactive=!enabled || always
+    for (const [id,value] of Object.entries(values)) {
+      if (typeof value==='boolean') field(id).checked=value
+      else field(id).value=value
+    }
+    field('level').textContent=values.threshold.toFixed(2)
+    field('timers').hidden=inactive
+    field('light-label').textContent=privacy?'关麦':wake?'等待唤醒词':'浅眠'
+    const deep=browser && !privacy && !wake
+    field('deep-row').hidden=!deep
+    field('off-row').hidden=privacy
+    field('timer-hint').hidden=privacy
+    field('timer-hint').textContent='从最后一次说话起算。'+(deep?'深眠和关麦':'关麦')+'填 0 可停用，关麦后需手动开麦。'
+    field('detector').hidden=inactive
+    field('triggers').hidden=inactive||privacy
+    field('voice-row').hidden=field('focus-row').hidden=wake
+    field('words-row').hidden=field('words-hint').hidden=!wake
+    field('memory-row').hidden=inactive||!deep
+    const info={
+      auto:'浅眠时麦克风保持开启，暂停发送音频。'+(deep?'深眠时尝试释放浏览器模型。':''),
+      eco:'缩短静音等待时间。'+(deep?'深眠后需要重新加载模型。':''),
+      always:'开麦期间持续识别，不自动休眠。',
+      privacy:'静音达到设定时长后关闭麦克风。需手动重新开麦。',
+      wake:'请单独说出唤醒词，等唤醒后再说正文。休眠时仍会向所选 ASR 发送音频，按定稿文字匹配，不释放模型。'
+    }
+    field('policy').textContent=enabled?info[mode]:'休眠规则已关闭。勾选主面板的休眠规则后生效。'
+  }
+  function apply() {
+    render()
+    // Never persist the user's private wake phrases.
+    const {words,...settings}=values
+    try {
+      localStorage.setItem(key,JSON.stringify(settings))
+      field('save').textContent='更改立即生效'
+    } catch {
+      field('save').textContent='浏览器存储不可用，设置仅在本页生效'
+    }
+    onChange(get())
+  }
+  for (const id of Object.keys(defaults)) {
+    listen(id,'change',event=>{
+      const input=event.target
+      values[id]=validate(id,input.type==='checkbox'?input.checked:input.value)
+      if (id==='mode' && (values.mode==='auto'||values.mode==='eco')) {
+        values.light=values.mode==='eco'?5:defaults.light
+        values.deep=values.mode==='eco'?60:defaults.deep
+      }
+      apply()
+    })
+  }
+  listen('threshold','input',()=>{field('level').textContent=Number(field('threshold').value).toFixed(2)})
+  listen('config','click',()=>{
+    if (dialog.open) return
+    dialog.showModal()
+    dialog.scrollTop=0
+    field('config').setAttribute('aria-expanded','true')
+  })
+  listen('close','click',()=>dialog.close())
+  listen('dialog','close',()=>field('config').setAttribute('aria-expanded','false'))
+  listen('dialog','click',e=>{
+    if (e.target!==dialog) return
+    const r=dialog.getBoundingClientRect()
+    if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) dialog.close()
+  })
+  listen('wake','click',()=>onChange(get(),'wake'))
+  listen('reset','click',()=>{
+    values={...defaults}
+    field('mode').value=values.mode
+    field('mode').dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  function status(label) {
+    field('status').textContent=label||''
+    field('state').textContent=label||'未休眠'
+    field('wake').hidden=!label
+  }
+  render()
+  status('')
+  return {get,status,destroy(){
+    controller.abort()
+    if (dialog.open) dialog.close()
+    field('config').setAttribute('aria-expanded','false')
+  }}
+}
