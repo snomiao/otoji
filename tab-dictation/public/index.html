@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f6f1">
-  <title>随页听写 · Tab Dictation</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23122f2b'/%3E%3Cpath d='M7 14v4m6-10v16m6-13v10m6-7v4' stroke='%23bbf6c3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <title>OTOJI · 随页听写</title>
+  <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
   <script defer src="./install.js"></script>
+  <script defer src="./locations.js"></script>
+  <script defer src="./latency.js"></script>
   <script defer src="./polish.js"></script>
   <link rel="stylesheet" href="./reading.css">
   <script defer src="./reading.js"></script>
@@ -20,23 +22,54 @@
 </head>
 <body data-mode="off">
   <header>
-    <h1 class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#153731"/><path d="M8 16v4m6-11v18m7-15v12m7-8v4" stroke="#bdf5c6" stroke-width="3" stroke-linecap="round"/></svg>随页听写</h1>
+    <h1 class="brand"><img src="./icon-512.png" width="36" height="36" alt="">OTOJI</h1>
     <span class="local">
       <span class="signal-path" aria-label="听写路径">
         浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
         → <span id="polish-path">未开启润稿</span>
         <br><span id="speaker-path">声纹筛选已关</span> → <span id="write-path">其他标签页的输入框</span>
       </span>
-      <button type="button" id="refresh-app" hidden>刷新以更新</button>
       <button type="button" id="install-app" hidden>安装应用</button>
     </span>
   </header>
   <dialog id="install-help" aria-labelledby="install-title" data-no-dictation>
-    <h2 id="install-title">安装随页听写</h2>
+    <h2 id="install-title">安装 OTOJI</h2>
     <p>在 Chrome 或 Edge 的浏览器菜单中，选择“安装应用”或“将网页安装为应用”。</p>
     <p>在 iPhone 或 iPad 上，用 Safari 打开此页，轻点“分享”，再选择“添加到主屏幕”。</p>
     <p>安装后仍需连接服务。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
     <form method="dialog"><button type="submit" autofocus>知道了</button></form>
+  </dialog>
+  <dialog id="provider-dialog" aria-labelledby="provider-title" data-no-dictation data-no-reading>
+    <h2 id="provider-title">自定义 API</h2>
+    <p id="provider-warning"></p>
+    <label>完整 HTTPS 地址<input type="url" autocomplete="off" id="provider-url" spellcheck="false"></label>
+    <label>模型名称<input type="text" autocomplete="off" id="provider-model" spellcheck="false" maxlength="128"></label>
+    <label>API 密钥<input type="password" id="provider-key" autocomplete="new-password" maxlength="2048"></label>
+    <p>请只使用可信服务，可能产生费用。密钥仅留在本次页面内存中，关麦时清除。浏览器需要接口允许跨域请求。</p>
+    <label class="switch"><input type="checkbox" id="provider-consent" autocomplete="off">我同意将上述数据发送给此服务</label>
+    <p id="provider-error" role="alert"></p>
+    <div><button type="button" id="provider-cancel">取消</button><button type="button" id="provider-apply">确认使用</button></div>
+  </dialog>
+  <dialog id="speaker-dialog" aria-labelledby="speaker-title" aria-describedby="speaker-info" data-no-dictation data-no-reading>
+    <h2 id="speaker-title">录制声纹 · CAM++</h2>
+    <p id="speaker-info">请戴好耳机，在安静的环境下录音。先保持安静 1 秒，看到提示后单独朗读 6 秒。</p>
+    <blockquote>今天我在这里测试语音听写。我会用平时说话的音量和语速，清楚地读完这段话。</blockquote>
+    <progress id="speaker-progress" max="300" value="0" aria-label="声纹录音进度"></progress>
+    <p id="speaker-step" role="status"></p>
+    <small id="speaker-privacy"></small>
+    <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
+  </dialog>
+  <dialog id="wake-dialog" aria-labelledby="wake-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="wake-title">指名投送</h2>
+      <button type="button" id="wake-close" autofocus>关闭</button>
+    </div>
+  </dialog>
+  <dialog id="adapter-dialog" aria-labelledby="adapter-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="adapter-title">语音指令</h2>
+      <button type="button" id="adapter-close" autofocus>关闭</button>
+    </div>
   </dialog>
   <main>
     <div class="intro">
@@ -44,7 +77,7 @@
       <div class="pipeline" data-no-dictation data-no-reading>
         <div class="step">
           <label><small>1</small><input type="checkbox" id="wake-filter" autocomplete="off">唤醒词</label>
-          <select aria-label="唤醒词检测" disabled><option>ASR 定稿匹配 · 仅唤醒词投递</option></select>
+          <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
         </div>
         <div id="asr-picker" class="step" hidden>
           <label title="听写必须开启语音识别"><small>2</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
@@ -53,20 +86,20 @@
             <option value="qwen">Qwen3-ASR 0.6B</option>
             <option value="lite">SenseVoice Small</option>
           </select>
-          <span id="asr-note" aria-live="polite"></span>
+          <button type="button" id="asr-help" aria-label="模型下载与内存说明" aria-controls="asr-note" aria-expanded="false"><b>?</b></button>
+          <span id="asr-note" hidden></span>
         </div>
         <div class="step">
           <label><small>2b</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
-          <select aria-label="声纹模型" disabled><option>CAM++ · 仅我的声音（实验）</option></select>
+          <select id="speaker-model" aria-label="声纹模型"><option value="auto">自动 · CAM++</option><option value="campp">CAM++ · 中英</option></select>
+          <button id="speaker-record" type="button" aria-haspopup="dialog" aria-controls="speaker-dialog">录音</button>
         </div>
-        <p id="speaker-info" hidden>开麦后请单独连续说 6 秒。首次下载约 28 MB，关麦后清除声纹。短句、重叠语音和回放可能误判。</p>
         <div id="polish-picker" class="step" hidden>
           <label><small>3</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
           <select id="polish-model" aria-label="润稿模型" aria-describedby="polish-model-info">
             <option value="auto">自动</option>
             <option value="api">API · DeepSeek V4.1 Flash</option>
           </select>
-          <button id="polish-refresh" type="button" aria-label="刷新本机模型列表" hidden>刷新</button>
           <input type="checkbox" hidden id="polish-context" autocomplete="off" checked>
           <label for="polish-range"><small>3b</small>润稿范围</label>
           <select id="polish-range" aria-label="润稿范围">
@@ -77,15 +110,39 @@
           <span id="polish-model-info" role="status"></span>
           <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
         </div>
-        <div class="step">
-          <label><small>4</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
-          <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off"> 毫秒断句</label>
+        <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
+          <div class="delivery-cell">
+            <label><small>4a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
+            <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
+          </div>
+          <div class="delivery-cell">
+            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
+            <label><input id="command-speak" type="checkbox" autocomplete="off">播报确认口令</label>
+          </div>
         </div>
-        <div class="step">
-          <label><small>4b</small><input id="local-polish" type="checkbox" autocomplete="off">自动发送</label>
-          <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off"> 毫秒</label>
+        <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
+          <div class="delivery-cell">
+            <label><small>4b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
+            <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
+          </div>
+          <div class="delivery-cell">
+            <label><small>4b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
+          </div>
         </div>
-        <p id="delivery-note">自动发送仅用于已锁定的聊天框。新语音或待写入内容会重新计时。</p>
+        <p id="delivery-focus"><span class="step-index">4c</span> · 普通听写需要输入框获得焦点。手动锁定或指名投送时，使用指定的输入框。</p>
+        <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
+          <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
+          <label><small>4c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
+          <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
+          <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
+        </div>
+        <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
+        <hr class="reply-divider">
+        <div class="step" id="reply-step">
+          <label><small>5a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
+          <button type="button" id="reply-config" aria-controls="reading-settings">配置朗读</button>
+        </div>
+        <div id="latency"></div>
       </div>
       <label class="switch route-sound" data-no-dictation>
         <input type="checkbox" id="focus-time" autocomplete="off" checked>按说话时的焦点写回
@@ -236,6 +293,6 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="identity">OTOJI.org v1.18.0</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.0</span><button type="button" id="refresh-app" hidden>立即更新</button><span>音频不存盘，跳过密码和支付栏。</span></footer>
 </body>
 </html>

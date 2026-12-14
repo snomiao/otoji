@@ -1,6 +1,6 @@
 {
-  "name": "音字 · Otoji",
-  "short_name": "音字",
+  "name": "OTOJI · 随页听写",
+  "short_name": "OTOJI",
   "description": "保持麦克风页面打开，在其他网页的输入框中听写。",
   "lang": "zh-Hans",
   "start_url": "./",
