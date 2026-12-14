@@ -148,6 +148,8 @@ test("production emits only the static allowlist, with no development grants or 
   assert.ok(assets["index.html"].includes('data-browser="true"'));
   assert.match(page, /id="speaker-model"[\s\S]*?id="speaker-record"[\s\S]*?aria-controls="speaker-dialog"/);
   assert.match(page, /id="provider-consent" autocomplete="off">/);
+  assert.match(assets["dictation/locations.js"], /model-trigger/);
+  assert.match(assets["dictation/screen.css"], /\.model-menu/);
   const stages = ["wake-filter","asr-enabled","speaker-filter","polish-enabled","polish-range","auto-input","local-polish"];
   let previous = -1;
   for (const id of stages) {
