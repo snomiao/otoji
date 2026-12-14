@@ -203,3 +203,19 @@ body.td-screen.td-short { --gap: 5px; }
   .td-screen .local { display:contents; }
   .signal-path { order:2; flex-basis:100%; font-size:11px; }
 }
+.td-screen :is(#asr-picker,#polish-picker,.model-row):not([hidden]) {
+  display:grid; grid-template-columns: 7em minmax(0,1fr) auto; gap:4px 6px;
+  align-items:center; margin:6px 0; padding:0; border:0; font-size:13px;
+}
+.td-screen .intro .model-toggle { display:flex; align-items:center; gap:6px; font-weight:600; color:#21483b; }
+.model-toggle input { margin:0; width:16px; height:16px; accent-color:#1d6551; }
+.td-screen .intro :is(#asr-model,#polish-model,.model-row select) {
+  min-width:0; width:100%; font-size:13px; padding:6px; border:1px solid #c5d5cb;
+  border-radius:8px; background:#fff; color:#153d32; text-overflow:ellipsis;
+}
+.td-screen :is(#asr-model,.model-row select) { grid-column:2/-1; }
+.model-row select:disabled { opacity:1; background:#f5f7f4; }
+.td-screen :is(#asr-note,#polish-model-info,#polish-local-controls,#polish-picker .switch) {
+  grid-column:1/-1; font-size:12px;
+}
+#polish-offline-toggle[hidden] { display:none; }

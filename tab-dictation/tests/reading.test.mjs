@@ -22,7 +22,11 @@ function fixture() {
   const voices = [{name:'Remote',localService:false,lang:'en',voiceURI:'remote'}]
   synth.getVoices = () => voices
   synth.speak = u => played.push(u)
-  synth.cancel = () => {}
+  const actions = []
+  synth.paused = false
+  synth.pause = () => { actions.push('pause'); synth.paused = true }
+  synth.resume = () => { actions.push('resume'); synth.paused = false }
+  synth.cancel = () => { actions.push('cancel') }
   const window = {speechSynthesis:synth,SpeechSynthesisUtterance:class { constructor(text){this.text=text} }}
   const ac = new AbortController()
   const storage = new Map()
@@ -41,7 +45,7 @@ function fixture() {
   assert.equal(config.enabled,false)
   get('enabled').checked = true
   get('enabled').dispatchEvent(new Event('change'))
-  return {get,emit,local,api,ac,played,storage,get config(){return config}}
+  return {get,emit,local,api,ac,played,storage,synth,actions,get config(){return config}}
 }
 const origin = 'https://example.test'
 test('speech queue uses device voices, skips stale completions and stops with mic',()=>{
@@ -69,6 +73,84 @@ test('speech queue uses device voices, skips stale completions and stops with mi
   assert.equal(h.played.length,3)
   assert.equal(h.config.enabled,false)
 })
+test('microphone speech pauses once per edge and resumes the same native utterance',()=>{
+  const h = fixture()
+  h.local()
+  const read = text=>h.emit('read',{origin,id:'manual-1',text})
+  h.api.activity(true)
+  read('first')
+  assert.equal(h.played.length,0)
+  assert.deepEqual(h.actions,[])
+  h.api.activity(false)
+  const first = h.played[0]
+  h.api.activity(true)
+  h.api.activity(true)
+  first.onstart()
+  read('next')
+  assert.match(h.get('status').textContent,/暂停/)
+  assert.deepEqual(h.actions,['pause'])
+  h.api.activity(false)
+  h.api.activity(false)
+  assert.deepEqual(h.actions,['pause','resume'])
+  assert.equal(h.played.length,1)
+  assert.equal(h.played[0],first)
+  first.onend()
+  assert.equal(h.played[1].text,'next')
+  h.api.activity(true)
+  read('last')
+  h.played[1].onend()
+  assert.equal(h.played.length,2)
+  h.api.activity(false)
+  assert.deepEqual(h.played.map(u=>u.text),['first','next','last'])
+})
+
+test('skipping a paused utterance waits for silence and ignores stale native events',()=>{
+  const h = fixture()
+  h.local()
+  for (const text of ['skip','keep']) h.emit('read',{origin,id:'manual-1',text})
+  h.api.activity(true)
+  h.get('skip').onclick()
+  h.played[0].onend()
+  h.played[0].onstart()
+  assert.equal(h.played.length,1)
+  h.api.activity(false)
+  assert.deepEqual(h.played.map(u=>u.text),['skip','keep'])
+  assert.equal(h.synth.paused,false)
+  h.synth.paused = true
+  const before = h.actions.length
+  h.api.activity(true)
+  h.api.activity(false)
+  assert.equal(h.actions.length,before)
+})
+
+for (const action of ['clear','disable','stop','abort']) {
+  test(action + ' while paused discards pending speech and releases only our native pause',()=>{
+    const h = fixture()
+    h.local()
+    const read = text => h.emit('read',{origin,id:'manual-1',text})
+    read('current')
+    read('pending')
+    h.api.activity(true)
+    if (action === 'clear') h.get('clear').onclick()
+    if (action === 'disable') {
+      h.get('enabled').checked = false
+      h.get('enabled').dispatchEvent(new Event('change'))
+    }
+    if (action === 'stop') h.api.stop()
+    if (action === 'abort') h.ac.abort()
+    assert.deepEqual(h.actions,['pause','cancel','resume'])
+    const before = h.actions.length
+    h.api.activity(false)
+    h.played[0].onend()
+    assert.equal(h.actions.length,before)
+    assert.equal(h.played.length,1)
+    if (action === 'stop') {
+      h.api.start()
+      read('new')
+      assert.deepEqual(h.played.map(u=>u.text),['current','new'])
+    }
+  })
+}
 test('picker requires confirmation and automatic messages match the exact site and rule',()=>{
   const h=fixture()
   h.local()

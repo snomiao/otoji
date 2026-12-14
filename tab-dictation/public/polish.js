@@ -281,6 +281,7 @@
     marker.hidden = true
     let offlineToggle, offline = false
     const field = id => document.getElementById?.(id)
+    const localCheck = field('polish-enabled'), cloudCheck = field('cloud-enabled')
     const picker = field('polish-picker'), model = field('polish-model')
     const context = field('polish-context'), reload = field('polish-refresh')
     const modelInfo = field('polish-model-info'), localStatus = field('polish-local-status')
@@ -349,6 +350,7 @@
       offlineToggle = build('button',field('polish-local-controls') || build('div',form,'polish-fields'),'','开启本机润稿')
       offlineToggle.id = 'polish-offline-toggle'
       offlineToggle.type = 'button'
+      offlineToggle.hidden = !!localCheck
       build('h3',form,'polish-info','云端 · DeepSeek')
     }
     build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和同源最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。协议、域名、端口相同的标签页共享润稿历史。同音候选优先。生效前的语音、未投递的语音和自定义词表不会上传。')
@@ -478,6 +480,14 @@
     function reflect() {
       route()
       const active = !!agent
+      if (localCheck) {
+        localCheck.checked = offline
+        localCheck.disabled = !available || active && !offline
+      }
+      if (cloudCheck) {
+        cloudCheck.checked = active && !offline
+        cloudCheck.disabled = offline
+      }
       marker.hidden = !active
       marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
       status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · 按来源共享' : '已关闭'
@@ -516,7 +526,7 @@
       reflect()
     }
 
-    offlineToggle?.addEventListener('click',event => {
+    function toggleLocal(event) {
       if (!event.isTrusted || (agent && !offline)) return
       if (offline) return disable()
       rewrite.checked = false
@@ -524,6 +534,26 @@
       offline = true
       agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
+      reflect()
+    }
+    offlineToggle?.addEventListener('click',toggleLocal,{signal:lifetime.signal})
+    if (available) localCheck?.addEventListener('change',event=>{
+      if (event.isTrusted && localCheck.checked !== offline) toggleLocal(event)
+      reflect()
+    },{signal:lifetime.signal})
+    cloudCheck?.addEventListener('change',event=>{
+      if (event.isTrusted && !offline) {
+        if (agent && !cloudCheck.checked) return disable()
+        if (!agent && cloudCheck.checked) {
+          // Consent always stays beside the disclosure and credentials.
+          form.open = true
+          url.focus()
+          form.scrollIntoView({block:'nearest'})
+          notice.textContent = '请确认发送范围，填写 Worker 地址和口令后点开启。'
+          cloudCheck.checked = false
+          return
+        }
+      }
       reflect()
     },{signal:lifetime.signal})
 

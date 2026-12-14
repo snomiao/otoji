@@ -8,6 +8,7 @@
     let prefs
     try { prefs = JSON.parse(localStorage.getItem(key)) } catch {}
     let running = false, voices = [], current = null
+    let speaking = false, pausedByUs = false
     const queue = []
     function exact(value) {
       try {
@@ -62,7 +63,7 @@
     const clear = button(controls,'清空队列','clear',() => cancel(true))
     const status = add(root,'p','','status')
     status.setAttribute('role','status')
-    add(root,'p','仅使用本机声音。可用脚本菜单选择区域，或在唤醒词模式下选中文字，说「Otoji Otoji 绑定选区朗读 over」或「小音小音绑定选区朗读完畢」。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。建议佩戴耳机，避免麦克风收录朗读声。')
+    add(root,'p','仅使用本机声音。你说话时自动暂停，停下后继续。可用脚本菜单选择区域，或在唤醒词模式下选中文字，说「Otoji Otoji 绑定选区朗读 over」或「小音小音绑定选区朗读完畢」。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。建议佩戴耳机，避免麦克风收录朗读声。')
     const list = add(root,'div','','rules')
     const form = add(root,'form','','form')
     const site = add(add(form,'label','网站来源'),'input','','origin')
@@ -89,16 +90,47 @@
       status.textContent = !supported ? '此浏览器不支持语音朗读。' :
         !voices.length ? '未找到本机声音，请在系统中安装语音包。' :
         !toggle.checked ? '朗读已关闭' : !running ? '开启麦克风后开始监听' :
+        speaking && (current || queue.length) ? '检测到说话，已暂停朗读 · 等待 ' + queue.length + ' 条' :
         current ? '正在朗读 · ' + current.origin + ' · 等待 ' + queue.length + ' 条' : '等待朗读'
     }
+    // Keep the current utterance in the native queue. Re-enqueuing would
+    // repeat its spoken prefix, and pause/resume affect the entire synthesizer.
+    function pause() {
+      if (!current || synth.paused) return
+      try {
+        pausedByUs = true
+        synth.pause()
+      } catch {
+        pausedByUs = false
+        note.textContent = '此浏览器无法暂停当前朗读。'
+      }
+    }
+    function resume() {
+      if (!pausedByUs) return
+      pausedByUs = false
+      try { synth.resume() }
+      catch { note.textContent = '无法继续朗读，请检查系统声音和播放权限。' }
+    }
+    function activity(voice) {
+      if (!running || signal.aborted || speaking === voice) return
+      speaking = voice
+      if (!enabled()) return
+      if (speaking) pause()
+      else resume()
+      next()
+    }
     function next() {
-      if (!enabled() || current || !queue.length) return display()
+      if (!enabled() || speaking || current || !queue.length) return display()
       const item = queue.shift()
       const u = new SpeechSynthesisUtterance(item.text)
       const lang = /[ぁ-ヿ]/.test(item.text) ? 'ja' : /[一-鿿]/.test(item.text) ? 'zh' : 'en'
       u.voice = voices.find(v=>v.voiceURI === choice) || voices.find(v=>v.lang.startsWith(lang)) || voices[0]
       u.lang = u.voice.lang
       current = {origin:item.origin, utterance:u}
+      // A speech edge may arrive between speak() and native playback.
+      u.onstart = () => {
+        if (current?.utterance === u && speaking && synth.paused === false) pause()
+      }
       u.onend = u.onerror = event => {
         if (current?.utterance !== u) return
         if (event?.type === 'error') note.textContent = '朗读失败，请检查系统声音和播放权限。'
@@ -114,6 +146,9 @@
         current = null
         synth.cancel()
       }
+      // Some engines keep their global paused flag even after cancellation.
+      if (synth?.paused === false) pausedByUs = false
+      else resume()
       next()
     }
     function updateVoices() {
@@ -198,11 +233,11 @@
     on(voice,'change',() => { choice = voice.value; save() })
     if (supported) on(synth,'voiceschanged',updateVoices)
     on(document,'tab-dictation:reading-ready',publish)
-    function stop() { running = false; cancel(true); publish() }
+    function stop() { running = speaking = false; cancel(true); publish() }
     signal.addEventListener('abort',stop,{once:true})
     draw()
     updateVoices()
-    return { start() { running = true; updateVoices() }, stop }
+    return { start() { running = true; updateVoices() }, activity, stop }
   }
   window.TabDictationReading = {mount}
 })()
