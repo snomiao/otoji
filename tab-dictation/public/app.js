@@ -552,6 +552,8 @@
           page === undefined || (typeof page === 'string' && page.length === 32 && row.page === page)) : []
         const texts=rows.map(r=>r.text).filter(t=>t && !t.includes(body.text)).slice(-4)
         const context=includeContext ? [...new Set([...body.context,...(rows.at(-1)?.words||[])])].slice(0,32) : []
+        const models=locations?.allowed?.('polish')
+        if(payload.model==='auto' && models?.length>1)payload.models=models
         const packet={type:'local-polish',id,body:{...payload,context,recent:texts,history:includeContext ? body.history.slice(-2) : []}}
         const bytes = new TextEncoder()
         // Keep control messages within the same 4096-byte ceiling as audio.
@@ -891,6 +893,7 @@
     function syncRoutes(reset=false) {
       const enabled=!!wake?.checked
       if (wakeFilter) wakeFilter.checked=enabled
+      locations?.refresh()
       if (echoCommand) echoCommand.disabled=!commands?.checked
       if (speakCommand) {
         speakCommand.disabled=!commands?.checked
@@ -1075,11 +1078,14 @@
     function resolveChoice() {
       if (locations?.apiOnly('asr')) return 'byok'
       if (choice!=='auto') return choice
-      const candidates=paths().filter(p=>p.mode!=='byok'||(writing()&&!wake?.checked))
+      const allowed=locations?.allowed?.('asr')
+      const candidates=paths().filter(p=>(!allowed||allowed.includes(p.mode)) &&
+        (p.mode!=='byok'||(writing()&&!wake?.checked)))
       const best=latency?.best(candidates.map(p=>p.id))
       const fast=candidates.find(p=>p.id===best)?.mode
-      if (fast==='qwen' && lowMemory) return 'lite'
-      return fast || 'auto'
+      const local=candidates.filter(p=>p.mode!=='byok')
+      if (fast==='qwen' && lowMemory && local.some(p=>p.mode==='lite')) return 'lite'
+      return fast || (local.length===1 ? local[0].mode : 'auto')
     }
 
     function preferences() {
@@ -1114,7 +1120,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.0', latestLoader = '1.4.2'
+    const latestClient = '1.19.1', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

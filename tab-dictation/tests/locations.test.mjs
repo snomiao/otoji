@@ -97,11 +97,11 @@ test('cross-location selection requires a trusted action, compatible URL and sep
 
 test('remount cleans the old location controls and keeps a single navigation listener',()=>{
   const h=fixture('https://host.test/dictation/')
-  assert.equal(h.rows.length,2)
+  assert.equal(h.rows.length,1)
   h.signal.abort()
   assert.equal(h.rows.length,0)
   h.mount()
-  assert.equal(h.rows.length,2)
+  assert.equal(h.rows.length,1)
   h.approve()
   h.select.pick('browser')
   assert.deepEqual(h.opened,[['https://otoji.org/dictation/','_blank','noopener,noreferrer']])

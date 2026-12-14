@@ -92,9 +92,15 @@ def _sentence(text, limit):
 
 
 def _input(body):
-    if (not isinstance(body, dict) or set(body) - {"model", "recent"} != {"text", "context", "history"}
+    if (not isinstance(body, dict) or set(body) - {"model", "models", "recent"} != {"text", "context", "history"}
             or body.get("model", "auto") not in ("auto", *MODELS)):
         raise ValueError()
+    if "models" in body:
+        models = body["models"]
+        if (not isinstance(models, list) or not 1 <= len(models) <= len(MODELS)
+                or not all(isinstance(name, str) and name in MODELS for name in models)
+                or body.get("model", "auto") != "auto"):
+            raise ValueError()
     text, hints, history = body["text"], body["context"], body["history"]
     recent = body.get("recent", [])
     if (not _sentence(text, 512) or not isinstance(hints, list) or len(hints) > 32
@@ -160,6 +166,8 @@ def suggest(body, sample):
         limited = False
         for installed in available_models():
             name, size = installed["name"], installed["size"]
+            if name not in body.get("models", MODELS):
+                continue
             if choice != "auto" and choice != name:
                 continue
             if not _fits(sample, size):

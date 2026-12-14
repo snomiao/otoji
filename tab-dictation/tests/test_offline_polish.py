@@ -57,6 +57,14 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(json.loads(request["messages"][1]["content"]), BODY)
         self.assertEqual(self.conn.return_value.close.call_count, 3)
 
+    def test_auto_only_uses_checked_local_models(self):
+        self.responses = [{"models": [tag(BIG), tag(SMALL)]}, info(SMALL), chat(SMALL)]
+        self.assertEqual(suggest({**BODY, "models": [SMALL]}, sample)["model"], SMALL)
+        self.assertEqual(json.loads(self.calls[1].args[2]), {"model": SMALL})
+        for invalid in ([], ["cloud"], SMALL, [1]):
+            self.assertIn("error", suggest({**BODY, "models": invalid}, sample))
+        self.assertEqual(len(self.calls), 3)
+
     def test_no_chat_for_remote_or_untrusted_metadata(self):
         for model in [{**tag(BIG), "remote_host": "cloud"}, {**tag(BIG), "name": BIG+"-cloud"},
                       {**tag(BIG), "model": "other"}, tag(BIG, 1)]:
