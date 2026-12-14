@@ -948,6 +948,25 @@
         }).catch(()=>{if(valid()) $('wake-status').textContent='唤醒检测服务不可用，本句已跳过。'})
       }
     }
+    const capabilities=$('capabilities'),capTrigger=$('capability-trigger'),capList=$('capability-list')
+    if (capabilities && capTrigger && capList) {
+      function showCapabilities(open) {
+        capList.hidden=!open
+        capTrigger.setAttribute('aria-expanded',String(open))
+      }
+      listen(capTrigger,'click',()=>showCapabilities(capList.hidden))
+      listen(capabilities,'keydown',event=>{
+        if(event.key==='Escape' && !capList.hidden) {
+          showCapabilities(false)
+          capTrigger.focus()
+        }
+      })
+      listen(document,'pointerdown',event=>{
+        if (!capList.hidden && !capabilities.contains(event.target)) showCapabilities(false)
+      })
+      for(const btn of [$('connection-status'),$('capability-script')])
+        if(btn)listen(btn,'click',()=>showCapabilities(false))
+    }
     const nameStyle=$('name-style'), namingHelp=$('naming-help')
     if (nameStyle) {
       try {
@@ -1249,8 +1268,8 @@
         input.disabled = !standalone() && clientUpdate
       }
       const hint = $('connect-hint')
-      if (hint) hint.textContent = !ready ? '安装并启用用户脚本后，4、5 区设置才会生效。' :
-        standalone() ? '脚本已连接，重新开麦后 4、5 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
+      if (hint) hint.textContent = !ready ? '5、6 区需要收发连接。请安装并启用 Userscript。' :
+        standalone() ? '脚本已连接，重新开麦后 5、6 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
       const popup = $('connect-popup')
       if (popup) popup.dataset.ready = String(ready)
       reflectInput()

@@ -539,8 +539,8 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   // command fragments (even malformed ones) to a pending dictation.
   const shortcutHead = /^小音小[输輸]入框/u
   function commandHead(word,line,mayInterrupt,msg,draft) {
-    // 4a owns the entire double wake phrase, even if ASR finalized it
-    // alongside or across fragments of an unfinished 4b message. A custom
+    // 5a owns the entire double wake phrase, even if ASR finalized it
+    // alongside or across fragments of an unfinished 5b message. A custom
     // English name adds an alias. The built-in Otoji stays reserved.
     const double = new RegExp('(?<![a-z0-9])(' + word + '|Otoji)[\\s，。！？、,.!?:：；;]*\\1\\b|小音[\\s，。！？、,.!?:：；;]*小音','iu')
     const head = double.exec(line)
@@ -703,7 +703,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       draw()
       return status('已绑定 ' + name)
     }
-    // 4b can receive only text not claimed by a command above.
+    // 5b can receive only text not claimed by a command above.
     if (!namedOn()) { composing = null; return }
     let body = raw.trim()
     if (!composing) {
