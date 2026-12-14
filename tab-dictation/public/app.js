@@ -993,7 +993,7 @@
     function reflectRule(fromCheckbox = false) {
       if (!level || !local) return
       if (fromCheckbox && [1,2].includes(rule())) level.value = local.checked ? '2' : '1'
-      local.disabled = !writing() || !!wake?.checked || !!current?.externalAudio || !!suggestionsOnly() ||
+      local.disabled = (!standalone() && !writing()) || !!wake?.checked || !!current?.externalAudio || !!suggestionsOnly() ||
         (scriptReady() && document.documentElement.dataset.tabDictationAuto !== '1')
       if (local.disabled) local.checked = false
       else if ([1,2].includes(rule())) local.checked = rule() === 2
@@ -1016,7 +1016,7 @@
     function reflectInput() {
       const enabled = writing() || !!wake?.checked
       for (const field of [level,focusTime,wake,wakeFilter]) if (field) field.disabled = !enabled || !!current?.externalAudio
-      for (const field of [commands,named]) if (field) field.disabled=standalone() || !!current?.externalAudio
+      for (const field of [commands,named]) if (field) field.disabled=!!current?.externalAudio
       syncRoutes()
       if (!enabled) {
         if (wake) wake.checked = false
@@ -1069,7 +1069,7 @@
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
           autoInput:writing() || !!wake?.checked, focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          wake:!!(key && wake?.checked), sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
+          wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -1142,7 +1142,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.4', latestLoader = '1.4.2'
+    const latestClient = '1.19.5', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1165,12 +1165,14 @@
       const data = document.documentElement.dataset
       const clientUpdate = showVersion($('script-version'), '用户脚本', data.tabDictationVersion, latestClient, ready || legacy)
       if (input && !current?.externalAudio) {
-        input.checked = !standalone() && history.autoInput !== false
-        input.disabled = standalone() || clientUpdate
+        input.checked = history.autoInput !== false
+        input.disabled = !standalone() && clientUpdate
       }
-      if (standalone()) {
-        for (const field of [wake,wakeFilter,commands,named]) if (field) field.checked=false
-      }
+      const hint = $('connect-hint')
+      if (hint) hint.textContent = !ready ? '安装并启用用户脚本后，4、5 区设置才会生效。' :
+        standalone() ? '脚本已连接，重新开麦后 4、5 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
+      const popup = $('connect-popup')
+      if (popup) popup.dataset.ready = String(ready)
       reflectInput()
       if (input && ready && clientUpdate && !standalone()) {
         input.disabled = true
@@ -1497,7 +1499,7 @@
             return
           }
           if (!inBrowser && msg.type === 'model-error') {
-            if (msg.lowMemory) return fail('可用内存不足，已暂停加载。请释放内存或选择轻量模型。')
+            if (msg.lowMemory) return fail('识别服务器（'+location.hostname+'）可用内存不足，已暂停加载。请选自动或轻量模型，或释放服务器内存。')
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
@@ -1526,7 +1528,7 @@
               }))
             }
             if (s.key) latency?.log(msg)
-            if (s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
+            if (!s.standalone && s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
             if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
               document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                 detail:JSON.stringify({target:msg.target, version:msg.version})
@@ -1535,7 +1537,7 @@
             return
           }
           if (msg.type === 'status') {
-            if (!writing() && !wake?.checked) {
+            if (s.standalone || (!writing() && !wake?.checked)) {
               s.target = undefined
               setMode('listening','仅记录',s.standalone ? journalTip : '自动输入已关闭。')
               return

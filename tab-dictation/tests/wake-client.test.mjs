@@ -56,7 +56,7 @@ function fixture({wakeSend=false}={}) {
   const log = (sentences,overrides={})=>hub.doc.dispatchEvent(new CustomEvent('tab-dictation:wake-log',
     {detail:JSON.stringify({target:'target',tab:'first',page:'firstpage',field:'textarea',start:1,
       sentences,finalized:sentences.length,...overrides})}))
-  return {hub,first,second,log,sent,boxes,disable(){live.wake=false; [hub,first,second].forEach(tab=>tab.sync())}}
+  return {hub,first,second,log,sent,boxes,live,disable(){live.wake=false; [hub,first,second].forEach(tab=>tab.sync())}}
 }
 
 test('cross-tab wake phrases consume finalized sentences once, without plaintext storage or a send',async()=>{
@@ -377,4 +377,27 @@ test('page exit, replaced element and manual unbind revoke exactly once',async()
     assert.deepEqual(hub.ui.cues,['disconnect'],cause)
     assert.equal(hub.ui.bindings.textContent,'其他')
   }
+})
+
+test('named routing assigns four Han characters per eligible editor and respects removal',async()=>{
+  const {first,hub,live,log}=fixture()
+  const another={...first.el}, secret={...first.el,private:true}
+  first.doc.querySelectorAll=()=>[first.el,another,secret]
+  first.sync()
+  await sleep(5)
+  assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+  live.autoNames=true
+  first.sync()
+  await sleep(15)
+  const names=hub.ui.bindings.textContent.split('、')
+  assert.equal(new Set(names).size,2)
+  for(const name of names)assert.match(name,/^\p{Script=Han}{4}$/u)
+  log([names[1]+'，你好，完毕。'])
+  await sleep(10)
+  assert.equal(another.value,'draft你好')
+  assert.equal(first.el.value,'draft')
+  await first.sync.manage('unbind',names[0])
+  first.sync()
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,names[1])
 })

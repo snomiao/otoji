@@ -110,6 +110,10 @@
           <span id="polish-model-info" role="status"></span>
           <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
         </div>
+        <div class="guide connect-row">
+          <button type="button" popovertarget="connect-popup">连接网页 <span id="installed" data-ready="false">等待安装</span></button>
+          <span id="connect-hint" role="status">安装并启用用户脚本后，4、5 区设置才会生效。</span>
+        </div>
         <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
           <div class="delivery-cell">
             <label><small>4a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
@@ -169,22 +173,7 @@
           <p id="detail">可直接开麦记录，跨网页输入需安装用户脚本。</p>
         </div>
       </section>
-      <section class="guide" aria-labelledby="guide-title">
-        <div class="line">
-          <h2 id="guide-title">连接网页</h2>
-          <span id="installed" data-ready="false">等待安装</span>
-        </div>
-        <div class="script-versions" aria-live="polite">
-          <div id="script-version"></div>
-          <div id="loader-version" hidden></div>
-        </div>
-        <p class="setup-tip">先启用 Tampermonkey 或 Violentmonkey，再安装脚本。</p>
-        <div class="installs">
-          <a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
-          <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a>
-        </div>
-        <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
-      </section>
+
     </div>
     <section class="try log-panel" aria-labelledby="log-title" data-no-dictation>
       <div class="line">
@@ -236,7 +225,7 @@
       <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
-      <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+      <p class="hint">开启指名投送后，可见输入框自动获得四字名。悬停可改名或解绑。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
       <div class="line wake-chat-head">
         <h3 id="wake-chat-title">语音命令</h3>
         <button type="button" id="wake-chat-clear">清空对话</button>
@@ -293,7 +282,23 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="identity">OTOJI.org v1.19.4</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+      <section id="connect-popup" class="guide" popover data-no-dictation data-no-reading aria-labelledby="guide-title">
+        <div class="line">
+          <h2 id="guide-title">连接网页</h2>
+          <button type="button" popovertarget="connect-popup" popovertargetaction="hide">关闭</button>
+        </div>
+        <div class="script-versions" aria-live="polite">
+          <div id="script-version"></div>
+          <div id="loader-version" hidden></div>
+        </div>
+        <p class="setup-tip">先启用 Tampermonkey 或 Violentmonkey，再安装脚本。</p>
+        <div class="installs">
+          <a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
+          <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a>
+        </div>
+        <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
+      </section>
+  <footer><span id="identity">OTOJI.org v1.19.5</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
