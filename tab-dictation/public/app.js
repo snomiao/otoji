@@ -1064,7 +1064,7 @@
     })
 
     function announce(key, old = '') {
-      if (current?.standalone) return
+      if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
@@ -1142,7 +1142,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.5', latestLoader = '1.4.2'
+    const latestClient = '1.19.6', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1229,6 +1229,7 @@
       latency?.stop()
       locations?.active(false)
       if (choice==='byok') choice='auto'
+      s.clearAudio?.()
       clearTimeout(s.speakerTimer)
       s.worker?.terminate()
       s.sample?.fill(0)
@@ -1396,20 +1397,182 @@
           if (!acquired) return fail('此浏览器配置中已有常驻页正在听写。请切回该页面，或使用其他浏览器配置。')
         }
         const ctx = s.ctx = new AudioContext({ latencyHint: 'interactive' })
+        const mic = resume ? s.stream : navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: false
+        }).then(stream => {
+          if (current !== s) stream.getTracks().forEach(t => t.stop())
+          else {
+            s.stream = stream
+            protect(s, stream.getAudioTracks()[0], fail)
+          }
+          return stream
+        })
+        const [stream] = await Promise.all([mic, ctx.resume(), ctx.audioWorklet.addModule(asset('meter.js', revision))])
+        if (current !== s) return
+        const track = stream.getAudioTracks()[0]
+        const echo = await checkEcho(track)
+        if (s !== current) return
+        $('echo').textContent = echo
+        const buffered = !s.gated && !s.externalAudio
+        // Only unsent mono 16 kHz PCM lives here. A frame owns 20 ms (648 bytes).
+        const ring = new Array(6000)
+        let head = 0, count = 0, dropped = false, waiting = '', draining = false
+        s.clearAudio = () => { ring.fill(undefined); count = 0; clearTimeout(s.retry) }
+        function notice(detail) {
+          waiting = detail
+          $('detail').textContent = detail + ' · 已开麦，暂存 ' + Math.ceil(count/50) +
+            '/120 秒（仅记录）' + (dropped ? ' · 已覆盖最早录音' : '')
+        }
+        function enqueue(frame) {
+          if (count === ring.length) {
+            head = (head+1)%ring.length
+            count--
+            dropped = true
+          }
+          ring[(head+count)%ring.length] = frame
+          count++
+          if ((!s.ready || s.catching) && (count===1 || Math.ceil(count/50)!==s.lastSeconds || dropped!==s.reportedDrop)) {
+            notice(waiting || '正在准备识别')
+            s.reportedDrop = dropped
+            s.lastSeconds = Math.ceil(count/50)
+          }
+          drain()
+        }
+        function drain() {
+          const ws = s.ws
+          if (draining || !s.ready || ws?.readyState !== WebSocket.OPEN) return
+          draining = true
+          try {
+            // Pace replay from audio callbacks, even in background tabs with throttled timers.
+            for (let i=0; i<5 && count && current===s && s.ready; i++) {
+              if (ws.bufferedAmount > 32000 || ws.busy?.()) {
+                if (!inBrowser && !s.catching && count>40) reconnect('网络拥堵，正在重连')
+                return
+              }
+              const frame = ring[head]
+              if (s.catching && inBrowser) ws.send(frame,true)
+              else ws.send(frame)
+              ring[head] = undefined
+              head = (head+1)%ring.length
+              count--
+            }
+            if (!count && s.catching && current===s && s.ready) {
+              s.catching = false
+              s.recordOnlyUntil = Date.now()
+              s.activate()
+            }
+          } catch { reconnect('音频连接中断，正在重连') }
+          finally { draining = false }
+        }
+        function capture() {
+          const node = s.node = new AudioWorkletNode(ctx, 'capture', {
+            channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1]
+          })
+          node.onprocessorerror = () => fail('音频处理已停止，请重新开启。')
+          let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
+          let last = 0
+          const senseSpeech = readingDetector()
+          node.port.onmessage = ({ data }) => {
+            if (current !== s) return
+            const ws = s.ws
+            // A suspended audio clock must never credit old audio to a new field.
+            const now = performance.timeOrigin + performance.now()
+            if (Math.abs(now - ctx.currentTime * 1000 - origin) > 90) {
+              origin = now - ctx.currentTime * 1000
+            }
+            const stamp = origin + data.start
+            if (now - stamp > (buffered ? 120000 : 1000)) return
+            new DataView(data.frame).setFloat64(0, stamp, true)
+            if (!s.registering) senseSpeech(data.frame)
+            if (s.registering) {
+              // Measure background locally. No calibration audio goes to ASR,
+              // the speaker model, the private service or the journal.
+              if (s.quiet < 50) {
+                if (data.peak > .04) s.noisy++
+                if (++s.quiet === 50) {
+                  if (s.noisy > 10) return fail('背景音偏大，请换到安静处或调整麦克风后重试。')
+                  speakerStatus('请说话 · 剩余 6 秒')
+                  setMode('starting','现在请朗读 · 剩余 6 秒','请用平时的音量连续朗读。')
+                }
+                return
+              }
+              if (s.frames >= 300) return
+              if (inBrowser) {
+                const samples = new Int16Array(data.frame,8)
+                for (let i=0;i<320;i++) s.sample[s.frames*320+i] = samples[i]/32768
+              } else ws.send(data.frame)
+              s.frames++
+              if (progress) progress.value = s.frames
+              if (s.frames === 300) {
+                speakerStatus('登记中')
+                setMode('starting','正在登记声纹','登记完成后再开始听写。')
+                if (inBrowser) {
+                  s.worker.postMessage({type:'enroll',samples:s.sample},[s.sample.buffer])
+                  s.sample = null
+                }
+              } else if (s.frames % 50 === 0) {
+                const left = '请继续朗读 · 剩余 ' + (6-s.frames/50) + ' 秒'
+                speakerStatus(left)
+                if (step) step.textContent = left
+              }
+            } else if (buffered) enqueue(data.frame)
+            else if (ws?.readyState === WebSocket.OPEN) {
+              if (ws.bufferedAmount>64000) return fail('连接拥堵，已关闭麦克风。')
+              ws.send(data.frame)
+            }
+            if (now - last >= 50 && !document.hidden) {
+              last = now
+              peaks.shift()
+              peaks.push(Math.min(1, Math.sqrt(data.peak * 2)))
+              bars.forEach((bar, i) => {
+                bar.style.height = (5 + 40 * peaks[i]) + 'px'
+              })
+            }
+          }
+          if (track.readyState !== 'live' || s.permission?.state === 'denied') return fail('麦克风权限已撤销。')
+          if (resume) track.enabled = true
+          s.source = ctx.createMediaStreamSource(stream)
+          s.source.connect(node)
+          node.connect(ctx.destination)
+        }
+        if (buffered) {
+          capture()
+          if (s !== current) return
+          setMode('starting','麦克风已开启','正在准备识别')
+          notice('正在准备识别')
+        }
         if (inBrowser) {
           const progress = detail => {
             if (s !== current) return
             setMode('starting', '正在准备浏览器模型', detail)
-            $('action').textContent = '取消准备'
+            if (buffered) notice(detail)
+            else $('action').textContent = '取消准备'
           }
           progress(s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
-            const prepared = s.choice==='byok'
-              ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
-              : await engine.prepare(progress, s.abort.signal, s.choice)
-            if (s !== current) { prepared.close(); return }
+            let prepared
+            while (current===s && !prepared) {
+              try {
+                prepared = s.choice==='byok'
+                  ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
+                  : await engine.prepare(progress, s.abort.signal, s.choice)
+              } catch (error) {
+                if (!buffered || current!==s) throw error
+                progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
+                await new Promise(resolve=>{
+                  const done = () => {
+                    s.abort.signal.removeEventListener('abort',done)
+                    resolve()
+                  }
+                  s.abort.signal.addEventListener('abort',done,{once:true})
+                  s.retry=setTimeout(done,15000)
+                })
+              }
+            }
+            if (s !== current) { prepared?.close(); return }
             s.engine = prepared
             s.actual = s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
@@ -1421,7 +1584,7 @@
               ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'
               : '浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
           }
-          setMode('starting', '正在开启麦克风', '请允许此页面使用麦克风。')
+          if (buffered) notice('正在连接浏览器模型')
         }
         const speakerFail = () => fail('声纹登记失败，未开启听写。请检查模型下载，或在安静环境下重新登记。')
         const enrolled = () => {
@@ -1455,212 +1618,180 @@
             if (s !== current) return
           } catch { return speakerFail() }
         }
-        const mic = resume ? s.stream : navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          video: false
-        }).then(stream => {
-          if (current !== s) stream.getTracks().forEach(t => t.stop())
-          else {
-            s.stream = stream
-            protect(s, stream.getAudioTracks()[0], fail)
-          }
-          return stream
-        })
-        const [stream] = await Promise.all([mic, ctx.resume(), ctx.audioWorklet.addModule(asset('meter.js', revision))])
-        if (current !== s) return
-        const track = stream.getAudioTracks()[0]
-        const echo = await checkEcho(track)
-        if (s !== current) return
-        $('echo').textContent = echo
         const endpoint = new URL(wsUrl)
         if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
         if (s.gated && !inBrowser) endpoint.searchParams.set('speaker','1')
-        const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:s.standalone}) : new WebSocket(endpoint)
-        s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
-        ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
-          '听写连接已关闭。请检查网络和听写服务，然后重新开启麦克风。')
-        ws.onmessage = e => {
-          if (s !== current) return
-          const msg = JSON.parse(e.data)
-          if (s.gated) {
-            if (msg.type === 'speaker-error') return speakerFail()
-            if (!inBrowser && msg.type === 'speaker-ready') return enrolled()
-            if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
-            if (s.registering && ['log','status'].includes(msg.type)) return
+        function reconnect(reason,delay=1800) {
+          if (s!==current || s.retry) return
+          if (!buffered || inBrowser) return fail(reason)
+          clearTimeout(s.timeout)
+          clearInterval(s.keepAlive)
+          s.ready = s.catching = false
+          const old = s.ws
+          if (old) {
+            old.onmessage = old.onclose = old.onerror = null
+            old.close()
           }
-          if (msg.type === 'resources') return showPressure(msg)
-          if (!inBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
-          if (!inBrowser && msg.type === 'loading' && !s.key) {
-            clearTimeout(s.timeout)
-            s.timeout = setTimeout(() => fail('本机识别模型加载超时，请检查服务与可用内存。'), 120000)
-            setMode('starting', '正在加载本机识别模型', msg.model
-              ? '正在检查并下载缺少的模型文件 · ' + (msg.model === 'lite' ? 'SenseVoice' : 'Qwen3-ASR + SenseVoice')
-              : '首次启动可能需要一段时间。')
-            return
+          if (s.key) {
+            announce('',s.key)
+            journal?.end()
+            reading?.stop()
+            s.key = ''
           }
-          if (!inBrowser && msg.type === 'model-error') {
-            if (msg.lowMemory) return fail('识别服务器（'+location.hostname+'）可用内存不足，已暂停加载。请选自动或轻量模型，或释放服务器内存。')
-            return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
-          }
-          if (msg.type === 'log') {
-            const draft=msg.sentences?.at(-1)
-            if(s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
-               !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
-              const pending=msg.sentences.length>msg.finalized
-              if(pending){
-                const accept=e=>{if(typeof e.detail==='string')msg.routeHint=e.detail.slice(0,48)}
-                document.addEventListener('tab-dictation:prefix-result',accept)
-                try {
-                  document.dispatchEvent(new CustomEvent('tab-dictation:prefix',{detail:JSON.stringify({
-                    text:draft.slice(0,2048),start:msg.start,target:msg.target
-                  })}))
-                } finally {document.removeEventListener('tab-dictation:prefix-result',accept)}
-              }
-              if(/^[a-f0-9]{32}$/.test(msg.target))document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
-                detail:JSON.stringify({target:msg.target,text:msg.routeHint||'',start:msg.start})
-              }))
+          s.vocabulary = false
+          s.target = s.speech = undefined
+          setMode('starting','麦克风已开启',reason)
+          notice(reason)
+          s.retry = setTimeout(()=>{
+            s.retry = null
+            if (current===s) connect()
+          },delay)
+        }
+        function connect() {
+          const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:s.standalone}) : new WebSocket(endpoint)
+          s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
+          ws.onclose = ws.onerror = () => reconnect(inBrowser ? '浏览器识别已停止，请重新开启。' :
+            buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
+          ws.onmessage = e => {
+            if (s !== current) return
+            const msg = JSON.parse(e.data)
+            if (s.gated) {
+              if (msg.type === 'speaker-error') return speakerFail()
+              if (!inBrowser && msg.type === 'speaker-ready') return enrolled()
+              if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
+              if (s.registering && ['log','status'].includes(msg.type)) return
             }
-            if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
-               /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
-              const text=msg.sentences?.at(-1)||msg.text
-              if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
-                detail:JSON.stringify({text:(msg.routeHint?msg.routeHint+' › ':'')+text.slice(-184),start:msg.speechStart??msg.start})
-              }))
-            }
-            if (s.key) latency?.log(msg)
-            if (!s.standalone && s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
-            if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
-              document.dispatchEvent(new CustomEvent('tab-dictation:final', {
-                detail:JSON.stringify({target:msg.target, version:msg.version})
-              }))
-            if (s.key) journal?.record(msg)
-            return
-          }
-          if (msg.type === 'status') {
-            if (s.standalone || (!writing() && !wake?.checked)) {
-              s.target = undefined
-              setMode('listening','仅记录',s.standalone ? journalTip : '自动输入已关闭。')
+            if (msg.type === 'resources') return showPressure(msg)
+            if (!inBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
+            if (!inBrowser && msg.type === 'loading' && !s.key) {
+              clearTimeout(s.timeout)
+              s.timeout = setTimeout(() => reconnect('识别服务加载超时，正在重试'), 120000)
+              setMode('starting', '正在加载本机识别模型', msg.model
+                ? '正在检查并下载缺少的模型文件 · ' + (msg.model === 'lite' ? 'SenseVoice' : 'Qwen3-ASR + SenseVoice')
+                : '首次启动可能需要一段时间。')
+              if (buffered) notice($('detail').textContent)
               return
             }
-            const route = msg.target ? msg.route || 'active' : ''
-            if (route !== (s.route || '')) {
-              s.route = route
-              if (!wake?.checked) cue(route ? 'route' : 'leave')
+            if (!inBrowser && msg.type === 'model-error') {
+              if (msg.lowMemory && buffered) return reconnect('识别服务器（'+location.hostname+'）内存不足，10 秒后重试',10000)
+              if (msg.lowMemory) return fail('识别服务器（'+location.hostname+'）可用内存不足，已暂停加载。请选自动或轻量模型，或释放服务器内存。')
+              if (buffered) return reconnect('服务器模型准备失败，15 秒后重试',15000)
+              return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
             }
-            if (s.target === msg.target && s.speech === msg.speech) return
-            s.target = msg.target
-            s.speech = msg.speech
-            if (!msg.target) setMode('waiting', '正在等待输入框', '切换到其他网页并点入输入框，或在下方试写。')
-            else if (msg.speech) setMode('speaking', '正在听写', history.focusTime ? '文字只写入说话时选中的输入框。' : '已关闭按说话时的焦点写回。')
-            else setMode('listening', '输入框已连接', '开始说话，文字会在光标处出现。')
-            return
-          }
-          if (msg.type !== 'ready' || s.key) return
-          if (s.gated && msg.speaker !== true) return fail('当前识别服务不支持声纹筛选，已停止。')
-          if (s.gated) {
-            s.frames = 0
-            s.quiet = 0
-            s.noisy = 0
-            s.registering = true
-            if (inBrowser) s.sample = new Float32Array(96000)
-            s.speakerTimer = setTimeout(speakerFail,125000)
-          }
-          clearTimeout(s.timeout)
-          s.key = msg.key
-          sendEndpoint()
-          if (msg.resources) showPressure(msg.resources)
-          journal?.begin()
-          polish?.ready?.()
-          const heartbeat = () => {
-            if (current !== s || ws.readyState !== WebSocket.OPEN) return
-            if (msg.timing) ws.send(JSON.stringify({ type:'clock', at:Date.now() }))
-            announce(s.key)
-          }
-          try {
-            const node = s.node = new AudioWorkletNode(ctx, 'capture', {
-              channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1]
-            })
-            node.onprocessorerror = () => fail('音频处理已停止，请重新开启。')
-            let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
-            let last = 0
-            const senseSpeech = readingDetector()
-            node.port.onmessage = ({ data }) => {
-              if (current !== s || ws.readyState !== WebSocket.OPEN) return
-              if (ws.bufferedAmount > 64000) return fail('连接拥堵，已关闭麦克风。')
-              // A suspended audio clock must never credit old audio to a new field.
-              const now = performance.timeOrigin + performance.now()
-              if (Math.abs(now - ctx.currentTime * 1000 - origin) > 90) {
-                origin = now - ctx.currentTime * 1000
+            if (msg.type === 'log') {
+              // Audio recorded without an active route must never execute commands,
+              // be auto-sent, or be reclaimed by a subsequently focused editor.
+              if (s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
+                if (s.key) journal?.record(msg)
+                return
               }
-              const stamp = origin + data.start
-              if (now - stamp > 1000) return
-              new DataView(data.frame).setFloat64(0, stamp, true)
-              if (!s.registering) senseSpeech(data.frame)
-              if (s.registering) {
-                // Measure background locally. No calibration audio goes to ASR,
-                // the speaker model, the private service or the journal.
-                if (s.quiet < 50) {
-                  if (data.peak > .04) s.noisy++
-                  if (++s.quiet === 50) {
-                    if (s.noisy > 10) return fail('背景音偏大，请换到安静处或调整麦克风后重试。')
-                    speakerStatus('请说话 · 剩余 6 秒')
-                    setMode('starting','现在请朗读 · 剩余 6 秒','请用平时的音量连续朗读。')
-                  }
-                  return
+              const draft=msg.sentences?.at(-1)
+              if(s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
+                 !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
+                const pending=msg.sentences.length>msg.finalized
+                if(pending){
+                  const accept=e=>{if(typeof e.detail==='string')msg.routeHint=e.detail.slice(0,48)}
+                  document.addEventListener('tab-dictation:prefix-result',accept)
+                  try {
+                    document.dispatchEvent(new CustomEvent('tab-dictation:prefix',{detail:JSON.stringify({
+                      text:draft.slice(0,2048),start:msg.start,target:msg.target
+                    })}))
+                  } finally {document.removeEventListener('tab-dictation:prefix-result',accept)}
                 }
-                if (s.frames >= 300) return
-                if (inBrowser) {
-                  const samples = new Int16Array(data.frame,8)
-                  for (let i=0;i<320;i++) s.sample[s.frames*320+i] = samples[i]/32768
-                } else ws.send(data.frame)
-                s.frames++
-                if (progress) progress.value = s.frames
-                if (s.frames === 300) {
-                  speakerStatus('登记中')
-                  setMode('starting','正在登记声纹','登记完成后再开始听写。')
-                  if (inBrowser) {
-                    s.worker.postMessage({type:'enroll',samples:s.sample},[s.sample.buffer])
-                    s.sample = null
-                  }
-                } else if (s.frames % 50 === 0) {
-                  const left = '请继续朗读 · 剩余 ' + (6-s.frames/50) + ' 秒'
-                  speakerStatus(left)
-                  if (step) step.textContent = left
-                }
-              } else ws.send(data.frame)
-              if (now - last >= 50 && !document.hidden) {
-                last = now
-                peaks.shift()
-                peaks.push(Math.min(1, Math.sqrt(data.peak * 2)))
-                bars.forEach((bar, i) => {
-                  bar.style.height = (5 + 40 * peaks[i]) + 'px'
-                })
+                if(/^[a-f0-9]{32}$/.test(msg.target))document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+                  detail:JSON.stringify({target:msg.target,text:msg.routeHint||'',start:msg.start})
+                }))
               }
+              if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
+                 /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
+                const text=msg.sentences?.at(-1)||msg.text
+                if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+                  detail:JSON.stringify({text:(msg.routeHint?msg.routeHint+' › ':'')+text.slice(-184),start:msg.speechStart??msg.start})
+                }))
+              }
+              if (s.key) latency?.log(msg)
+              if (!s.standalone && s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
+              if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+                document.dispatchEvent(new CustomEvent('tab-dictation:final', {
+                  detail:JSON.stringify({target:msg.target, version:msg.version})
+                }))
+              if (s.key) journal?.record(msg)
+              return
             }
-            if (track.readyState !== 'live' || s.permission?.state === 'denied') return fail('麦克风权限已撤销。')
-            if (resume) track.enabled = true
-            s.source = ctx.createMediaStreamSource(stream)
-            s.source.connect(node)
-            node.connect(ctx.destination)
-            s.vocabulary = !!msg.vocabulary
-            if (!inBrowser) s.actual=s.vocabulary?'qwen':'lite'
-            latency?.refresh()
-            if (!inBrowser) {
-              $('vocabulary').hidden = !s.vocabulary
-              $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
+            if (msg.type === 'status') {
+              if (s.catching) return
+              if (s.standalone || (!writing() && !wake?.checked)) {
+                s.target = undefined
+                setMode('listening','仅记录',s.standalone ? journalTip : '自动输入已关闭。')
+                return
+              }
+              const route = msg.target ? msg.route || 'active' : ''
+              if (route !== (s.route || '')) {
+                s.route = route
+                if (!wake?.checked) cue(route ? 'route' : 'leave')
+              }
+              if (s.target === msg.target && s.speech === msg.speech) return
+              s.target = msg.target
+              s.speech = msg.speech
+              if (!msg.target) setMode('waiting', '正在等待输入框', '切换到其他网页并点入输入框，或在下方试写。')
+              else if (msg.speech) setMode('speaking', '正在听写', history.focusTime ? '文字只写入说话时选中的输入框。' : '已关闭按说话时的焦点写回。')
+              else setMode('listening', '输入框已连接', '开始说话，文字会在光标处出现。')
+              return
             }
-            if (s.vocabulary) preferences()
-            heartbeat()
-            if (!s.registering) reading?.start()
-            s.keepAlive = setInterval(heartbeat, 5000)
-            if (!resume && !s.standalone) document.dispatchEvent(new Event('tab-dictation:started'))
-            if (s.registering) {
-              speakerStatus('检测背景音')
-              setMode('starting','请安静 1 秒，正在检测背景音','看到提示后再开始说话。')
-            } else if (s.standalone) setMode('listening','仅记录',journalTip)
-            else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
-          } catch { fail('无法启动音频处理，请检查浏览器权限。') }
+            if (msg.type !== 'ready' || s.key) return
+            if (s.gated && msg.speaker !== true) return fail('当前识别服务不支持声纹筛选，已停止。')
+            if (s.gated) {
+              s.frames = 0
+              s.quiet = 0
+              s.noisy = 0
+              s.registering = true
+              if (inBrowser) s.sample = new Float32Array(96000)
+              s.speakerTimer = setTimeout(speakerFail,125000)
+            }
+            clearTimeout(s.timeout)
+            s.key = msg.key
+            s.catching = count>0
+            sendEndpoint()
+            if (msg.resources) showPressure(msg.resources)
+            journal?.begin()
+            polish?.ready?.()
+            const heartbeat = () => {
+              if (current !== s || s.catching || ws.readyState !== WebSocket.OPEN) return
+              if (msg.timing) ws.send(JSON.stringify({ type:'clock', at:Date.now() }))
+              announce(s.key)
+            }
+            try {
+              if (!buffered) capture()
+              if (current!==s) return
+              s.vocabulary = !!msg.vocabulary
+              if (!inBrowser) s.actual=s.vocabulary?'qwen':'lite'
+              latency?.refresh()
+              if (!inBrowser) {
+                $('vocabulary').hidden = !s.vocabulary
+                $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
+              }
+              if (s.vocabulary) preferences()
+              s.activate = () => {
+                heartbeat()
+                if (!s.registering) reading?.start()
+                s.keepAlive = setInterval(heartbeat, 5000)
+                if (!resume && !s.standalone) document.dispatchEvent(new Event('tab-dictation:started'))
+                if (s.registering) {
+                  speakerStatus('检测背景音')
+                  setMode('starting','请安静 1 秒，正在检测背景音','看到提示后再开始说话。')
+                } else if (s.standalone) setMode('listening','仅记录',journalTip)
+                else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
+              }
+              s.ready = true
+              if (s.catching) {
+                setMode('starting','正在补识别','')
+                notice('正在补识别')
+                drain()
+              } else s.activate()
+            } catch { fail('无法启动音频处理，请检查浏览器权限。') }
+          }
         }
+        connect()
       } catch (e) {
         fail(e.name === 'NotAllowedError' ? '请允许本机页面使用麦克风，然后重试。'
           : '无法开启麦克风，请检查设备或浏览器的录音权限。')

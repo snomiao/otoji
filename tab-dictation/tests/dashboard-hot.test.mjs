@@ -146,12 +146,14 @@ function fixture({activity, storage, multiSession = false, dev = true, loader = 
   }
   const engine = () => ({prepare:async (_progress, signal, mode) => {
     state.requestedModel = mode
+    if (state.waitModel) await state.waitModel
     signal.addEventListener('abort', () => {state.workerAborted = true})
     return {model:mode, connect:() => new Socket(), close:() => {state.workerClosed = true}}
   }})
   let timer = 0
   const remember = (fn, delay) => {
     if (delay === 15000) state.expireAsset = fn
+    if ([1800,10000,15000].includes(delay)) state.retry=fn
     state.timers.set(++timer, delay)
     return timer
   }
@@ -248,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.5/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.6/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.5 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.6 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.5'
+  data.tabDictationVersion = '1.19.6'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.6'
+  data.tabDictationVersion = '1.19.7'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -273,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.5'
+  data.tabDictationVersion = '1.19.6'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -777,6 +779,8 @@ test('failed handoff leaves the previous page available and a cancelled wait can
   next.sockets[0].close()
   await flush()
   assert.ok(!old.closed)
+  assert.equal(next.requests[0].readyState,'live')
+  next.emit('stop')
   await old.start()
   next.field('toggle').click()
   next.field('toggle').click()
@@ -1045,5 +1049,62 @@ test('interim previews update on revisions without dispatching a wake command',a
   for(const text of ['小音小音','小心'])h.sockets[0].log({target:'no-target-1',reason:'no-target',text,sentences:[text],finalized:0})
   assert.deepEqual(previews,['语音指令 › 小音小音','小心'])
   assert.deepEqual(actions,[])
+  h.emit('stop')
+})
+
+function pcm(h,index) {
+  const frame=new ArrayBuffer(648)
+  new DataView(frame).setInt16(8,index,true)
+  h.nodes[0].port.onmessage({data:{frame,start:index*20,peak:0}})
+}
+const packets=socket=>socket.sent.filter(p=>typeof p!=='string').map(p=>new DataView(p).getInt16(8,true))
+
+test('browser captures before download and drains only the newest 6000 frames in order',async()=>{
+  const h=fixture({browser:true})
+  let finish
+  h.waitModel=new Promise(r=>{finish=r})
+  h.field('toggle').click()
+  await flush()
+  assert.equal(h.requests[0].readyState,'live')
+  assert.equal(h.sockets.length,0)
+  for(let i=0;i<6003;i++)pcm(h,i)
+  assert.match(h.field('detail').textContent,/覆盖/)
+  finish()
+  await flush()
+  const ws=h.sockets[0]
+  ws.message('ready')
+  assert.deepEqual(packets(ws),[3,4,5,6,7])
+  for(let i=6003;i<7510;i++)pcm(h,i)
+  assert.deepEqual(packets(ws),Array.from({length:7507},(_,i)=>i+3))
+  assert.equal(h.requests.length,1)
+  h.emit('stop')
+})
+
+test('low memory and a dropped connection keep the same mic and retry only unsent PCM',async()=>{
+  const h=fixture()
+  h.field('toggle').click()
+  await flush()
+  pcm(h,1)
+  h.sockets[0].log({type:'model-error',lowMemory:true})
+  assert.equal(h.requests[0].readyState,'live')
+  assert.match(h.field('detail').textContent,/内存不足/)
+  pcm(h,2)
+  h.retry()
+  h.sockets[1].message('ready')
+  assert.deepEqual(packets(h.sockets[1]),[1,2])
+  h.sockets[1].close()
+  pcm(h,3)
+  h.retry()
+  h.sockets[2].message('ready')
+  assert.deepEqual(packets(h.sockets[2]),[3])
+  assert.equal(h.requests.length,1)
+  h.sockets[2].close()
+  pcm(h,4)
+  h.emit('stop')
+  h.retry()
+  assert.equal(h.requests[0].readyState,'ended')
+  assert.equal(h.sockets.length,3)
+  await h.start()
+  assert.deepEqual(packets(h.sockets[3]),[])
   h.emit('stop')
 })
