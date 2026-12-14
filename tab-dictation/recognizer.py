@@ -6,6 +6,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import time
 import unicodedata
 
 import numpy as np
@@ -133,6 +134,9 @@ class Models:
         self.fast = self.precise = self.prompt = None
 
     def detector(self):
+        return self.detector_for_endpoint(200)
+
+    def detector_for_endpoint(self, ms):
         import sherpa_onnx as so
 
         cfg = so.VadModelConfig()
@@ -142,7 +146,7 @@ class Models:
         vad.model = str(self.vad_path)
         vad.threshold = .45
         vad.min_speech_duration = .12
-        vad.min_silence_duration = .42
+        vad.min_silence_duration = ms / 1000
         vad.max_speech_duration = 1000
         vad.window_size = WINDOW
         return so.VadModel.create(cfg)
@@ -174,6 +178,11 @@ class Recognizer:
     def __init__(self, models):
         self.models = models
         self.vad = None
+        self.endpoint = lambda: 200
+        self.clock_ms = lambda: time.time_ns() // 1_000_000
+        self.detector_ms = self.audio_origin = None
+        self.sample = 0
+        self.speech_start = self.speech_end = self.recognized_at = None
         self.rest = np.empty(0, dtype=np.float32)
         self.before = deque(maxlen=12)
         self.live = []
@@ -211,11 +220,17 @@ class Recognizer:
         task.add_done_callback(complete)
         return task
 
+    def feed_at(self, start, pcm):
+        if self.closed or not pcm:
+            return
+        if self.audio_origin is None:
+            self.audio_origin = start
+        self.sample = start - len(self.rest)
+        self.feed(pcm)
+
     def feed(self, pcm: bytes):
         if self.closed or not pcm:
             return
-        if self.vad is None:
-            self.vad = self.models.detector()
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.
         samples = np.concatenate((self.rest, samples))
         n = len(samples) // WINDOW * WINDOW
@@ -231,12 +246,25 @@ class Recognizer:
             self.partial = self._spawn(self._partial(
                 len(self.results) - 1, np.concatenate(self.live[start:]), start))
 
-    def _step(self, window):
+    def _step(self, window, length=WINDOW):
+        # A preference update can replace an idle VAD, never an active one.
+        # Test/custom detectors without configurable silence still work.
+        if not self.live and (self.vad is None or self.detector_ms != self.endpoint()):
+            self.detector_ms = self.endpoint()
+            create = getattr(self.models, "detector_for_endpoint", None)
+            self.vad = create(self.detector_ms) if create else self.models.detector()
+            self.onset = getattr(self.vad, "min_speech_duration_samples", lambda: 0)()
+            self.silence = getattr(self.vad, "min_silence_duration_samples", lambda: 0)()
         voice = self.vad.is_speech(window)
+        self.sample += length
         if not self.live:
             self.before.append(window)
             if not voice:
                 return
+            if self.speech_start is None:
+                # Silero signals only after its onset/silence debounce.
+                start = max(self.audio_origin or 0, self.sample - length - self.onset)
+                self.speech_start = round(start * 1000 / RATE)
             self.live = list(self.before)
             self.before.clear()
             self.results.append("")
@@ -244,6 +272,8 @@ class Recognizer:
             self.last_decode = 0
         else:
             self.live.append(window)
+        trailing = 0 if voice else self.silence
+        self.speech_end = max(self.speech_start, round((self.sample - trailing) * 1000 / RATE))
         if not voice or len(self.live) * WINDOW >= 15 * RATE:
             self._end_segment()
 
@@ -261,6 +291,7 @@ class Recognizer:
     async def _finish_sentence(self, index, audio, hotwords):
         await self._final(index, audio, hotwords)
         # Decodes can complete out of order. Only expose a contiguous prefix.
+        self.recognized_at = self.clock_ms()
         self.completed.add(index)
         while self.finalized in self.completed:
             self.completed.remove(self.finalized)
@@ -301,9 +332,9 @@ class Recognizer:
         if self.closed:
             return
         self.closed = True
-        if self.vad is not None:
+        if self.vad is not None or self.rest.size:
             if self.rest.size:
-                self._step(np.pad(self.rest, (0, WINDOW - self.rest.size)))
+                self._step(np.pad(self.rest, (0, WINDOW - self.rest.size)), self.rest.size)
             self._end_segment()
         self.before.clear()
         self.vad = self.rest = None

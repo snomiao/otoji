@@ -120,6 +120,56 @@ test('worker cancellation and startup errors reject before the microphone starts
   assert.ok(failed.worker.terminated)
 })
 
+test('the 200 ms endpoint ignores malformed changes and timestamps voiced frames, not result arrival', async () => {
+  const h = harness()
+  await h.start()
+  const t = 1_790_000_000_000
+  h.now = t
+  h.query(a,t,t)
+  for (const ms of [99,1501,120.5,'120',null])
+    h.socket.send(JSON.stringify({type:'endpoint',ms}))
+  h.audio(t,17,stamp => stamp >= t+100 && stamp < t+160 ? .25 : 0)
+  h.query(a,t,t+340)
+  assert.equal(h.tasks.length,0)
+  h.audio(t+340,1,() => 0)
+  h.query(a,t,t+360)
+  assert.equal(h.tasks[0].final,true)
+  h.audio(t+360,4)
+  h.query(a,t,t+440)
+  h.finish(0,'First')
+  const log = h.logs.at(-1)
+  assert.equal(log.speechStart,t+100)
+  assert.equal(log.speechEnd,t+160)
+  assert.equal(log.focusStart,t)
+  assert.equal(log.focusEnd,undefined)
+  h.query(a,t,t+440,true)
+  h.now = t+5000
+  h.finish(1,'Second')
+  assert.equal(h.logs.at(-1).speechEnd,t+440)
+  assert.equal(h.logs.at(-1).focusEnd,t+440)
+})
+
+test('the microphone endpoint changes in place without recreating the model or dropping audio', async () => {
+  const h = harness()
+  await h.start()
+  const worker = h.worker
+  h.query(a,1000,1000)
+  h.socket.send(JSON.stringify({type:'endpoint',ms:1500}))
+  h.audio(1000,13,stamp => stamp < 1060 ? .25 : 0)
+  h.query(a,1000,1260)
+  assert.equal(h.tasks.length,0)
+  h.socket.send(JSON.stringify({type:'endpoint',ms:100}))
+  h.audio(1260,1,() => 0)
+  h.query(a,1000,1280)
+  assert.equal(h.tasks[0].final,true)
+  assert.equal(h.tasks[0].samples.length,280*16)
+  h.finish(0,'Word')
+  assert.equal(h.worker,worker)
+  assert.equal(h.socket.readyState,1)
+  assert.equal(h.logs.at(-1).speechEnd,1060)
+  assert.equal(h.logs.at(-1).finalized,1)
+})
+
 test('one physical frame straddles two targets with no duplicated sample', async () => {
   const h = harness()
   await h.start()
@@ -136,6 +186,8 @@ test('one physical frame straddles two targets with no duplicated sample', async
   assert.equal(h.tasks[1].samples.length, 113 * 16)
   assert.ok(h.tasks[1].samples.every(x => x === -.25))
   h.finish(1, 'Beta')
+  assert.deepEqual(h.logs.map(l => [l.focusStart,l.speechStart,l.speechEnd,l.focusEnd]),
+    [[1000,1000,1187,1187],[1187,1187,1300,1300]])
   assert.equal(h.query(a, 1000, 1187, true).body.text, 'Alpha')
   assert.equal(h.query(b, 1187, 1300, true).body.text, 'Beta')
   assert.equal(h.query(b, 1187, 1300, true, 1).body.text, null)
@@ -248,6 +300,7 @@ test('a late receipt uses the exact written revision and UTF-16 prefix after rel
   assert.deepEqual(h.logs.at(-1), {
     type:'log', target:a, start:1000, version:2, text:'Corrected sentence', delivered:'First😀',
     sentences:['Corrected sentence'], finalized:1, done:true, reason:'written',
+    speechStart:1000, speechEnd:1440, recognizedAt:1440, focusStart:1000, focusEnd:1440,
     tab:identity['X-TD-Tab'], page:identity['X-TD-Page'], site:'editor.example.test', field:'textarea'
   })
   ack(receipt(2, 9))
@@ -337,6 +390,9 @@ test('unassigned audio waits for delayed focus before becoming a local-only log'
   if (h.tasks[2]) h.finish(2, 'No destination')
   const log = h.logs.at(-1)
   assert.equal(log.reason, 'no-target')
+  assert.equal(log.focusStart,undefined)
+  assert.equal(log.focusEnd,undefined)
+  assert.deepEqual([log.speechStart,log.speechEnd],[2200,2360])
   assert.equal(log.done, true)
   assert.equal(log.delivered, '')
   assert.ok(!log.tab && !log.site && !log.field)

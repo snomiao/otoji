@@ -92,12 +92,18 @@ class Entry:
             self.finalized = len(engine.results)
         reason = "waiting" if self.reason == "written" and self.written < engine.version else self.reason
         matches = tuple(w for w in self.phonetic if polish and w in self.context)
-        stamp = (matches, engine.version, self.written, len(self.delivered), reason,
+        assigned = self.reason != "no-target"
+        focus_end = target.confirmed if assigned and (target.released or engine.closed) else None
+        stamp = (focus_end, matches, engine.version, self.written, len(self.delivered), reason,
                  engine.done, self.finalized, self.context if polish else ())
         if stamp == self.previous:
             return None
         self.previous = stamp
         return dict(type="log", target=key, start=target.start, version=engine.version,
+                    focusStart=target.start if assigned else None, focusEnd=focus_end,
+                    speechStart=getattr(engine, "speech_start", None),
+                    speechEnd=getattr(engine, "speech_end", None),
+                    recognizedAt=getattr(engine, "recognized_at", None),
                     text=engine.text, sentences=list(engine.results), delivered=self.delivered,
                     tab=self.tab, site=self.site, origin=self.origin, homophones=list(matches), field=self.field_type, page=self.page,
                     context=list(self.context) if polish else [], reason=reason,
