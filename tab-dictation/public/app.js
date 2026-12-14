@@ -1241,7 +1241,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.10', latestLoader = '1.4.2'
+    const latestClient = '1.19.11', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1525,13 +1525,14 @@
         $('echo').textContent = echo
         const buffered = !s.gated && !s.externalAudio
         // Only unsent mono 16 kHz PCM lives here. A frame owns 20 ms (648 bytes).
-        const ring = new Array(6000)
+        const bufferSeconds = 5 * 60, framesPerSecond = 50
+        const ring = new Array(bufferSeconds * framesPerSecond)
         let head = 0, count = 0, dropped = false, waiting = '', draining = false
         s.clearAudio = () => { ring.fill(undefined); count = 0; clearTimeout(s.retry) }
         function notice(detail) {
           waiting = detail
-          $('detail').textContent = detail + ' · 已开麦，暂存 ' + Math.ceil(count/50) +
-            '/120 秒（仅记录）' + (dropped ? ' · 已覆盖最早录音' : '')
+          $('detail').textContent = detail + ' · 已开麦，暂存 ' + Math.ceil(count/framesPerSecond) +
+            '/' + bufferSeconds + ' 秒（仅记录）' + (dropped ? ' · 已覆盖最早录音' : '')
         }
         function enqueue(frame) {
           if (count === ring.length) {
@@ -1541,10 +1542,10 @@
           }
           ring[(head+count)%ring.length] = frame
           count++
-          if ((!s.ready || s.catching) && (count===1 || Math.ceil(count/50)!==s.lastSeconds || dropped!==s.reportedDrop)) {
+          if ((!s.ready || s.catching) && (count===1 || Math.ceil(count/framesPerSecond)!==s.lastSeconds || dropped!==s.reportedDrop)) {
             notice(waiting || '正在准备识别')
             s.reportedDrop = dropped
-            s.lastSeconds = Math.ceil(count/50)
+            s.lastSeconds = Math.ceil(count/framesPerSecond)
           }
           drain()
         }
@@ -1591,7 +1592,7 @@
               origin = now - ctx.currentTime * 1000
             }
             const stamp = origin + data.start
-            if (now - stamp > (buffered ? 120000 : 1000)) return
+            if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
             if (!s.registering) senseSpeech(data.frame)
             if (s.registering) {

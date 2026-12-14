@@ -1083,10 +1083,10 @@ test('Qwen rejects corrupted assets before creating a model session', async () =
   await assert.rejects(context.asset('tokenizer.json'), /Invalid model checksum/)
 })
 
-test('a two-minute-old startup utterance is recognized at capture time without a target',async()=>{
+test('a five-minute-old startup utterance is recognized at capture time without a target',async()=>{
   const h=harness()
   await h.start()
-  h.now=121000
+  h.now=301000
   h.audio(1000,110,t=>t<1160?.25:0,true)
   assert.ok(h.tasks.length)
   h.finish(0,'Buffered')
