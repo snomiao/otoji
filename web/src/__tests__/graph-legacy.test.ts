@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-const legacy = readFileSync("public/graph/legacy.js", "utf8");
+const legacy = readFileSync("graph-legacy.js", "utf8");
 function replacement(input: string, readyState = "loading") {
   const { pathname, search, hash } = new URL(input, "https://otoji.org");
   let destination;

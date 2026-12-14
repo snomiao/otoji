@@ -31,7 +31,10 @@ function dashboard() {
 }
 
 function home(html: string) {
-  return inject(html, "<head>", '<head>\n  <base href="/dictation/">\n  <script src="/graph/legacy.js"></script>');
+  // /graph/:room also matches script filenames on Pages. Resolve legacy
+  // invitations before any microphone scripts run, with no extra request.
+  const legacy = readFileSync(new URL("./graph-legacy.js", import.meta.url), "utf8");
+  return inject(html, "<head>", '<head>\n  <base href="/dictation/">\n  <script>' + legacy + '</script>');
 }
 const browserHome = "|| (location.origin + '/dictation' === HUB && ['/', '/index.html'].includes(location.pathname))";
 
