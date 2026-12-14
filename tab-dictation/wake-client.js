@@ -9,7 +9,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
   let sequence = Promise.resolve(), queued = 0
-  let frame, firstCall, answer, managing, reporting = false
+  let cue, frame, firstCall, answer, managing, reporting = false
   const option = name => document.getElementById?.(name)?.checked
   const commandsOn = () => option('command-input') !== false
   const namedOn = () => option('named-input') !== false
@@ -57,6 +57,9 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     // Only validated letters, numbers and spaces can enter the pattern.
     if (!validName(name)) return 0
     const words=folded(name).split(' ')
+    if (/^[\p{Script=Han}\p{Script=Katakana}]+$/u.test(folded(name))) {
+      return new RegExp('^'+[...folded(name)].join('[\\s，、,:：]*'),'u').exec(folded(line))?.[0].length || 0
+    }
     const pattern=words.join('[\\s，、,:：]+')
     const boundary=second || words.length>1 ? '(?![a-z0-9])' : ''
     return new RegExp('^'+pattern+boundary,'u').exec(folded(line))?.[0].length || 0
@@ -183,6 +186,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     refreshNames()
   }
   function reset(keepCursor = false) {
+    cue=null
     epoch++
     if (frame) onPending?.(frame,'')
     clearTimeout(frame?.timer)
@@ -762,7 +766,12 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   sync.shouldSuppress=msg=>!local || !valid(epoch) || queued>0 ||
     typeof msg?.text!=='string' || claimed(trim(msg.text),msg)
-  sync.preview=msg=>{
+  function acknowledge(name,msg) {
+    if (cue?.name===name && cue.start===msg.start && cue.target===msg.target) return
+    cue={name,start:msg.start,target:msg.target}
+    tone('route')
+  }
+  sync.preview=(msg,audible=false)=>{
     if(!local||!valid(epoch)||typeof msg?.text!=='string')return ''
     const line=trim(msg.text)
     if(!line)return ''
@@ -772,6 +781,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if(head?.stale)return ''
     if(head||continuing||legacyCommand.test(line))
       return commandsOn()?'语音指令':''
+    if(audible && name && namedOn()) acknowledge(name,msg)
     const dest=name||draft?.name
     return namedOn() && dest ? '指名投送 · '+dest : ''
   }
@@ -933,11 +943,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     let body = raw.trim()
     if (!composing) {
       if (!name) return
-      tone('route')
-      composing = {name,at:now(),text:'',end,armed:maySend(),first:true}
+      acknowledge(name,msg)
+      cue=null
+      composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:maySend(),first:true}
       body = body.slice(body.indexOf(line)+nameLength(line,name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
+    task.at=now()
     task.last = line
     task.target = msg.target
     task.start = msg.start
@@ -955,17 +967,22 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       return status('内容过长，已取消写入')
     }
     const normalized = trim(task.text)
-    const suffix = /(?:^|[^a-z0-9])over$/i.test(normalized) ? normalized.slice(-4) :
-      task.end === '完毕' && normalized.endsWith('完畢') ? '完畢' : task.end
-    if (!normalized.endsWith(suffix)) return status('正在听取 ' + task.name + '，说「' + task.end + '」结束')
+    // Match across ASR sentence boundaries, including punctuation and mixed scripts.
+    const finish=/(?:立[\s\p{P}]*即[\s\p{P}]*[发發][\s\p{P}]*送|完[\s\p{P}]*[毕畢][\s\p{P}]*完[\s\p{P}]*[毕畢]|(?<![a-z0-9])over[\s\p{P}]*over)$/iu.exec(normalized)
+    const legacy=task.end==='完毕'
+    const suffix=finish?.[0] || (legacy && /(?:^|[^a-z0-9])over$/i.test(normalized) ? normalized.slice(-4) :
+      legacy && normalized.endsWith('完畢') ? '完畢' : task.end)
+    if (!normalized.endsWith(suffix)) return status('正在听取 ' + task.name + '，说「立即发送」或「' + task.end + '」结束')
+    if (finish) task.send=task.armed && maySend() && option('named-send')!==false && node('send')?.checked
     composing = null
     const text = normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim()
     const dest = bindings.get(task.name)
+    if (dest!==task.dest) return status('目标已改变，已取消投送')
     if (!dest || !text) return status('没有需要写入的内容')
     if (task.send) {
       const check = new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail:text})
       if (!task.armed || !maySend() || option('named-send') === false || !node('send')?.checked || document.dispatchEvent(check))
-        return status('双呼发送未开启或内容需要核对，未写入或发送')
+        return status('指名发送未开启或内容需要核对，未写入或发送')
     }
     const ok = await call({...dest,action:task.send ? 'send' : 'write',text},n)
     if (!valid(n)) return
@@ -1047,6 +1064,31 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
 function wakeBadges(fields,unchanged,manage) {
   const overlays=new Map()
   let raf=0, nextCheck=0
+  // A visible editor can fill the entire viewport. Prefer the outside edges,
+  // then move along the viewport edge instead of hiding the name.
+  function position(r,width,view,occupied,editors) {
+    const left=x=>Math.max(view.left,Math.min(view.right-width,x))
+    const top=y=>Math.max(view.top,Math.min(view.bottom-24,y))
+    const overlaps=(x,y,b)=>x<b.right+1 && x+width+1>b.left && y<b.bottom+1 && y+25>b.top
+    const below=r.bottom+2, above=r.top-26
+    const x=left(r.left), y=top(below+24<=view.bottom?below:above)
+    const outside=[[x,below],[x,above],[r.right+2,top(r.top)],[r.left-width-2,top(r.top)]]
+    for(const [a,b] of outside){
+      if(left(a)===a && top(b)===b && !occupied.some(box=>overlaps(a,b,box)) &&
+          !editors.some(box=>overlaps(a,b,box)))return [a,b]
+    }
+    // Pack adjacent tags into free horizontal gaps, including for tall
+    // editors where the only usable space is inside the editor itself.
+    for(let step=0;step<=occupied.length;step++){
+      for(const row of new Set([top(y+step*26),top(y-step*26)])){
+        const blocks=occupied.filter(box=>row<box.bottom+1 && row+25>box.top)
+        const xs=[x,left(r.right-width),...blocks.flatMap(box=>[left(box.right+2),left(box.left-width-2)])]
+        const free=xs.find(col=>!blocks.some(box=>overlaps(col,row,box)))
+        if(free!==undefined)return [free,row]
+      }
+    }
+    return [x,y]
+  }
   function overlay(el,items) {
     const host=document.createElement('div')
     for(const attr of ['data-otoji-bound','data-no-dictation','data-no-reading','data-private'])host.setAttribute(attr,'')
@@ -1088,6 +1130,7 @@ function wakeBadges(fields,unchanged,manage) {
     let timer
     const show=open=>{
       clearTimeout(timer)
+      host.style.setProperty('z-index',open?'2147483647':'2147483646','important')
       menu.hidden=!open
       icon.setAttribute('aria-expanded',String(open))
     }
@@ -1141,23 +1184,24 @@ function wakeBadges(fields,unchanged,manage) {
       clipped=!entry.isIntersecting
     }):null
     visible?.observe(el)
-    return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(){
-      const r=el.getBoundingClientRect()
-      const above=r.bottom+26>innerHeight
-      const x=Math.max(0,Math.min(innerWidth-host.offsetWidth,r.left))
-      const y=above?r.top-26:r.bottom+2
-      const hide=clipped||!r.width||!r.height||y<0||y+24>innerHeight||r.right<0||r.left>innerWidth
-      const pos=[hide,x,y,above,innerWidth,innerHeight].join()
+    return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(r,view,occupied,editors){
+      if(!host.isConnected)document.documentElement.append(host)
+      const hide=clipped||!r.width||!r.height||r.right<=view.left||r.left>=view.right||
+        r.bottom<=view.top||r.top>=view.bottom
+      const width=host.offsetWidth
+      const [x,y]=hide?[0,0]:position(r,width,view,occupied,editors)
+      if(!hide)occupied.push({left:x,right:x+width,top:y,bottom:y+24})
+      const pos=[hide,x,y,view.left,view.right,view.top,view.bottom].join()
       if(pos===prior)return
       prior=pos
       host.style.setProperty('visibility',hide?'hidden':'visible','important')
       host.style.setProperty('left',x+'px','important')
       host.style.setProperty('top',y+'px','important')
-      menu.style.left=Math.max(-x,Math.min(0,innerWidth-x-272))+'px'
-      const up=y>innerHeight/2
+      menu.style.left=Math.max(view.left-x,Math.min(0,view.right-x-272))+'px'
+      const up=y>(view.top+view.bottom)/2
       menu.style.bottom=up?'100%':'auto'
       menu.style.top=up?'auto':'100%'
-      menu.style.maxHeight=(up?y:innerHeight-y-24)+'px'
+      menu.style.maxHeight=(up?y-view.top:view.bottom-y-24)+'px'
     }}
   }
   function refresh(){
@@ -1178,7 +1222,13 @@ function wakeBadges(fields,unchanged,manage) {
   }
   function update(time){
     if(time>=nextCheck){nextCheck=time+400;refresh()}
-    for(const item of overlays.values())item.place()
+    const viewport=window.visualViewport
+    const left=viewport?.offsetLeft||0, top=viewport?.offsetTop||0
+    const view={left,top,right:left+(viewport?.width||innerWidth),bottom:top+(viewport?.height||innerHeight)}
+    const editors=Array.from(overlays.keys(),el=>el.getBoundingClientRect())
+    const occupied=typeof badge!=='undefined'&&badge?.isConnected?[badge.getBoundingClientRect()]:[]
+    let index=0
+    for(const item of overlays.values())item.place(editors[index++],view,occupied,editors)
     raf=overlays.size?requestAnimationFrame(update):0
   }
   return {refresh}

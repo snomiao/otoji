@@ -146,6 +146,15 @@
     </div></div>
     <p class="hint">当前模型不支持热词，切换到支持的模型后生效。</p>
   </dialog>
+  <dialog id="telegram-guide" class="polish-config" aria-labelledby="telegram-title" data-no-dictation data-no-reading>
+    <div class="line"><h2 id="telegram-title">电报手册</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+    <p>读出输入框旁的名字。听到提示音后可以停顿、分几句说，目标页不需要在前台。</p>
+    <p><b>青山白云</b>，我刚到。你在哪儿？<b>立即发送</b></p>
+    <p><b>青山白云</b>，明早九点见。<b>完毕完毕</b></p>
+    <p><b>Blue Lake Bird</b>, see you at nine. <b>Over over</b></p>
+    <p>只说一次「完毕」或「over」不会结束。连续 30 秒没有新定稿会取消。4b2 关闭时只写草稿，发送需要空白聊天框和明确的发送按钮。</p>
+    <p>改名可悬停输入框标签，或在 4b1 配置里修改。</p>
+  </dialog>
   <dialog id="wake-dialog" aria-labelledby="wake-title" data-no-dictation data-no-reading>
     <div class="line">
       <h2 id="wake-title">指名投送</h2>
@@ -258,6 +267,7 @@
           </div>
           <div class="delivery-cell naming-send">
             <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label>
+            <button type="button" id="telegram-open" aria-haspopup="dialog" aria-controls="telegram-guide">电报手册</button>
           </div>
           <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
         </div>
@@ -408,9 +418,9 @@
     <section class="try" id="wake-settings" data-no-dictation>
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled" checked>优先处理语音指令和指名投送</label>
-      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" checked disabled>双呼发送</label>
-      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，立即执行」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
-      <label class="line">投送结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" checked disabled>指名发送</label>
+      <p class="hint">说出名字，听到提示音后继续说。用「立即发送」「完毕完毕」或「over over」结束。关闭 4b2 只写草稿。刷新目标页可能断开绑定。</p>
+      <label class="line">投送结束词 <input id="wake-end" value="完毕完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
       <p class="hint">点击名字可改名，× 解绑。也可以悬停输入框标记操作。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
     </section>
@@ -526,7 +536,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.22</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.23</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
