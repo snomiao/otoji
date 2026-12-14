@@ -7,12 +7,14 @@ import {createContext, runInContext} from 'node:vm'
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
 const page = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
 const ids = [...page.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])
+const defaultChecks = new Set(page.match(/<input[^>]*>/g).filter(tag=>/\bchecked\b/.test(tag)).map(tag=>tag.match(/id="([^"]+)"/)?.[1]))
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 class Element extends EventTarget {
   constructor(name) {
     super()
-    this.name = name
+    this.name = this.id = name
+    this.defaultChecked = page.match(/<input[^>]*>/g).some(tag=>tag.includes('id="'+name+'"') && /\bchecked\b/.test(tag))
     this.value = name === 'scope' ? 'site' : name === 'top' ? '128' : ''
     this.checked = false
     this.hidden = true
@@ -53,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({fresh=false, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -77,7 +79,7 @@ function fixture({activity, sessionStorage, navigation='navigate', storage, mult
   permission.state = 'granted'
   const document = new Element('document')
   document.documentElement = {dataset:{tabDictation:'1', tabDictationProtocol:'2', browser:String(browser),
-    dev:String(dev), tabDictationDev:loader ? '1' : ''}}
+    dev:String(dev), ...(fresh?{tabDictationAuto:'1'}:{}), tabDictationDev:loader ? '1' : ''}}
   function layout() {
     const body = new Element('body')
     body.dataset.mode = 'off'
@@ -159,7 +161,10 @@ function fixture({activity, sessionStorage, navigation='navigate', storage, mult
   }
   const cancel = id => state.timers.delete(id)
   const context = createContext({
-    localStorage:storage, sessionStorage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
+    localStorage:{
+      getItem:key=>storage?.getItem(key) ?? (!fresh && (key==='otoji.speaker.v1' || key.startsWith('otoji.route.')) ? 'off' : null),
+      setItem:(key,value)=>storage?.setItem(key,value)
+    }, sessionStorage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
     Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
     navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
@@ -250,17 +255,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.18/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.19/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.18 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.19 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.18'
+  data.tabDictationVersion = '1.19.19'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.19'
+  data.tabDictationVersion = '1.19.20'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +280,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.18'
+  data.tabDictationVersion = '1.19.19'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -817,7 +822,7 @@ test('focus timing and endpoint apply live and persist across native and browser
   }
 })
 
-test('auto send is off by default, follows page levels, and resets on stop', async () => {
+test('a saved auto send opt-out follows page levels', async () => {
   const h = fixture(), states = []
   h.document.documentElement.dataset.tabDictationAuto='1'
   h.emit('installed')
@@ -840,7 +845,7 @@ test('auto send is off by default, follows page levels, and resets on stop', asy
   checkbox.dispatchEvent(new Event('change'))
   assert.equal(states.at(-1).level,4)
   h.emit('stop')
-  assert.equal(checkbox.checked,false)
+  assert.equal(checkbox.checked,true)
 })
 
 test('route changes sound once, speech updates stay quiet, activation plays a pair and mute wins',async()=>{
@@ -1188,4 +1193,36 @@ test('targeted captions push each interim revision without publishing sensitive 
     h.sockets[0].log({target,start:1000,version:++version,text,reason,sentences:[text],finalized})
   assert.deepEqual(events.map(e=>[e.draft,e.version]),[['One',1],['One two',2]])
   h.emit('stop')
+})
+
+test('first mic use offers voiceprint without recording, skip persists and leaves normal capture available',async()=>{
+  const map=new Map(), storage={getItem:key=>map.get(key),setItem:(key,value)=>map.set(key,value)}
+  const h=fixture({fresh:true,storage})
+  for(const id of ['command-input','named-input','named-send','command-speak','command-echo','auto-input','local-polish'])
+    assert.equal(h.field(id).checked,true,id)
+  h.field('command-input').checked=false
+  h.field('command-input').dispatchEvent(new Event('change'))
+  assert.equal(h.field('named-send').checked,true)
+  assert.equal(h.field('speaker-filter').checked,false)
+  h.field('toggle').click()
+  assert.equal(h.field('speaker-dialog').open,true)
+  assert.equal(h.field('speaker-skip').hidden,false)
+  assert.equal(h.requests.length,0)
+  h.field('speaker-skip').click()
+  await flush()
+  assert.equal(h.requests.length,1)
+  assert.equal(h.field('speaker-dialog').open,false)
+  h.emit('stop')
+  const next=fixture({fresh:true,storage})
+  await next.start()
+  assert.equal(next.requests.length,1)
+  next.emit('stop')
+})
+
+test('voiceprint opt-in requires explicit enrollment again on next visit',()=>{
+  const h=fixture({fresh:true,storage:{getItem:key=>key==='otoji.speaker.v1'?'on':null}})
+  h.field('toggle').click()
+  assert.equal(h.field('speaker-dialog').open,true)
+  assert.equal(h.field('speaker-skip').hidden,true)
+  assert.equal(h.requests.length,0)
 })

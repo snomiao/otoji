@@ -178,7 +178,7 @@ test("production emits only the static allowlist, with no development grants or 
   const local = page.match(/<input\b[^>]*\bid="local-polish"[^>]*>/)?.[0];
   assert.ok(local);
   assert.match(local, /\bautocomplete="off"/);
-  assert.doesNotMatch(local, /\bchecked\b/);
+  assert.match(local, /\bchecked\b/);
   assert.match(page, /id="send-state" role="status"/);
   new Script(assets["dictation/polish.js"]);
   assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);

@@ -57,7 +57,7 @@
     <progress id="speaker-progress" max="300" value="0" aria-label="声纹录音进度"></progress>
     <p id="speaker-step" role="status"></p>
     <small id="speaker-privacy"></small>
-    <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
+    <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-skip" hidden>跳过，直接听写</button><button type="button" id="speaker-start">开始录音</button></div>
   </dialog>
   <dialog id="sleep-dialog" aria-labelledby="sleep-title" data-no-dictation data-no-reading>
     <div class="line">
@@ -84,7 +84,7 @@
         <label>检测方式<select id="sleep-vad" autocomplete="off">
           <option value="auto">自动</option><option value="energy">固定音量</option>
         </select></label>
-        <label>音量阈值<input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output></label>
+        <label>音量阈值<input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output><span class="sleep-live">当前 <span id="sleep-current" aria-live="off">—</span></span></label>
         <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
         <label>后缓冲<input id="sleep-post" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
       </div>
@@ -101,7 +101,7 @@
     </fieldset>
     <div class="pipeline">
         <div class="step">
-          <label><input type="checkbox" id="wake-filter" autocomplete="off">指令唤醒词</label>
+          <label><input type="checkbox" id="wake-filter" checked autocomplete="off">指令唤醒词</label>
           <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
         </div>
       <p>用于语音指令和指名投送，与休眠唤醒分开设置。</p>
@@ -129,10 +129,6 @@
       <button type="button" id="words-close" autofocus>关闭</button>
     </div>
     <p id="asr-note"></p>
-    <div class="line" id="offline-pack" hidden>
-      <button type="button" id="prepare-offline">下载离线模型 · SenseVoice 240 MB</button>
-      <span id="offline-progress" role="status"></span>
-    </div>
     <div class="pipeline"><div class="step">
           <label for="words-rule">热词规则</label>
           <select id="words-rule">
@@ -233,17 +229,17 @@
         </div>
         <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
           <div class="delivery-cell">
-            <label><small>4a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
+            <label><small>4a1</small><input id="command-input" checked type="checkbox" autocomplete="off">语音指令</label>
             <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell">
             <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
-            <label><input id="command-speak" type="checkbox" autocomplete="off">播报确认口令</label>
+            <label><input id="command-speak" checked type="checkbox" autocomplete="off">播报确认口令</label>
           </div>
         </div>
         <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
           <div class="delivery-cell">
-            <label><small>4b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
+            <label><small>4b1</small><input id="named-input" checked type="checkbox" autocomplete="off">指名投送</label>
           </div>
           <select id="name-style" aria-label="指名投送自动命名">
             <option value="zh">四字中文</option>
@@ -255,20 +251,20 @@
             <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell naming-send">
-            <label><small>4b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
+            <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label>
           </div>
           <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
           <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
-          <label><small>4c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
+          <label><small>4c2</small><input id="local-polish" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
         <div class="step" id="reply-step">
-          <label><small>5a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
+          <label><small>5a</small><input id="reply-reading" checked type="checkbox" autocomplete="off">回信朗读</label>
           <select id="reply-mode" aria-label="回信朗读模式">
             <option value="auto">自动发现</option>
             <option value="rules">仅手动规则</option>
@@ -381,8 +377,8 @@
       <label class="line" for="lock-level">锁定范围
         <select id="lock-level" autocomplete="off">
           <option value="0">0 · 不锁定，跟随输入焦点</option>
-          <option value="1" selected>1 · 本页有焦点时写入</option>
-          <option value="2">2 · 本页有焦点时写入并发送</option>
+          <option value="1">1 · 本页有焦点时写入</option>
+          <option value="2" selected>2 · 本页有焦点时写入并发送</option>
           <option value="3">3 · 此浏览器配置有焦点时</option>
           <option value="4">4 · 始终投递，包括浏览器在后台时</option>
         </select>
@@ -392,8 +388,8 @@
     </section>
     <section class="try" id="wake-settings" data-no-dictation>
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
-      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和锁定发送</label>
-      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" disabled>双呼发送 · 仅本次开启</label>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled" checked>优先处理语音指令和指名投送</label>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" checked disabled>双呼发送</label>
       <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
@@ -505,7 +501,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.18</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.19</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

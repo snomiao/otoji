@@ -11,7 +11,7 @@ const site = await serveSite()
 const browser = await chromium.launch({headless:true, args:['--disable-gpu'],
   executablePath:process.env.CHROME_PATH || chromium.executablePath()})
 try {
-  const page = await browser.newPage({viewport:{width:1100,height:840}})
+  const page = await browser.newPage({serviceWorkers:'block',viewport:{width:1100,height:840}})
   const errors = [], calls = [], routes = []
   const token = randomBytes(32).toString('base64url')
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
@@ -61,7 +61,7 @@ try {
   `
   // Fresh profile with no installer. Use the same synthetic microphone,
   // but never publish its session key to a late or incompatible script.
-  const standalone = await browser.newPage()
+  const standalone = await browser.newPage({serviceWorkers:'block'})
   standalone.setDefaultTimeout(6000)
   standalone.on('pageerror',e=>errors.push(e.message))
   await standalone.route('**/*',route=>{
@@ -83,6 +83,7 @@ try {
   await standalone.locator('#sleep-light').fill('3')
   await standalone.locator('#sleep-close').click()
   await standalone.locator('#toggle').click()
+  await standalone.locator('#speaker-skip').click()
   await standalone.waitForFunction(()=>document.querySelector('#state').textContent==='仅记录')
   assert.ok(await standalone.locator('#auto-input').isEnabled())
   await standalone.waitForFunction(()=>document.querySelector('#sleep-status').textContent.includes('浅眠'),null,{timeout:10000})
@@ -132,10 +133,10 @@ try {
   assert.equal(await page.locator('#scope').inputValue(),'site')
   assert.equal(await page.locator('#top').inputValue(),'128')
   assert.equal(await page.locator('.polish-live').isVisible(),false)
-  assert.equal(await page.locator('#local-polish').isChecked(),false)
-  assert.equal(await page.locator('#lock-level').inputValue(),'1')
-  assert.equal(await page.locator('#wake-enabled').isChecked(),false)
-  assert.equal(await page.locator('#reading-enabled').isChecked(),false)
+  assert.equal(await page.locator('#local-polish').isChecked(),true)
+  assert.equal(await page.locator('#lock-level').inputValue(),'2')
+  assert.equal(await page.locator('#wake-enabled').isChecked(),true)
+  assert.equal(await page.locator('#reading-enabled').isChecked(),true)
   await page.locator('#screen-nav').waitFor()
   assert.equal(await page.locator('#asr-note').textContent(),'')
   assert.ok(await page.locator('#asr-enabled').isChecked())
