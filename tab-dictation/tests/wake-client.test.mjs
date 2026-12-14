@@ -41,7 +41,7 @@ function fixture() {
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
-      pageId:()=>tabId+'page',deepFocus:()=>el,eligible:()=>true,privateEditor:()=>el.private,
+      pageId:()=>tabId+'page',deepFocus:()=>el,eligible:()=>true,privateEditor:e=>e.private,
       value:e=>e.value,insert(e,text){e.value+=text; return true}
     })
     sync()
@@ -152,4 +152,45 @@ test('exact origin including port scopes aliases and the short binding form only
   log(['小音小輸入框绑定 工作'],{origin,start:3})
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,'海风、工作')
+})
+
+test('panel routes to captured editor without focus and isolates names by document',async()=>{
+  const {first,second,hub,sent,log}=fixture()
+  const manage = first.sync.manage
+  const other = {...first.el,value:''}
+  first.slice.group.el = null
+  assert.deepEqual([...await manage('bind','小花',other)],['小花'])
+  assert.deepEqual([...await second.sync.manage('list')],[])
+  await assert.rejects(second.sync.manage('bind','小花',second.el),/不可用/)
+  await assert.rejects(second.sync.manage('unbind','小花'),/不可用/)
+  log(['小花，测试完毕'])
+  await sleep(10)
+  assert.equal(other.value,'测试')
+  assert.equal(first.el.value,'draft')
+  await manage('bind','小花',first.el)
+  log(['小花，下一次完毕'],{start:2})
+  await sleep(10)
+  assert.equal(first.el.value,'draft下一次')
+  assert.equal(other.value,'测试')
+  assert.deepEqual([...await manage('unbind','小花')],[])
+  assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+  assert.doesNotMatch(sent.join(''),/小花|测试|draft/)
+})
+
+test('panel rejects unsafe or changed targets, pending commands and inactive sessions',async()=>{
+  const {first,log,disable}=fixture()
+  const manage = first.sync.manage
+  await assert.rejects(manage('bind','小花',{...first.el,private:true}),/普通输入框/)
+  await assert.rejects(manage('bind','小花',{...first.el,closest:()=>true}),/普通输入框/)
+  await assert.rejects(manage('bind','Otoji',first.el),/命令/)
+  const pending = manage('bind','小花',first.el)
+  first.el.value='manual'
+  await assert.rejects(pending,/改变/)
+  assert.deepEqual([...await manage('list')],[])
+  await manage('bind','小花',first.el)
+  log(['小花，测试'])
+  await assert.rejects(manage('unbind','小花'),/其他命令/)
+  disable()
+  assert.deepEqual([...await manage('list')],[])
+  await assert.rejects(manage('bind','小花',first.el),/开启/)
 })

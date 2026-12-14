@@ -6,7 +6,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
   let sequence = Promise.resolve()
-  let frame, answer
+  let frame, answer, managing
   const tone = kind => document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:kind}))
   function chat(request) {
     const log = node('chat')
@@ -45,6 +45,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     frame = answer = null
     if (local && !keepCursor) node('chat')?.replaceChildren()
     pending?.finish(false)
+    managing?.finish(stale)
     sequence = Promise.resolve()
     composing = null
     fields.clear()
@@ -86,17 +87,112 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       !privateEditor(el) && (el.tagName === 'TEXTAREA' || el.isContentEditable ||
         (el.tagName === 'INPUT' && el.type === 'text'))
   }
+  const capture = el => ({el,previous:value(el),href:location.href,parent:el.parentElement,
+    form:el.form,label:el.getAttribute('aria-label')})
+  const unchanged = ({el,href,parent,form,label}) => href === location.href && safe(el) &&
+    el.parentElement === parent && el.form === form && el.getAttribute('aria-label') === label
+  const panel = bus + '.panel'
+  const stale = '页面、输入框或听写会话已改变，请重新打开面板'
+  const busy = '正在处理其他命令，请稍后重试'
+  if (!local) {
+    sync.manage = async (action,name = '',el) => {
+      sync()
+      const n = epoch
+      if (!valid(n)) {
+        if (action === 'list') return []
+        throw new Error('请先在麦克风页开启唤醒词模式')
+      }
+      if (managing) throw new Error(busy)
+      if (!['list','bind','unbind'].includes(action)) throw new Error('不支持此操作')
+      if (action === 'bind' && !safe(el)) throw new Error('请选择普通输入框')
+      const ticket = id(), page = pageId(), href = location.href
+      const dest = action === 'bind' ? capture(el) : null
+      return new Promise((resolve,reject) => {
+        const finish = (error,names) => {
+          if (managing?.ticket !== ticket) return
+          clearTimeout(timer)
+          managing = null
+          if (!valid(n) || pageId() !== page || location.href !== href) error = stale
+          if (error) reject(new Error(error))
+          else resolve(names)
+        }
+        const timer = setTimeout(()=>finish('麦克风页未响应，请刷新列表'),5500)
+        managing = {ticket,action,page,href,dest,finish}
+        void publish(panel,{action,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
+      })
+    }
+    listen(panel + '.' + tabId,msg => {
+      if (managing && msg.ticket === managing.ticket && msg.page === managing.page)
+        managing.finish(msg.error,msg.names)
+    })
+  } else {
+    // Share the voice queue and its single acknowledgement slot. A round trip
+    // to the originating page confirms a pending request before changing routes.
+    listen(panel,(msg,n) => {
+      const {tab,page,ticket,action} = msg
+      if (!tab || !page || !ticket || received.has(ticket)) return
+      received.add(ticket)
+      if (received.size > 256) received.delete(received.values().next().value)
+      const own = dest => dest.tab === tab && dest.page === page
+      const reply = error => {
+        if (!valid(n)) return
+        const names = [...bindings].filter(([,dest])=>own(dest)).map(([name])=>name)
+        return publish(panel + '.' + tab,{ticket,page,names,error},n)
+      }
+      sequence = sequence.then(async () => {
+        if (!valid(n)) return
+        if (Math.abs(now()-msg.at) > 3800) return reply(stale)
+        if (action === 'list') return reply()
+        if (frame || (composing && now()-composing.at <= 30000)) return reply(busy)
+        if (!['bind','unbind'].includes(action) || !/^[\p{L}\p{N}]{1,24}$/u.test(msg.name))
+          return reply('请使用 1 至 24 个汉字、字母或数字')
+        const lower = msg.name.toLowerCase()
+        const name = [...bindings.keys()].find(w=>w.toLowerCase() === lower) || msg.name
+        const old = bindings.get(name)
+        if (old && !own(old)) return reply('此名称不可用')
+        if (action === 'unbind' && !old) return reply('此页没有该绑定')
+        if (action === 'bind') {
+          const end = trim(node('end')?.value || '') || '完毕'
+          if (/^(otoji|小音小音|小音小[输輸]入框|over)$/i.test(name) ||
+              lower === node('name')?.value?.trim().toLowerCase() || lower === end.toLowerCase())
+            return reply('请避开命令唤醒词和结束词')
+          if (!old && bindings.size >= 32) return reply('最多绑定 32 个唤醒词')
+        }
+        const dest = {tab,page,ref:id()}
+        const ok = await call({...dest,action:'confirm-'+action,request:ticket},n)
+        if (!valid(n)) return
+        if (ok !== true || Math.abs(now()-msg.at) >= 5000) {
+          forget(dest)
+          return reply(stale)
+        }
+        forget(old)
+        if (action === 'bind') bindings.set(name,dest)
+        else bindings.delete(name)
+        draw()
+        return reply()
+      }).catch(()=>reply(stale)).catch(()=>{})
+    })
+  }
   const maySend = () => !!current() && GM_getValue('tab-dictation.live.v1',null)?.wakeSend === true
   const wait = ms => new Promise(resolve=>setTimeout(resolve,ms))
   async function apply(msg,n) {
     if (msg.action === 'forget') return fields.delete(msg.ref)
     if (msg.page !== pageId()) return false
+    if (msg.action === 'confirm-bind' || msg.action === 'confirm-unbind') {
+      if (!managing || managing.ticket !== msg.request || managing.page !== msg.page ||
+          managing.href !== location.href || msg.action !== 'confirm-'+managing.action) return false
+      const {dest} = managing
+      if (dest) {
+        if (!unchanged(dest) || value(dest.el) !== dest.previous) return false
+        fields.set(msg.ref,dest)
+      }
+      return true
+    }
     if (msg.action === 'bind') {
       const slice = active(), el = slice?.group?.el
       if (!slice || slice.id !== msg.target || slice.mode || slice.until || slice.group.dead ||
           slice.group.terminal || !safe(el) || deepFocus() !== el || !eligible(el)) return false
-      fields.set(msg.ref,{el,previous:value(el),href:location.href,parent:el.parentElement,
-        form:el.form,label:el.getAttribute('aria-label')})
+      fields.set(msg.ref,capture(el))
       if (fields.size > 64) fields.delete(fields.keys().next().value)
       return true
     }
@@ -106,8 +202,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         msg.text.length > 2048) return false
     const {el} = dest
     const same = () => valid(n) && fields.get(msg.ref) === dest && msg.page === pageId() &&
-      dest.href === location.href && safe(el) && el.parentElement === dest.parent &&
-      el.form === dest.form && el.getAttribute('aria-label') === dest.label
+      unchanged(dest)
     if (!same() || value(el) !== dest.previous || (sending &&
         (!maySend() || dest.previous || msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
     writing = el

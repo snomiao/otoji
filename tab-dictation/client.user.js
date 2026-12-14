@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.15.0
+// @version      1.16.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -39,6 +39,7 @@
   const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
     b => b.toString(16).padStart(2, '0')).join('')
   const now = () => Date.now()
+  let closePanel, panelSession
   let session = ''
   let validUntil = 0
   let active = null
@@ -102,8 +103,9 @@
   const TITLE = 'tab-dictation.title.v1'
   const RECEIPT = 'tab-dictation.receipt.v1'
   const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
-  let wakeMode = false, syncWake
+  let wakeMode = false, syncWake, focusTime = true
   let transform = null
+  let sendDelay = 1500
   let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
   function currentLock() {
     const item = GM_getValue(LOCK,null)
@@ -393,6 +395,8 @@
     const stale = validUntil < now()
     validUntil = key ? value.at + 15000 : 0
     if (!key || key !== session) transform = null
+    sendDelay = delayMs(value?.sendDelay)
+    focusTime = value?.focusTime !== false
     const wake = !!(key && value?.wake)
     if (wakeMode !== wake) {
       wakeMode = wake
@@ -435,7 +439,9 @@
       return
     }
     if (relay && session && !key) relay.reset()
+    if (session !== key) closePanel?.()
     session = key
+    panelSession?.sync(key)
     syncWake?.()
     syncReading?.()
     resetWords(key)
@@ -549,12 +555,12 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, wake:status.wake === true, wakeSend:status.wake === true && status.wakeSend === true}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, sendDelay:delayMs(status.sendDelay), focusTime:status.focusTime !== false, wake:status.wake === true, wakeSend:status.wake === true && status.wakeSend === true}
       GM_setValue(STATE, next)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.15.0'
+      document.documentElement.dataset.tabDictationVersion = '1.16.0'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -727,6 +733,7 @@
     group.expected = el.value
     group.points = selection(el)
     acknowledge(group, text.length)
+    recordDelivery(slice.id,text)
   }
 
 
@@ -767,7 +774,7 @@
     return !!l && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
   }
 
-  function eligible(el, routed = false) {
+  function eligible(el, routed = false, late = false) {
     if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
       || suspended || blocked || composing || !session || validUntil < now()
       || (el === editing && now() < resumeAt)) return false
@@ -784,6 +791,7 @@
     if (style.visibility !== 'visible' || style.opacity === '0' ||
         (style.webkitTextSecurity && style.webkitTextSecurity !== 'none')) return false
     const r = surface.getBoundingClientRect()
+    if (late) return r.width >= 6 && r.height >= 6
     if (r.width < 6 || !inView(r)) return false
     const x = (Math.max(r.left, 0) + Math.min(innerWidth, r.right)) / 2
     const y = (Math.max(r.top, 0) + Math.min(innerHeight, r.bottom)) / 2
@@ -911,6 +919,7 @@
       originalRange = sel.getRangeAt(0).cloneRange()
     }
     return {el, expected: text, points, prefix: text.slice(0, a), suffix: text.slice(b),
+      owner:el.parentElement, form:el.form, label:el.getAttribute('aria-label'),
       terminal:terminalScreen(el), originalRange, slices: [], dead: false}
   }
 
@@ -1166,7 +1175,7 @@ SOFTWARE.
     const text = (slice.text || '').slice(0,slice.length || 0)
     const promote = (hits, words, limit) => [...new Set([...hits,...words])].slice(0,limit)
     const hits = homophones(text,slice.observed)
-    const words = promote(hits, slice.frequency.keys(), topK)
+    const words = promote([...(slice.custom || []),...hits], slice.frequency.keys(), topK)
     slice.ranked = words
     slice.terms = encodeList(words,1700)
     if (slice.polish && slice.visible) {
@@ -1179,6 +1188,13 @@ SOFTWARE.
   async function updateWords(slice) {
     if (!useContext || slice.scanning || slice.until) return
     slice.scanning = true
+    if (!local && panelSession) {
+      panelSession.ask('page','hints').then(words=>{
+        if (active !== slice || !useContext || !Array.isArray(words)) return
+        slice.custom = words
+        prioritize(slice)
+      }).catch(()=>{})
+    }
     const at = slice.wordsAt = now()
     const config = [scope, topK].join()
     try {
@@ -1430,11 +1446,173 @@ SOFTWARE.
     else if (!visible && debug?.selectionOnly) showBadge(false)
   }
 
+  /*__badge-panel__*/
+  /*__badge-data__*/
+  function recordDelivery(target,text) {
+    if (!text || !session || !panelSession) return
+    if (local) {
+      document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:'write'}))
+      return
+    }
+    const visible = active?.id === target && active.polish && useContext ? active.visible?.slice(0,32) : []
+    const item = {target,text:text.slice(-4096),title:document.title.slice(0,160),time:now(),visible}
+    void panelSession.ask('page','record',item).catch(()=>{})
+  }
+  function openBadgePanel() {
+    if (local || !session || !panelSession || closePanel || !samePage()) return
+    const original = active?.group?.el
+    const el = original && !active.mode && !active.group.terminal && eligible(original) ? original : null
+    const href = location.href, key = session, page = pageId
+    const usable = () => href === location.href && key === session && page === pageId && !hot?.signal.aborted
+    const canBind = !!el
+    const close = () => { closePanel = null }
+    const dispose = showPagePanel({canBind,close,async load(scope) {
+      if (!usable()) throw new Error('页面已变化，请重新打开')
+      const [saved,bindings] = await Promise.all([
+        panelSession.ask(scope,'load'),
+        scope === 'page' ? syncWake.manage('list').catch(()=>[]) : []
+      ])
+      return {...saved,bindings,canBind:canBind && el.isConnected,reading:syncReading?.monitoring?.() || false}
+    },async save(scope,action,value) {
+      if (!usable()) throw new Error('页面已变化，请重新打开')
+      if (action==='bind' || action==='unbind') {
+        if (scope !== 'page') throw new Error('请切换到当前页')
+        await syncWake.manage(action,value,el)
+        return action==='bind' ? '已绑定 '+value : '已解绑 '+value
+      }
+      if (action==='pick' || action==='reading') {
+        const ok = action==='pick' ? syncReading?.pick?.() : syncReading?.setPaused?.(!value)
+        if (!ok) throw new Error('请先在麦克风页开启网页朗读')
+        return '已更新朗读设置'
+      }
+      await panelSession.ask(scope,action,value)
+      return action==='clear' ? '已清空最近写入' : '已保存'
+    }})
+    closePanel = () => { dispose(); close() }
+  }
+  hot?.dispose(()=>closePanel?.())
+  on(window,'pagehide',()=>closePanel?.())
+  function installBadgePosition(host, tag, stack, menu, pop, updateMenu) {
+    // Store only fractions of the travel range. The endpoints double as dock
+    // positions, so no site, editor, display dimensions or text is persisted.
+    const key = 'tab-dictation.badge-position.v1'
+    const saved = GM_getValue(key, null)
+    const fraction = n => Number.isFinite(n) && n >= 0 && n <= 1
+    let position = fraction(saved?.x) && fraction(saved?.y) ? saved : null
+    let drag, ignoreClick = false
+    const viewport = window.visualViewport
+    const lifetime = new AbortController()
+    const label = tag.getAttribute('aria-label')
+    const contents = document.createElement('span')
+    contents.append(...tag.childNodes)
+    const handle = document.createElement('span')
+    tag.append(contents,handle)
+    tag.id = 'td-pill'
+    tag.style.cssText += ';touch-action:none;user-select:none;white-space:nowrap'
+    const clamp = (value,max) => Math.min(max, Math.max(0,value))
+
+    function place(point) {
+      const dock = !point && (position?.x === 0 ? 'left' : position?.x === 1 ? 'right' : '')
+      if (dock) tag.dataset.dock = dock
+      else delete tag.dataset.dock
+      contents.hidden = !!dock
+      handle.hidden = !dock
+      handle.textContent = dock === 'left' ? '›' : '‹'
+      tag.style.padding = dock ? '8px 6px' : '6px 12px'
+      tag.style.fontSize = dock ? '18px' : '12px'
+      tag.style.borderRadius = !dock ? '20px' : dock === 'left' ? '0 14px 14px 0' : '14px 0 0 14px'
+      tag.style.cursor = point ? 'grabbing' : 'grab'
+      tag.setAttribute('aria-label',dock ? '展开随页听写' : label)
+      tag.title = dock ? '点击展开或拖动' : '拖动调整位置，移到两侧收起'
+      const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight
+      const dx = viewport?.offsetLeft || 0, dy = viewport?.offsetTop || 0
+      const w = tag.offsetWidth, h = tag.offsetHeight
+      const maxX = Math.max(0,width-w), maxY = Math.max(0,height-h)
+      const x = clamp(point ? point.x-dx : position ? position.x*maxX : maxX-14,maxX)
+      const y = clamp(point ? point.y-dy : position ? position.y*maxY : maxY-14,maxY)
+      host.style.setProperty('left',x+dx+'px','important')
+      host.style.setProperty('top',y+dy+'px','important')
+      const left = x <= maxX/2, below = y < maxY/2
+      stack.style.left = left ? '0' : 'auto'
+      stack.style.right = left ? 'auto' : '0'
+      stack.style.top = below ? '100%' : 'auto'
+      stack.style.bottom = below ? 'auto' : '100%'
+      stack.style.alignItems = left ? 'flex-start' : 'flex-end'
+      stack.style.flexDirection = below ? 'column-reverse' : 'column'
+      stack.style.width = Math.max(0,Math.min(450,(left ? width-x : x+w)-6))+'px'
+      stack.style.maxHeight = Math.max(0,(below ? maxY-y : y)-6)+'px'
+      menu.style.paddingBlock = below ? '6px 0' : '0 6px'
+      updateMenu()
+      return {x,y,maxX,maxY}
+    }
+
+    function save(next) {
+      position = next
+      GM_setValue(key,position)
+      place()
+    }
+    tag.addEventListener('pointerdown', e => {
+      if (!e.isTrusted || !e.isPrimary || e.button !== 0 || drag) return
+      ignoreClick = false
+      const rect = tag.getBoundingClientRect()
+      drag = {id:e.pointerId,x:e.clientX,y:e.clientY,left:rect.left,top:rect.top}
+      tag.setPointerCapture(e.pointerId)
+    })
+    tag.addEventListener('pointermove', e => {
+      if (!e.isTrusted || drag?.id !== e.pointerId) return
+      const dx = e.clientX-drag.x, dy = e.clientY-drag.y
+      if (!drag.point && Math.hypot(dx,dy) < 5) return
+      if (!drag.point) {
+        ignoreClick = true
+        tag.dataset.dragging = 'true'
+        if (!pop.hidden) {
+          pop.hidden = true
+          stack.appendChild(menu)
+          tag.setAttribute('aria-expanded','false')
+        }
+      }
+      // On expansion keep the handle's grab point under the pointer.
+      const shift = position?.x === 1 ? tag.offsetWidth : 0
+      if (shift && !drag.point) {
+        place({x:drag.left,y:drag.top})
+        drag.left -= tag.offsetWidth-shift
+      }
+      drag.point = place({x:drag.left+dx,y:drag.top+dy})
+    })
+    function finish(e) {
+      if (!e.isTrusted || drag?.id !== e.pointerId) return
+      const point = drag.point
+      drag = null
+      delete tag.dataset.dragging
+      if (!point) return
+      if (e.type !== 'pointerup') return place()
+      const {x,y,maxX,maxY} = point
+      save({x:x <= 12 ? 0 : maxX-x <= 12 ? 1 : x/maxX, y:maxY ? y/maxY : .5})
+    }
+    for (const event of ['pointerup','pointercancel','lostpointercapture']) tag.addEventListener(event,finish)
+    tag.addEventListener('click', e => {
+      if (!e.isTrusted) return
+      if (ignoreClick && e.detail) {
+        ignoreClick = false
+        e.stopImmediatePropagation()
+      } else if (tag.dataset.dock) {
+        e.stopImmediatePropagation()
+        save({x:position.x === 0 ? .04 : .96, y:position.y})
+      }
+    },true)
+    const resize = () => { if (!drag) place() }
+    for (const target of [window,viewport]) target?.addEventListener('resize',resize,{signal:lifetime.signal})
+    viewport?.addEventListener('scroll',resize,{signal:lifetime.signal})
+    place()
+    return () => lifetime.abort()
+  }
+
   function showBadge(visible, selectionOnly = false) {
     if (!visible) {
       monitorWords(null)
       clearTimeout(debug?.dismiss)
       clearTimeout(debug?.noticeTimer)
+      debug?.stopPosition()
       badge?.remove()
       badge = debug = null
       return
@@ -1442,7 +1620,7 @@ SOFTWARE.
     if (debug?.selectionOnly && !selectionOnly) showBadge(false)
     if (badge?.isConnected || !document.documentElement) return
     const host = badge = document.createElement('div')
-    host.style.cssText = 'all:initial!important;position:fixed!important;right:14px!important;bottom:14px!important;z-index:2147483646!important;display:block!important'
+    host.style.cssText = 'all:initial!important;position:fixed!important;width:max-content!important;z-index:2147483646!important;display:block!important'
     const root = host.attachShadow({mode:'closed'})
     const add = (parent, name, css, text = '') => {
       const item = document.createElement(name)
@@ -1485,13 +1663,22 @@ SOFTWARE.
     const bind = add(menu,'button','cursor:pointer;background:#fff;color:#154639;border:1px solid #b5d8c2;border-radius:12px;padding:9px 13px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 3px 16px #10281f26','绑定选区朗读')
     bind.type = 'button'
     bind.id = 'td-bind-selection'
+    const panel = add(menu,'button',bind.style.cssText,'记录与设置')
+    panel.type = 'button'
+    panel.id = 'td-panel'
+    panel.style.marginInlineStart = '5px'
+    panel.addEventListener('click', event => {
+      if (event.isTrusted && badge === host) openBadgePanel()
+    })
     const notice = add(menu,'div','margin-bottom:5px;max-width:240px;border-radius:10px;padding:7px 11px;background:#153731;color:#fff;font:13px/1.5 system-ui,sans-serif')
     notice.setAttribute('role','status')
     menu.prepend(notice)
     notice.hidden = menu.hidden = true
     let hovering = false, pinnedMenu = false
     function updateMenu() {
-      menu.hidden = local || !!active?.group.terminal || !(hovering || pinnedMenu || !pop.hidden || !notice.hidden)
+      bind.hidden = local || !!active?.group.terminal
+      menu.hidden = !!tag.dataset.dock || !!tag.dataset.dragging ||
+        !(hovering || pinnedMenu || !pop.hidden || !notice.hidden)
     }
     host.addEventListener('pointerenter', () => { hovering = true; updateMenu() })
     host.addEventListener('pointerleave', () => { hovering = false; updateMenu() })
@@ -1511,6 +1698,19 @@ SOFTWARE.
       tag.textContent = '●  随页听写  ⌃'
       tag.setAttribute('aria-label','随页听写 · 选区朗读菜单')
     }
+    // Use one stack so notices and streaming text follow the pill in either
+    // direction without covering one another or intercepting page clicks.
+    const stack = add(root,'div','position:absolute;display:flex;pointer-events:none')
+    root.prepend(stack)
+    for (const el of [lock,toast,paste,pop,menu]) {
+      stack.appendChild(el)
+      el.style.position = 'static'
+      el.style.boxSizing = 'border-box'
+      el.style.maxWidth = '100%'
+      el.style.minHeight = '0'
+      el.style.overflow = 'auto'
+      if (el !== lock && el !== toast) el.style.pointerEvents = 'auto'
+    }
     // Keep the original editor focused while opening and scrolling the panel.
     for (const name of ['pointerdown','mousedown']) root.addEventListener(name, e => e.preventDefault())
     tag.addEventListener('click', e => {
@@ -1522,18 +1722,17 @@ SOFTWARE.
         return
       }
       pop.hidden = !pop.hidden
-      menu.style.position = pop.hidden ? 'absolute' : 'static'
-      if (pop.hidden) root.appendChild(menu)
+      if (pop.hidden) stack.appendChild(menu)
       else pop.prepend(menu)
       updateMenu()
-      lock.style.bottom = pop.hidden ? '42px' : (pop.offsetHeight + 48) + 'px'
       if (!debug.stream) toast.style.opacity = '0'
       tag.setAttribute('aria-expanded', String(!pop.hidden))
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
     })
     document.documentElement.appendChild(host)
-    debug = {selectionOnly, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
+    const stopPosition = installBadgePosition(host, tag, stack, menu, pop, updateMenu)
+    debug = {selectionOnly, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     if (active) refreshDebug(active)
   }
@@ -1731,7 +1930,7 @@ SOFTWARE.
       g.originalRange.collapse(false)
     }
     const renewed = g.lock = {...l, target:next.id, index:0, nonce:id(), consumed:'', mode:sendMode,
-      paused:false, busy:false, reading:false, waiting:0, sealedTitle:null, clicked:false, preview:0,
+      paused:false, busy:false, reading:false, waiting:0, ready:[], checkPreview:null, sealedTitle:null, clicked:false, preview:0,
       draft:!!g.expected || !autoSend || !sendMode || !l.chat}
     active = next
     beginLease(renewed)
@@ -1998,6 +2197,7 @@ SOFTWARE.
       g.points = fresh.points
       l.consumed = slice.text.slice(0,end)
       l.index++
+      l.ready.shift()
       l.waiting = 0
       l.busy = l.clicked = false
       displayLock()
@@ -2011,14 +2211,26 @@ SOFTWARE.
     l.confirm = setTimeout(()=>completeSend(slice,l,end),60)
   }
 
+  function delayMs(ms) {
+    return Number.isInteger(ms) && ms >= 500 && ms <= 5000 ? ms : 1500
+  }
+
+  // A polished sentence is not enough while this target is still speaking,
+  // refining, or waiting on the rest of its confirmed transcript.
+  function sendQuiet(slice) {
+    const info = slice.info
+    return !!info && !info.speech && !info.refining && !info.done && !info.closed &&
+      info.version === slice.version && slice.transcript === slice.text &&
+      (info.finalLength === slice.text.length ||
+        (info.finalLength == null && info.speech === false && info.refining === false))
+  }
+
   function preview(slice,l,reply) {
     const g = slice.group
     const skip = unsentOffset(slice.text,l.consumed)
     const matches = () => !slice.paused && inScope() && locked(slice,l) && g.expected === value(l.el) &&
       skip >= 0 && slice.text.startsWith(reply.raw,skip) && slice.text.startsWith(l.consumed)
-    if (!matches() || !reply.raw || !reply.text || !reply.text.trim() ||
-        reply.raw.length > 480 || reply.text.length > 480 || /[\r\n]/.test(reply.text) ||
-        (!l.el.isContentEditable && l.el.maxLength >= 0 && reply.text.length > l.el.maxLength))
+    if (!matches() || (!l.el.isContentEditable && l.el.maxLength >= 0 && reply.text.length > l.el.maxLength))
       return stopLock(l,'润稿未通过检查，保留草稿')
     const button = sendControl(l.el)
     if (!button || typeof button.click !== 'function') return stopLock(l,'找不到唯一安全的发送按钮，请手动发送')
@@ -2027,17 +2239,30 @@ SOFTWARE.
     if (reply.text !== g.expected) replaceDraft(g,reply.text,reply.text,reply.text.length)
     if (!matches() || g.expected !== reply.text) return stopLock(l,'内容已变化，已取消自动发送')
     receipt(l,'preview')
-    const began = now()
+    const began = now(), wait = sendDelay, version = slice.version
+    // A timer can only cancel. A click requires a new confirmation sampled
+    // after the entire quiet period, not a stale poll returning late.
     l.delay = setTimeout(() => {
-      if (active?.group.lock !== l) return
-      // A valid local focus or six-second lock alone cannot authorize a
-      // click if the microphone page stopped confirming this exact interval.
-      const age = now() - slice.confirmedAt
-      if (!(slice.confirmedAt > began && age >= 0 && age < 1200))
-        return stopLock(l,null,'interrupted')
-      if (!matches() || g.expected !== reply.text || sendControl(l.el) !== button ||
-          now() - began > 3500 || now() - began < 1200)
+      if (active?.group.lock === l) stopLock(l,null,'interrupted')
+    },wait + 1200)
+    l.checkPreview = () => {
+      if (!matches() || g.expected !== reply.text || sendControl(l.el) !== button)
         return stopLock(l,'发送条件已变化，已取消自动发送')
+      if (version !== slice.version || wait !== sendDelay || !sendQuiet(slice) ||
+          GM_getValue(envelope(l.nonce,l.index+l.ready.length),null)) {
+        clearTimeout(l.delay)
+        l.checkPreview = null
+        l.busy = false
+        displayLock()
+        render(g)
+        return
+      }
+      if (slice.confirmedAt < began + wait) return
+      const age = now() - slice.confirmedAt
+      if (!(age >= 0 && age < 1200) || now() - began > wait + 1200 || Math.abs(now() - reply.at) > 30000)
+        return stopLock(l,null,'interrupted')
+      clearTimeout(l.delay)
+      l.checkPreview = null
       // The click is a one-way boundary. Never retry it, including when the
       // site leaves the message in place or replaces the underlying editor.
       l.clicked = true
@@ -2046,39 +2271,63 @@ SOFTWARE.
       catch { return stopLock(l,'无法确认已发送，请手动核对') }
       receipt(l,'clicked')
       completeSend(slice,l,skip + reply.raw.length)
-    },1400)
+    }
   }
 
   async function drain(slice) {
     const l = slice.group.lock
-    if (!l) return
+    if (!l || l.reading) return
     try {
       if (!locked(slice,l)) return stopLock(l,'已解除锁定')
       if (l.until - now() < 3200) writeLease(l)
-      if (l.draft || l.reading || l.busy || !slice.text || l.consumed === slice.text) return
+      if (l.draft || l.clicked) return
+      if (l.busy) return l.checkPreview?.()
+      if (!slice.text || l.consumed === slice.text || !sendQuiet(slice)) return
       if (slice.written !== slice.version || slice.length !== slice.text.length)
         return stopLock(l,'输入框未能接收整句，保留草稿')
       if (!l.waiting) l.waiting = now()
       if (now() - l.waiting > 35000) return stopLock(l,'等待润稿超时，保留草稿')
-      const name = envelope(l.nonce,l.index)
+
+      // Collect each encrypted result once, in order. All siblings must be
+      // ready before starting a preview. The same queue survives a restart
+      // of the quiet period and is consumed only after a confirmed send.
+      l.ready ??= []
+      let cursor = l.consumed.length
+      if (!slice.text.startsWith(l.consumed)) return stopLock(l,'识别结果已变化，已停止自动发送')
+      for (const item of l.ready) {
+        if (cursor && slice.text[cursor] === ' ') cursor++
+        if (!slice.text.startsWith(item.raw,cursor) || Math.abs(now()-item.at) > 30000)
+          return stopLock(l,'润稿已过期或内容已变化，保留草稿')
+        cursor += item.raw.length
+      }
+      const index = l.index + l.ready.length
+      const name = envelope(l.nonce,index)
       const packet = GM_getValue(name,null)
+      if (cursor === slice.text.length) {
+        if (!packet && l.ready.length) preview(slice,l,l.ready[0])
+        return
+      }
       if (!packet) return
       l.reading = true
       const reply = await openBox(await keyFor(l.key),name,packet)
-      if (!locked(slice,l)) return stopLock(l,'已解除锁定')
+      if (slice.paused || !locked(slice,l)) return stopLock(l,'已解除锁定')
       GM_deleteValue(name)
-      if (!reply || reply.index !== l.index || reply.mode !== l.mode || reply.tab !== tabId ||
+      if (!reply || reply.index !== index || reply.mode !== l.mode || reply.tab !== tabId ||
           reply.page !== pageId || reply.target !== l.target || !Number.isSafeInteger(reply.at) ||
-          Math.abs(now() - reply.at) > 30000 || typeof reply.raw !== 'string' ||
-          typeof reply.text !== 'string') return stopLock(l,'润稿无效，保留草稿')
-      preview(slice,l,reply)
+          Math.abs(now() - reply.at) > 30000 || typeof reply.raw !== 'string' || !reply.raw ||
+          typeof reply.text !== 'string' || !reply.text.trim() || reply.raw.length > 480 ||
+          reply.text.length > 480 || /[\r\n]/.test(reply.text))
+        return stopLock(l,'润稿无效，保留草稿')
+      l.ready.push(reply)
     } catch { stopLock(l,'润稿校验中断，保留草稿') }
     finally { l.reading = false }
   }
 
   function render(group) {
     const el = group.el
-    if (wakeMode || group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
+    const late = active?.group !== group
+    if (wakeMode || group.dead || !samePage()) return
+    if (late ? !lateOwner(group) : (el !== deepFocus() && !pinned(el)) || !eligible(el)) return
     if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
@@ -2091,7 +2340,7 @@ SOFTWARE.
     if (!spoken) return
     const adapted = !group.lock && transformDraft(el,spoken)
     if (adapted && adapted !== spoken) {
-      if (value(el) !== group.expected || !eligible(el) || group.dead || !samePage()) return
+      if (value(el) !== group.expected || !eligible(el,late,late) || group.dead || !samePage()) return
       spoken = adapted
     }
     let insert = space(group.prefix, spoken) + spoken
@@ -2114,7 +2363,7 @@ SOFTWARE.
     if (group.expected === next) return acknowledge(group, accepted)
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
-    replaceDraft(group,next,data,cursor,accepted)
+    replaceDraft(group,next,data,cursor,accepted,late)
   }
 
   function transformDraft(el,text) {
@@ -2129,13 +2378,24 @@ SOFTWARE.
     } catch { /* unsupported cross-world detail */ }
   }
 
-  function replaceDraft(group,next,data,cursor,accepted) {
+  // Only the original, unchanged control may receive a late draft. This path
+  // never grants a send lock, touches a terminal or restores document focus.
+  function lateOwner(group) {
+    const el = group.el
+    return focusTime && !group.dead && !group.lock && !group.terminal && fields.get(el) === group &&
+      group.slices.every(s=>s.until && s.focusTime && s.key === session && s.page === pageId) &&
+      samePage() && group.owner === el.parentElement && group.form === el.form &&
+      group.label === el.getAttribute?.('aria-label') && eligible(el,true,true)
+  }
+
+  function replaceDraft(group,next,data,cursor,accepted,late=false) {
     const el = group.el
     const props = {inputType:'insertReplacementText', data, bubbles:true, composed:true}
     rendering = true
     try {
       if (!el.dispatchEvent(new InputEvent('beforeinput', {...props, cancelable:true}))) return invalidate(group)
-      if ((el !== deepFocus() && !pinned(el)) || !eligible(el) || value(el) !== group.expected) return invalidate(group)
+      if (value(el) !== group.expected || (late ? !lateOwner(group) :
+          (el !== deepFocus() && !pinned(el)) || !eligible(el))) return invalidate(group)
       if (el.isContentEditable) {
         if (!richInsert(group, data, cursor - group.prefix.length)) return invalidate(group)
       } else {
@@ -2148,7 +2408,10 @@ SOFTWARE.
       group.points = selection(el)
       el.dispatchEvent(new InputEvent('input', props))
       if (value(el) !== next) invalidate(group)
-      else if (accepted !== undefined) acknowledge(group, accepted)
+      else {
+        if (accepted !== undefined) acknowledge(group, accepted)
+        recordDelivery(group.slices[0]?.id || id(),data)
+      }
     } catch {
       invalidate(group)
     } finally { rendering = false }
@@ -2185,9 +2448,28 @@ SOFTWARE.
 
   // A final pass may confirm exactly the same text without advancing the
   // recognizer revision. Keep the poll cursor separate from the editor receipt.
+  function punctuationEnd(previous,text,confirmed) {
+    if (!previous || !text || previous === text) return confirmed
+    let shared = confirmed
+    if (previous.slice(0,confirmed) !== text.slice(0,confirmed)) return confirmed
+    while (shared < previous.length && previous[shared] === text[shared]) shared++
+    for (let i=shared-1;i>=confirmed;i--) {
+      if (!/[，。！？,!?．.]/u.test(text[i])) continue
+      // An offline recognizer often puts a temporary period at the current
+      // edge. Require some following speech and avoid numbers, URLs and initials.
+      if (!text.slice(i+1).trim() || !previous.slice(i+1).trim()) continue
+      if (/[.,，．]/.test(text[i]) && /\d/.test(text[i-1]) && /\d/.test(text[i+1])) continue
+      if (text[i] === '.' && (/[a-z0-9.]/i.test(text[i+1]) ||
+          /(?:^|\s)(?:[a-z]|mr|ms|dr|mrs|prof|e\.g|i\.e)$/i.test(text.slice(0,i)))) continue
+      return i+1
+    }
+    return confirmed
+  }
+
   function transcriptUpdate(slice,response) {
     const seen = slice.seen ?? slice.version
     if (response.version < seen) return
+    const previous = slice.transcript
     if (response.version > seen && typeof response.text === 'string') {
       slice.seen = response.version
       slice.transcript = response.text
@@ -2198,10 +2480,17 @@ SOFTWARE.
     const end = Number.isSafeInteger(response.finalLength) ? response.finalLength :
       response.done || (response.speech === false && response.refining === false) ? text.length : 0
     if (end < 0 || end > text.length) return
-    const prefix = text.slice(0,end)
-    previewSpeech(slice,text.slice(Math.max(end,slice.text.length)).trimStart())
+    const g = slice.group
+    // Speculative punctuation may update only an ordinary owned draft.
+    const boundary = !slice.until && !wakeMode && !g.lock && !g.terminal && response.version > seen
+      ? punctuationEnd(previous,text,end) : end
+    const prefix = text.slice(0,boundary)
+    previewSpeech(slice,text.slice(Math.max(boundary,slice.text.length)).trimStart())
     if (!prefix || (prefix === slice.text && slice.version === slice.seen)) return
-    if (!prefix.startsWith(slice.text) && !response.done) return
+    if (!prefix.startsWith(slice.text) && !response.done && !(slice.provisional && end >= slice.confirmed)) return
+    if (slice.provisional && boundary === end && end === slice.confirmed && !response.done) return
+    slice.provisional = boundary > end
+    slice.confirmed = end
     slice.text = prefix
     slice.version = slice.seen
     if (slice.group.terminal) slice.finalVersion = slice.version
@@ -2314,6 +2603,7 @@ SOFTWARE.
   function reconcile() {
     if (rendering) return
     if (!samePage()) {
+      closePanel?.()
       release(true)
       fields = new WeakMap()
       previousUrl = location.href
@@ -2350,8 +2640,7 @@ SOFTWARE.
       invalidate(group)
       group = null
     }
-    // A correction to an inactive field stays in this isolated object. It can
-    // be applied only if that exact field is focused again and remains intact.
+    // Reconcile any pending revisions before taking a new caret snapshot.
     const at = now()
     if (group) {
       const old = group.slices
@@ -2366,7 +2655,7 @@ SOFTWARE.
     }
     const field = el.isContentEditable ? 'rich' : el.tagName.toLowerCase()
     const slice = active = {group, id:id(), page:pageId, field, key:session,
-      start:at, version:0, text:'', round:0}
+      start:at, focusTime, version:0, text:'', round:0}
     group.slices.push(slice)
     showBadge(true)
     poll(slice)
@@ -2464,9 +2753,13 @@ SOFTWARE.
       }
       el.dispatchEvent(new InputEvent('input',props))
       if (active?.group.el === el) active.group.expected = next
-      return value(el) === next
+      if (value(el) !== next) return false
+      recordDelivery(id(),text)
+      return true
     } finally { rendering = false }
   }
+  panelSession = pageData({local,on,hot,id,now,keyFor,seal,openBox,
+    session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
   /*__wake-client__*/
   syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
     session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
