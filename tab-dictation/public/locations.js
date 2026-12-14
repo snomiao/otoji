@@ -43,6 +43,7 @@
     const title=make('strong','',select.getAttribute('aria-label'))
     const hint=make('span','model-help',required?'多选自动 · 至少选一项':'多选自动 · 不选即关闭')
     if(stage==='polish')hint.textContent='本机多选自动 · 云端需单独授权'
+    const guide=make('div','model-guide','左侧勾选多项，点名称只选一项')
     const list=make('div','model-list')
     button.type='button'
     button.id=select.id+'-trigger'
@@ -55,7 +56,7 @@
     button.setAttribute('aria-controls',panel.id)
     button.setAttribute('aria-expanded','false')
     button.popoverTargetElement=panel
-    panel.append(title,hint,list)
+    panel.append(title,hint,guide,list)
     select.hidden=true
     select.after(button,panel)
     let picked, applying=false
@@ -85,7 +86,6 @@
       button.setAttribute('aria-label',title.textContent+' · '+caption)
       button.disabled=select.disabled||(!required&&gate.disabled)
       if(button.disabled&&open())panel.hidePopover()
-      if(!open())return
       for(const input of list.querySelectorAll('input')){
         input.checked=values.includes(input.value)
         input.disabled=!!options().find(o=>o.value===input.value)?.disabled ||
@@ -109,7 +109,8 @@
       paint()
     }
     function render(){
-      const focused=document.activeElement?.value
+      const active=document.activeElement
+      const focused=list.contains(active)?active:null
       list.replaceChildren()
       for(const o of options()){
         if(link(o.value)){
@@ -121,17 +122,29 @@
           list.append(go)
           continue
         }
-        const label=make('label','model-option')
+        const row=make('div','model-option')
+        const label=make('label','model-check')
+        const only=make('button','model-only',o.textContent)
+        only.type='button'
+        only.value=o.value
+        only.disabled=o.disabled
+        only.title='只选此项'
+        only.setAttribute('aria-label','只选 '+o.textContent)
         const input=document.createElement('input')
         input.type='checkbox'
         input.value=o.value
         input.autocomplete='off'
-        label.append(input,make('span','',o.textContent))
-        list.append(label)
-        input.addEventListener('change',e=>{
+        input.setAttribute('aria-label','多选 '+o.textContent)
+        label.append(input)
+        row.append(label,only)
+        list.append(row)
+        only.addEventListener('click',e=>choose(e,true))
+        input.addEventListener('change',e=>choose(e,false))
+        function choose(e,exclusive){
           if(!e.isTrusted||o.disabled||select.disabled||button.disabled)return paint()
-          const values=new Set(enabled()?selected():[])
-          if(input.checked){
+          if(exclusive)panel.hidePopover()
+          const values=new Set(!exclusive&&enabled()?selected():[])
+          if(exclusive||input.checked){
             if(stage==='polish'&&cloud(o.value)){
               // Each cloud provider requires its own explicit consent.
               panel.hidePopover()
@@ -149,11 +162,12 @@
           }else values.delete(o.value)
           if(required&&!values.size)return paint()
           apply([...values])
-        })
+        }
       }
       paint()
       position()
-      const target=[...list.querySelectorAll('input:not(:disabled)')].find(el=>el.value===focused)
+      const target=focused&&[...list.querySelectorAll('input:enabled,button:enabled')].find(el=>
+        el.tagName===focused.tagName&&el.value===focused.value)
       target?.focus({preventScroll:true})
     }
     entry.allowed=()=>select.value==='auto'?picked:undefined
