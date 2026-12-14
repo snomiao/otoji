@@ -188,7 +188,7 @@
       cancel(key,job => job.target === target && job.tab === tab && job.page === pageId &&
         job.start === start && job.field === field && job.index < count &&
         job.raw === msg.sentences[job.index])
-      if (msg.reason !== 'written' || msg.text !== msg.delivered) return
+      if (msg.reason !== 'written' || !count || !msg.text.startsWith(msg.delivered)) return
       const offset = seen.get(key) || 0
       if (count <= offset) return
       const origin = sourceOf(msg)

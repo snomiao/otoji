@@ -106,10 +106,18 @@
     <section id="polish-settings" data-no-dictation></section>
     <section class="try send-settings" data-no-dictation>
       <div class="line"><h2>锁定聊天框</h2><span id="send-state" role="status">自动发送已关闭</span></div>
-      <p class="hint">双击空白输入框即可锁定。也可在空白聊天框中按 <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 锁定。Windows 和 Linux 用 Ctrl 代替 ⌘。每句定稿润色后会短暂预览，再点击发送。</p>
-      <p class="hint">按 <kbd>Esc</kbd> 或再按一次快捷键取消。切到其他页仍投递到锁定框，听写标记会显示目标页标题。手动修改目标、离开原网址或连接中断会解锁。</p>
-      <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">未开启 DeepSeek 时允许本机整理标点和空格，锁定后逐句发送</label>
-      <p class="hint" id="send-hint">默认只写入。逐句发送需要明确的发送按钮，并开启 DeepSeek 或勾选本机整理。开启 DeepSeek 后，发送只使用成功返回的润稿。</p>
+      <label class="line" for="lock-level">锁定范围
+        <select id="lock-level" autocomplete="off">
+          <option value="0">0 · 不锁定，跟随输入焦点</option>
+          <option value="1" selected>1 · 本页有焦点时写入</option>
+          <option value="2">2 · 本页有焦点时写入并发送</option>
+          <option value="3">3 · 此浏览器配置有焦点时</option>
+          <option value="4">4 · 始终投递，包括浏览器在后台时</option>
+        </select>
+      </label>
+      <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">自动发送已定稿的消息</label>
+      <p class="hint" id="send-hint">双击空白输入框锁定，Esc 解除。先在浮窗预览，定稿才写入。只有明确的发送按钮才能自动发送。开启 DeepSeek 时使用润稿结果，否则在本机整理标点。</p>
+      <p class="hint" id="lock-note"></p>
     </section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>

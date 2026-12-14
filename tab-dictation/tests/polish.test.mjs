@@ -154,7 +154,7 @@ test('retries snapshots only after delivery and submits newly finalized sentence
   update({ ...partial, reason: 'waiting', delivered: '' }, 'slice')
   update({ ...partial, delivered: 'one' }, 'slice')
   await flush()
-  assert.equal(calls.length, 0)
+  assert.equal(calls.length, 1)
   update(partial, 'slice')
   update(partial, 'slice')
   await flush()

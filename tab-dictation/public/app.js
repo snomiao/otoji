@@ -93,16 +93,17 @@
   function localSuggestions(msg, first) {
     // Reconstruct the receipt rather than trusting a possibly stale sentence
     // count. Blank or truncated editors are never acknowledged as complete.
-    if (msg.reason !== 'written' || !msg.text || msg.text !== msg.delivered ||
+    if (msg.reason !== 'written' || !msg.text || !msg.delivered || !msg.text.startsWith(msg.delivered) ||
         !Number.isSafeInteger(msg.finalized) || !Array.isArray(msg.sentences) ||
         msg.finalized > msg.sentences.length || msg.finalized <= first ||
         !['textarea','input','rich'].includes(msg.field)) return first
     let at = 0
-    for (const part of msg.sentences) {
+    for (const [index,part] of msg.sentences.entries()) {
       if (typeof part !== 'string') return first
       if (!msg.text.startsWith(part,at) && msg.text[at] === ' ') at++
       if (!msg.text.startsWith(part,at)) return first
       at += part.length
+      if (index < msg.finalized && at > msg.delivered.length) return first
     }
     if (at !== msg.text.length) return first
     for (let index=first; index<msg.finalized; ++index) {
@@ -389,11 +390,37 @@
     })
     const local = $('local-polish')
     if (local) local.checked = false
+    const level = $('lock-level')
+    const rule = () => /^[0-4]$/.test(level?.value) ? Number(level.value) : 1
+    function reflectRule(fromCheckbox = false) {
+      if (!level || !local) return
+      if (fromCheckbox && [1,2].includes(rule())) level.value = local.checked ? '2' : '1'
+      local.disabled = rule() === 0
+      if (rule() < 3) local.checked = rule() === 2
+      $('lock-note').textContent = [
+        '双击不会锁定。定稿写入当前焦点所在的输入框。',
+        '切到其他页暂停，返回后继续。可在本页操作其他控件。',
+        '切到其他页暂停。发送前短暂预览，可按 Esc 取消。',
+        '仅能检测运行了同一用户脚本的网页。切到其他配置或应用时暂停。',
+        '切到其他应用仍会投递语音。浏览器冻结目标页或连接中断时会停止。'
+      ][rule()]
+    }
+    if (level) {
+      level.value = '1'
+      reflectRule()
+      listen(level,'change',() => {
+        reflectRule()
+        if (current?.key) announce(current.key)
+      })
+    }
     function sendMode() {
       return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
-    if (local) listen(local,'change',() => { if (current?.key) announce(current.key) })
+    if (local) listen(local,'change',() => {
+      reflectRule(true)
+      if (current?.key) announce(current.key)
+    })
     const sendState = $('send-state')
     if (sendState) listen(document,'tab-dictation:lock-status', event => {
       const locked = !!current?.key && ['cloud','local','draft'].includes(event.detail)
@@ -405,7 +432,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          sendMode:key ? sendMode() : '',
+          sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -499,6 +526,8 @@
       if (s.key) journal?.end()
       polish?.stop?.()
       if (local) local.checked = false
+      if (level && rule() === 2) level.value = '1'
+      reflectRule()
       if (sendState) {
         sendState.dataset.locked = 'false'
         sendState.textContent = '自动发送已关闭'

@@ -196,6 +196,7 @@ class Session:
             return reply(200, dict(result, hotwordCount=len(engine.hotwords), polish=self.polish,
                                    manual=engine.word_source, hintCost=engine.hint_cost,
                                    hintLimit=HINTS if self.models.precise else 0,
+                                   finalLength=getattr(engine, "final_length", None),
                                    speech=bool(engine.live), refining=bool(engine.jobs) and not engine.live))
         except OverflowError:
             self.stop()

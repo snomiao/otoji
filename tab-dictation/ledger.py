@@ -87,6 +87,7 @@ class Entry:
         engine = target.engine
         if not engine.version:
             return None
+        self.finalized = getattr(engine, "finalized", self.finalized)
         if not engine.live and not engine.jobs:
             self.finalized = len(engine.results)
         reason = "waiting" if self.reason == "written" and self.written < engine.version else self.reason

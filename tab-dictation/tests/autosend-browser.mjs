@@ -77,7 +77,7 @@ try {
       const version=enabled && !old ? f.version : 0
       const text=enabled && !old ? f.text : ''
       if (enabled && !old) f.requests.push(headers)
-      return {version,text,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
+      return {version,text,finalLength:f.partial ? 0 : text.length,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
         closed:enabled && f.fault==='closed',polish:store.get(STATE)?.sendMode==='cloud'}
     }
     const drop = headers => f.fault==='silent' && store.get(LOCK)?.target===headers['X-TD-Target']
@@ -100,10 +100,11 @@ try {
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,sendMode:f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
     f.heartbeat = setInterval(advertise,1700)
     f.setting = mode=>{f.mode=mode;advertise()}
     f.active = ()=>!!store.get(LOCK)
+    f.stream = ()=>remoteBadge?.querySelector('[aria-hidden=true]')?.textContent || ''
     f.destination = ()=>remoteBadge?.querySelector('[role=status]')?.textContent || ''
     f.raw = text=>{ f.text=text; f.version++ }
     f.fresh = ()=>{f.text='';f.version=0;f.requests=[];f.fault=f.onPreview=''}
@@ -205,7 +206,10 @@ try {
   await field.dblclick()
   await locked()
   await wait(()=>window.fixture.destination().includes('仅写入'))
-  await hear('Draft only')
+  await page.evaluate(()=>{window.fixture.partial=true;window.fixture.raw('Draft only')})
+  await wait(()=>window.fixture.stream().includes('Draft only'))
+  assert.equal(await field.inputValue(),'')
+  await page.evaluate(()=>{window.fixture.partial=false})
   await value('Draft only')
   await page.keyboard.press('Escape')
   await locked(false)
@@ -349,7 +353,7 @@ try {
   })
   assert.ok(events.results.includes('stalled'))
   assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
-  assert.doesNotMatch(events.stored,/Dictation chat fixture|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
+  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {
