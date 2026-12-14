@@ -92,9 +92,29 @@ The dashboard estimates the probability that a request will reuse at least one t
 - With at least three samples in the current group, a measured preceding response, a gap no longer than 60 seconds and at least 80% hits, allow up to six turns. Otherwise trim to the last two turns before sending. An older turn that was dropped stays dropped. A missing measurement, a failed request or a cold start calls for the shorter history.
 - No probe requests are made. Brief conversations can stay short when the provider reports no cached tokens. Clear the journal or stop to reset the history, observations and affinity values.
 
+## Delivery and speech controls
+
+Use the microphone page to choose the scope before double-clicking an empty input. Interim recognition appears only in the badge and journal. The editor receives completed sentences. A newly focused target never receives an older target's pending speech.
+
+| Level | Routing |
+| --- | --- |
+| 0 | Follow focus without a lock. |
+| 1 | Pinned draft while the target page has focus. |
+| 2 | Same page, with automatic sending enabled. |
+| 3 | Accept speech while a tab using this userscript profile reports focus. |
+| 4 | Accept speech even when the browser is in the background. |
+
+Levels 3 and 4 use the **自动发送** checkbox. Background throttling or a suspended tab can interrupt capture. Changing scope starts a new interval. Existing drafts require manual review.
+
+**网页朗读** queues updates on the microphone page using installed local voices. Choose a region in the userscript menu or save an exact origin and CSS selector. Initial text is optional for saved rules. Stop the microphone to clear playback. Browser echo cancellation depends on the device, so use headphones when needed.
+
+**唤醒词路由** temporarily replaces normal routing. Focus an editor and say **绑定唤醒词小林**, then speak **小林，明天见，完毕** from another page. Say **解绑唤醒词小林** to remove the binding. This mode only writes drafts and never clicks Send. Closing the mode clears the bindings.
+
+Update both the production script and the Dev loader to enable automatic handoff. A successfully mounted Dev client suspends the production client on that document. Failed Dev loads leave production available.
+
 ## Lock a chat editor for automatic sending
 
-Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.9.1 or newer and turn on the microphone. Enable **DeepSeek 润稿**, or explicitly select local punctuation and spacing under **锁定聊天框**. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
+Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.13.0 or newer and turn on the microphone. Select **自动发送** in the lock settings. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
 1. Double-click an empty input to pin the destination. Double-clicking text still selects words. Without a provider the pin only writes drafts. For the keyboard shortcut, focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
 2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It previews the edit for about 1.4 seconds before clicking. A new utterance can arrive during a preview. The script keeps the sentences in order.

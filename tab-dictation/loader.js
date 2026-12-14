@@ -1,5 +1,7 @@
 // This installer stays in the manager's isolated world. Only the microphone
 // page receives Vite events. Other tabs receive an opaque revision, never code.
+/*__TD_EDITION__*/
+const setDevActive = typeof dictationEdition === 'function' ? dictationEdition('dev') : () => {}
 const base = '__TAB_DICTATION_BASE__'
 const client = base + '/tab-dictation.user.js'
 const state = 'tab-dictation.live.v1'
@@ -66,6 +68,25 @@ function mount(run) {
   return {run, dispose}
 }
 
+// The hub itself remains useful before the microphone starts. In ordinary
+// documents only a mounted client for a fresh Dev recording takes precedence.
+let expiry
+function refreshEdition() {
+  clearTimeout(expiry)
+  if (!isHub && current) {
+    const live = GM_getValue(state, null)
+    const age = Date.now() - live?.at
+    if (!live?.key || !(Math.abs(age) < 15000)) {
+      current.dispose()
+      current = null
+      applied = ''
+    } else if (typeof dictationEdition === 'function') {
+      expiry = setTimeout(refreshEdition, 15001 - age)
+    }
+  }
+  setDevActive(!!current)
+}
+
 function load() {
   if (requested || applied === wanted) return
   if (!isHub && (!document.hasFocus() || document.hidden)) return
@@ -109,10 +130,12 @@ function load() {
         for (const key of Object.keys(data)) delete data[key]
         Object.assign(data, saved)
         try { if (previous) current = mount(previous.run) } catch { applied = '' }
+        refreshEdition()
         return fail()
       }
       applied = revision
       requested = false
+      refreshEdition()
     }
   })
 }
@@ -125,11 +148,13 @@ function revise(revision) {
     current?.dispose()
     current = null
     applied = ''
+    refreshEdition()
   }
   load()
 }
 GM_addValueChangeListener(changes, (_key, _old, value) => revise(value))
-GM_addValueChangeListener(state, load)
+GM_addValueChangeListener(state, () => { refreshEdition(); load() })
+window.addEventListener('pageshow', () => { refreshEdition(); load() })
 window.addEventListener('focus', load, true)
 document.addEventListener('visibilitychange', load, true)
 if (!isHub) GM_registerMenuCommand('打开常驻页 · Dev', () => GM_openInTab(base + '/', {active:true}))
@@ -139,7 +164,7 @@ if (isHub) {
     let change
     try { change = JSON.parse(event.detail) } catch { return }
     if (!Array.isArray(change?.files) || !/^\d{1,24}$/.test(change.revision)) return
-    const relevant = ['client.user.js','common-words.bloom','browser/relay.js','loader.js']
+    const relevant = ['client.user.js','reading-client.js','wake-client.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
     if (change.files.some(name => relevant.includes(name))) {
       GM_setValue(changes, String(change.revision))
       revise(String(change.revision))

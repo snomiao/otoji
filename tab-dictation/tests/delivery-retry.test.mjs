@@ -29,7 +29,7 @@ function fixture() {
   let clock = 10000, sequence = 0, focused
   const requests = [], timers = new Map()
   const env = {
-    now:() => clock, currentLock:()=>null, pinned:()=>false,
+    wakeMode:false, now:() => clock, currentLock:()=>null, pinned:()=>false,
     setTimeout(fn, delay = 0) {
       timers.set(++sequence, {at:clock + delay, fn})
       return sequence
@@ -50,7 +50,7 @@ function fixture() {
     newGroup:el => ({el, expected:el.value, slices:[], prefix:'Before ', suffix:' after'}),
     value:el => el.value, selection:() => [7, 8], HTMLInputElement:Input, InputEvent:class {},
     combine:parts => parts.filter(Boolean).join(' '), space:() => '',
-    showBadge(){}, refreshDebug(){}, acknowledge(){}
+    showBadge(){}, refreshDebug(){}, acknowledge(){}, previewSpeech(s,text){s.preview=text}
   }
   runInNewContext(source, env)
   function advance(ms) {
@@ -81,7 +81,7 @@ function fixture() {
 
 function pendingRelease() {
   const f = fixture()
-  f.take('/tick').reply(200, {text:'Alpha', version:1})
+  f.take('/tick').reply(200, {text:'Alpha', version:1, finalLength:5})
   assert.equal(f.input.value, 'Before Alpha after')
   f.advance(50)
   f.focus(null)
@@ -121,7 +121,7 @@ test('active timeout releases the old segment and resumes without discarding its
   f.advance(150)
   const fresh = f.take('/tick')
   assert.notEqual(fresh.headers['X-TD-Target'], f.slice.id)
-  fresh.reply(200, {version:1, text:'Beta'})
+  fresh.reply(200, {version:1, text:'Beta', finalLength:4})
   old.reply(200, {version:2, text:'Alpha done', done:true})
   assert.equal(f.input.value, 'Before Alpha done Beta after')
 })
@@ -230,4 +230,22 @@ test('terminal paste appends only finalized text in the same focused terminal', 
   paste()
   assert.deepEqual(sent, ['hello', ' 世界'])
   assert.deepEqual(written, [5, 8])
+})
+
+test('streaming is toast-only until the same version is confirmed, including a second pending sentence', () => {
+  const f = fixture()
+  const poll = data => { f.take('/tick').reply(200,data); f.advance(140) }
+  poll({version:1,text:'Draft',speech:true,refining:false})
+  assert.equal(f.slice.preview,'Draft')
+  assert.equal(f.input.value,'Before X after')
+  poll({version:2,text:'Hello',speech:false,refining:true})
+  assert.equal(f.input.value,'Before X after')
+  poll({version:2,text:null,speech:false,refining:false})
+  assert.equal(f.input.value,'Before Hello after')
+  poll({version:3,text:'Hello world',finalLength:5})
+  assert.equal(f.slice.preview,'world')
+  assert.equal(f.input.value,'Before Hello after')
+  poll({version:3,text:null,finalLength:11})
+  assert.equal(f.input.value,'Before Hello world after')
+  assert.equal(f.slice.preview,'')
 })

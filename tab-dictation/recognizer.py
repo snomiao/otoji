@@ -114,6 +114,8 @@ class Recognizer:
         self.before = deque(maxlen=12)
         self.live = []
         self.results = []
+        self.finalized = self.final_length = 0
+        self.completed = set()
         self.jobs = set()
         self.partial = None
         self.last_decode = 0
@@ -179,12 +181,22 @@ class Recognizer:
     def _end_segment(self):
         if not self.live:
             return
-        self._spawn(self._final(len(self.results) - 1, np.concatenate([PAD, *self.live, PAD]), self.hotwords))
+        self._spawn(self._finish_sentence(len(self.results) - 1, np.concatenate([PAD, *self.live, PAD]), self.hotwords))
         self.live = []
         self.before.clear()
         if self.partial:
             self.partial.cancel()
             self.partial = None
+
+    async def _finish_sentence(self, index, audio, hotwords):
+        await self._final(index, audio, hotwords)
+        # Decodes can complete out of order. Only expose a contiguous prefix.
+        self.completed.add(index)
+        while self.finalized in self.completed:
+            self.completed.remove(self.finalized)
+            self.finalized += 1
+        prefix = join_text(self.results[:self.finalized])
+        self.final_length = len(prefix.encode("utf-16-le")) // 2
 
     def _publish(self, index, result):
         if result and index < len(self.results) and result != self.results[index]:

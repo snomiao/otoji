@@ -93,16 +93,17 @@
   function localSuggestions(msg, first) {
     // Reconstruct the receipt rather than trusting a possibly stale sentence
     // count. Blank or truncated editors are never acknowledged as complete.
-    if (msg.reason !== 'written' || !msg.text || msg.text !== msg.delivered ||
+    if (msg.reason !== 'written' || !msg.text || !msg.delivered || !msg.text.startsWith(msg.delivered) ||
         !Number.isSafeInteger(msg.finalized) || !Array.isArray(msg.sentences) ||
         msg.finalized > msg.sentences.length || msg.finalized <= first ||
         !['textarea','input','rich'].includes(msg.field)) return first
     let at = 0
-    for (const part of msg.sentences) {
+    for (const [index,part] of msg.sentences.entries()) {
       if (typeof part !== 'string') return first
       if (!msg.text.startsWith(part,at) && msg.text[at] === ' ') at++
       if (!msg.text.startsWith(part,at)) return first
       at += part.length
+      if (index < msg.finalized && at > msg.delivered.length) return first
     }
     if (at !== msg.text.length) return first
     for (let index=first; index<msg.finalized; ++index) {
@@ -334,6 +335,7 @@
 
   function activate(ui, carry, revision, history) {
     const listen = (target, name, handler) => target.addEventListener(name, handler, {signal:ui.signal})
+    const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
     const engine = globalThis.TabDictationBrowser
     const toggle = $('toggle')
     const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
@@ -387,13 +389,46 @@
         } catch { return false }
       }
     })
+    const wake = $('wake-enabled')
+    if (wake) {
+      wake.checked = false
+      listen(wake,'change',() => {
+        if (current?.key) announce(current.key)
+      })
+    }
     const local = $('local-polish')
     if (local) local.checked = false
+    const level = $('lock-level')
+    const rule = () => /^[0-4]$/.test(level?.value) ? Number(level.value) : 1
+    function reflectRule(fromCheckbox = false) {
+      if (!level || !local) return
+      if (fromCheckbox && [1,2].includes(rule())) level.value = local.checked ? '2' : '1'
+      local.disabled = rule() === 0
+      if (rule() < 3) local.checked = rule() === 2
+      $('lock-note').textContent = [
+        '双击不会锁定。定稿写入当前焦点所在的输入框。',
+        '切到其他页暂停，返回后继续。可在本页操作其他控件。',
+        '切到其他页暂停。发送前短暂预览，可按 Esc 取消。',
+        '仅能检测运行了同一用户脚本的网页。切到其他配置或应用时暂停。',
+        '切到其他应用仍会投递语音。浏览器冻结目标页或连接中断时会停止。'
+      ][rule()]
+    }
+    if (level) {
+      level.value = '1'
+      reflectRule()
+      listen(level,'change',() => {
+        reflectRule()
+        if (current?.key) announce(current.key)
+      })
+    }
     function sendMode() {
       return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
-    if (local) listen(local,'change',() => { if (current?.key) announce(current.key) })
+    if (local) listen(local,'change',() => {
+      reflectRule(true)
+      if (current?.key) announce(current.key)
+    })
     const sendState = $('send-state')
     if (sendState) listen(document,'tab-dictation:lock-status', event => {
       const locked = !!current?.key && ['cloud','local','draft'].includes(event.detail)
@@ -405,7 +440,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          sendMode:key ? sendMode() : '',
+          wake:!!(key && wake?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -488,6 +523,8 @@
       s.source?.disconnect()
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
+      if (wake) wake.checked = false
+      reading?.stop()
       if (s.key) announce('', s.key)
       if (s.ws) {
         s.ws.onclose = s.ws.onerror = s.ws.onmessage = null
@@ -499,6 +536,8 @@
       if (s.key) journal?.end()
       polish?.stop?.()
       if (local) local.checked = false
+      if (level && rule() === 2) level.value = '1'
+      reflectRule()
       if (sendState) {
         sendState.dataset.locked = 'false'
         sendState.textContent = '自动发送已关闭'
@@ -659,6 +698,8 @@
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
+            if (s.key && wake?.checked && msg.finalized > 0)
+              document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(msg)}))
             if (s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
               document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                 detail:JSON.stringify({target:msg.target, version:msg.version})
@@ -725,6 +766,7 @@
             }
             if (s.vocabulary) preferences()
             heartbeat()
+            reading?.start()
             s.keepAlive = setInterval(heartbeat, 5000)
             if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
             setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
@@ -779,6 +821,7 @@
       bars.forEach(el => el.remove())
       return next
     }))
+    window.TabDictationScreen?.mount({signal:ui.signal})
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
@@ -788,7 +831,7 @@
   // cache key, never a path or code supplied through the event.
   function stage(name, revision, signal) {
     return new Promise((resolve, reject) => {
-      const css = name === 'style.css'
+      const css = name.endsWith('.css')
       const tag = document.createElement(css ? 'link' : 'script')
       let factory
       function done(error) {
@@ -870,7 +913,7 @@
   }
 
   function updates(revision, signal, history, dispose) {
-    const known = new Set(['public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
+    const known = new Set(['public/reading.css','public/reading.js','public/screen.css','public/screen.js','public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
     let latest = revision, busy = false
@@ -883,8 +926,10 @@
         const previousEngine = globalThis.TabDictationBrowser
         const previousPolish = window.TabDictationPolish
         try {
+          for (const ext of ['css','js']) if (files.has('public/reading.'+ext)) await stage('reading.'+ext,next,signal)
+          for (const ext of ['css','js']) if (files.has('public/screen.'+ext)) await stage('screen.'+ext,next,signal)
           if (files.has('public/style.css')) await stage('style.css', next, signal)
-          const remount = [...files].some(file => file !== 'public/style.css')
+          const remount = [...files].some(file => !file.endsWith('.css'))
           if (remount) {
             const body = files.has('public/index.html') ? await markup(next, signal) : null
             const factory = files.has('public/app.js') ? await stage('app.js', next, signal) : mount

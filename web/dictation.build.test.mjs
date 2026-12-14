@@ -123,7 +123,7 @@ test("production emits only the static allowlist, with no development grants or 
   assert.deepEqual(Object.keys(assets).sort(), [
     "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
     "dictation/index.html", "dictation/install.js", "dictation/manifest.webmanifest", "dictation/meter.js",
-    "dictation/polish.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
@@ -154,8 +154,10 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(assets["dictation/app.js"], /tabDictationAuto/);
   new Script(script);
   assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);
-  assert.doesNotMatch(script, /@connect|@grant\s+GM_(?:xmlhttpRequest|unregisterMenuCommand)|new Function\(|__COMMON_WORDS_BLOOM__/);
-  for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener"]) {
+  assert.doesNotMatch(script, /@connect|@grant\s+GM_xmlhttpRequest|new Function\(|__COMMON_WORDS_BLOOM__/);
+  // Dev takeover removes the production menu as well as its listeners.
+  assert.match(script, /tab-dictation:dev-probe/);
+  for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener", "GM_unregisterMenuCommand"]) {
     assert.equal(script.match(new RegExp("@grant\\s+" + grant + "\\b", "g"))?.length, 1);
   }
 });

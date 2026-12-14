@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.12.1
+// @version      1.13.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -11,6 +11,8 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM_removeValueChangeListener
+// @grant        GM_unregisterMenuCommand
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -21,6 +23,14 @@
 
 (() => {
   'use strict'
+  /*__edition__*/
+  if (typeof __tdHot !== 'undefined') {
+    run(__tdHot, GM_addValueChangeListener, GM_registerMenuCommand, setTimeout, clearTimeout,
+      typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
+      typeof GM_removeValueChangeListener === 'function' ? GM_removeValueChangeListener : undefined)
+  } else dictationEdition('prod', () => mountProduction(run))
+  function run(__tdHot, GM_addValueChangeListener, GM_registerMenuCommand,
+    setTimeout, clearTimeout, GM_xmlhttpRequest, GM_removeValueChangeListener) {
   const HUB = 'http://127.0.0.1:17860'
   const STATE = 'tab-dictation.live.v1'
   const STOP = 'tab-dictation.stop.v1'
@@ -91,10 +101,11 @@
   const REWRITE = 'tab-dictation.rewrite.v1'
   const RECEIPT = 'tab-dictation.receipt.v1'
   const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
-  let sendMode = ''
+  let wakeMode = false, syncWake
+  let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
   function currentLock() {
     const item = GM_getValue(LOCK,null)
-    return item && session && item.tag === session.slice(0,12) && item.mode === sendMode &&
+    return item && session && item.tag === session.slice(0,12) &&
       item.until > now() && item.until - now() <= 7000 ? item : null
   }
 
@@ -121,7 +132,7 @@
       try {
         const result = JSON.parse(event.detail)
         const {target,tab,page,index,mode} = result
-        if (lock?.draft) return
+        if (lock?.draft || lock?.paused || (lock && !autoSend)) return
         if (!lock) {
           if (mode !== 'cloud' || !result.rewrite || !result.text || result.raw === result.text) return
           const key = session
@@ -379,8 +390,28 @@
       ? value.key : ''
     const stale = validUntil < now()
     validUntil = key ? value.at + 15000 : 0
+    const wake = !!(key && value?.wake)
+    if (wakeMode !== wake) {
+      wakeMode = wake
+      release(true)
+      fields = new WeakMap()
+    }
+    const previousRule = level + '/' + autoSend
+    level = Number.isInteger(value?.level) && value.level >= 0 && value.level <= 4 ? value.level : 1
+    autoSend = !!(key && level && value?.autoSend === true)
     sendMode = key && ['cloud','local'].includes(value.sendMode) ? value.sendMode : ''
-    if (active?.group.lock && active.group.lock.mode !== sendMode) release(true)
+    if (active?.group.lock && key === session && key) {
+      const l = active.group.lock
+      if (!level || (l.busy && previousRule !== level + '/' + autoSend) || (l.mode !== sendMode && previousRule === level + '/' + autoSend)) release(true)
+      else if (previousRule !== level + '/' + autoSend) {
+        pausePin(active,l)
+        if (active?.group.lock === l) {
+          l.mode = sendMode
+          l.draft = !autoSend || !sendMode || !l.chat || !!active.group.expected
+          writeLease(l)
+        }
+      }
+    }
     const previous = [useContext, scope, topK].join()
     useContext = !!(key && value.context)
     scope = ['viewport', 'page', 'site'].includes(value?.scope) ? value.scope : 'site'
@@ -394,16 +425,22 @@
     }
     echo = key ? String(value.echo || '') : ''
     if (key === session && !stale) {
+      syncWake?.()
+      syncReading?.()
+      refreshFocus()
       if (key && !active && !remoteNonce && !document.hidden && document.hasFocus()) reconcile()
       return
     }
     if (relay && session && !key) relay.reset()
     session = key
+    syncWake?.()
+    syncReading?.()
     resetWords(key)
     release(true)
     fields = new WeakMap()
     if (key) reconcile()
     else if (remoteNonce) syncLock()
+    refreshFocus()
   }
   GM_addValueChangeListener(STATE, (_name, _old, next) => state(next))
 
@@ -418,7 +455,7 @@
     // An already recording pre-handoff dashboard would restart its socket if
     // the upgrade remounted it. Defer that update until capture has stopped.
     let deferred
-    if (hot && !document.documentElement?.dataset.tabDictationHandoff) {
+    if (hot && !hot.production && !document.documentElement?.dataset.tabDictationHandoff) {
       on(document,'tab-dictation:update',event => {
         if (!owner || document.documentElement?.dataset.tabDictationHandoff) return
         let update
@@ -498,6 +535,7 @@
       try { status = JSON.parse(event.detail) } catch { return }
       if (!status || now() - status.at > 5000) return
       noteOwner(status)
+      micOwner = status.key || ''
       const previous = GM_getValue(STATE, null)
       if (!status.key && previous?.key !== status.old) return
       if (status.key !== previous?.key || (previous?.context && previous.scope === 'site' &&
@@ -507,7 +545,7 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, wake:status.wake === true}
       GM_setValue(STATE, next)
       state(next)
     })
@@ -724,8 +762,8 @@
     return !!l && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
   }
 
-  function eligible(el) {
-    if ((relay && !crypto.subtle) || !el?.isConnected || (!pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
+  function eligible(el, routed = false) {
+    if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
       || suspended || blocked || composing || !session || validUntil < now()
       || (el === editing && now() < resumeAt)) return false
     if (el.tagName === 'INPUT') {
@@ -1196,10 +1234,48 @@ SOFTWARE.
     }, {once:true})
   }
 
+  const STREAM = 'tab-dictation.stream.v1'
+  function streamToast(text) {
+    if (!debug || debug.stream === text) return
+    debug.stream = text
+    clearTimeout(debug.dismiss)
+    const toast = debug.toast
+    toast.textContent = text ? '🎙 ' + text.slice(-240) : ''
+    toast.style.bottom = debug.lock.hidden ? '41px' : (debug.lock.offsetHeight+48)+'px'
+    toast.style.opacity = text ? '1' : '0'
+  }
+  function previewSpeech(slice,text) {
+    if (active !== slice || slice.until || slice.preview === text) return
+    slice.preview = text
+    streamToast(text)
+    const l = slice.group.lock
+    if (!l) return
+    const version = l.preview = (l.preview || 0)+1
+    if (!text) {
+      if (GM_getValue(STREAM,null)?.nonce === l.nonce) GM_deleteValue(STREAM)
+      return
+    }
+    keyFor(slice.key).then(key => seal(key,STREAM+l.nonce,text.slice(-240))).then(box => {
+      if (active === slice && version === l.preview && pinned(l.el))
+        GM_setValue(STREAM,{nonce:l.nonce,box})
+    }).catch(() => {})
+  }
+  let streamRead = 0
+  async function remoteStream(item) {
+    const seq = ++streamRead
+    if (!remoteNonce) return
+    if (item?.nonce !== remoteNonce) return streamToast('')
+    try {
+      const text = await openBox(await keyFor(session),STREAM+item.nonce,item.box)
+      if (streamRead === seq && remoteNonce === item.nonce && typeof text === 'string') streamToast(text)
+    } catch { /* expired session */ }
+  }
+  GM_addValueChangeListener(STREAM,(_name,_old,item) => void remoteStream(item))
+
   function wordToast(words) {
     const previous = debug.previous
     debug.previous = words
-    if (!previous || !debug.pop.hidden) return
+    if (debug.stream || !previous || !debug.pop.hidden) return
     const added = words.filter(w => !previous.includes(w))
     const removed = previous.filter(w => !words.includes(w))
     const summary = (prefix, list) => list.length
@@ -1361,7 +1437,7 @@ SOFTWARE.
       if (!e.isTrusted) return
       pop.hidden = !pop.hidden
       lock.style.bottom = pop.hidden ? '42px' : (pop.offsetHeight + 48) + 'px'
-      toast.style.opacity = '0'
+      if (!debug.stream) toast.style.opacity = '0'
       tag.setAttribute('aria-expanded', String(!pop.hidden))
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
@@ -1425,7 +1501,7 @@ SOFTWARE.
 
   function headersFor(slice, stamp) {
     const fields = {'X-TD-Target':slice.id, 'X-TD-Start':String(slice.start),
-      'X-TD-At':String(stamp), 'X-TD-Version':String(slice.version)}
+      'X-TD-At':String(stamp), 'X-TD-Version':String(slice.seen ?? slice.version)}
     if (slice.mode) return {...fields, 'X-TD-Mode':slice.mode}
     fields['X-TD-Tab'] = tabId
     fields['X-TD-Page'] = slice.page
@@ -1478,6 +1554,90 @@ SOFTWARE.
     return ''
   }
 
+  // Focus beacons contain only a random document ID and an expiry. Losing
+  // the foreground ends the audio interval, not the user's pinned destination.
+  const FOREGROUND = 'tab-dictation.foreground.v1'
+  const foreground = () => !suspended && !document.hidden && document.hasFocus()
+  function reportsFocus() {
+    if (window !== window.top || !session) return
+    const last = GM_getValue(FOREGROUND,null)
+    if (foreground()) {
+      if (last?.tab !== tabId || last.tag !== session.slice(0,12) || now()-last.at >= 1500)
+        GM_setValue(FOREGROUND,{tab:tabId,tag:session.slice(0,12),at:now()})
+    } else if (last?.tab === tabId) GM_deleteValue(FOREGROUND)
+  }
+  function inScope() {
+    if (level === 4 || foreground()) return true
+    if (level !== 3) return false
+    const focus = GM_getValue(FOREGROUND,null)
+    return focus?.tag === session.slice(0,12) && Math.abs(now()-focus.at) < 4000
+  }
+  function pausePin(slice,l) {
+    if (slice.paused) return
+    if (l.clicked) return stopLock(l,'已尝试发送，请核对聊天记录')
+    clearTimeout(l.delay)
+    clearTimeout(slice.timer)
+    previewSpeech(slice,'')
+    ++slice.round
+    slice.paused = true
+    slice.reason = 'cancelled'
+    request('/release',slice.key,headersFor(slice,now()),()=>{})
+    l.busy = false
+    l.preview = 0
+    l.paused = true
+    writeLease(l)
+    displayLock()
+  }
+  function resumePin(slice,l) {
+    if (active !== slice || !slice.paused || !inScope()) return
+    const g = slice.group, el = l.el
+    if (value(el) !== g.expected || (el.isContentEditable && g.expected && el.querySelector(':not(br)')))
+      return stopLock(l,'请确认草稿后重新锁定')
+    const next = {group:g,id:id(),page:pageId,field:slice.field,key:session,start:now(),version:0,text:'',round:0}
+    // Never send a draft that predates this activation.
+    g.prefix = g.expected
+    g.suffix = ''
+    g.slices = [next]
+    if (el.isContentEditable) {
+      g.originalRange = document.createRange()
+      g.originalRange.selectNodeContents(el)
+      g.originalRange.collapse(false)
+    }
+    const renewed = g.lock = {...l, target:next.id, index:0, nonce:id(), consumed:'', mode:sendMode,
+      paused:false, busy:false, reading:false, waiting:0, sealedTitle:null, clicked:false, preview:0,
+      draft:!!g.expected || !autoSend || !sendMode || !l.chat}
+    active = next
+    beginLease(renewed)
+    poll(next)
+  }
+  function pinScope() {
+    const slice = active, l = slice?.group.lock
+    if (!l || !session) return
+    if (!level || !samePage() || l.key !== session || currentLock()?.nonce !== l.nonce ||
+        !l.el.isConnected || l.parent !== l.el.parentElement || privateEditor(l.el))
+      return stopLock(l,'已解除锁定')
+    if (!inScope()) pausePin(slice,l)
+    else if (slice.paused) resumePin(slice,l)
+    if (active?.group.lock === l && l.paused && l.until-now()<3200) writeLease(l)
+  }
+  function notifyFocus() {
+    if (level === 3) reportsFocus()
+    pinScope()
+  }
+  GM_addValueChangeListener(FOREGROUND,() => { if (level === 3) pinScope() })
+  on(window,'focus',notifyFocus)
+  on(window,'blur',notifyFocus)
+  on(document,'visibilitychange',notifyFocus)
+  let focusTimer
+  function refreshFocus() {
+    clearTimeout(focusTimer)
+    if (session && (level === 3 || active?.group.lock)) {
+      notifyFocus()
+      focusTimer = setTimeout(refreshFocus,1500)
+    }
+  }
+  hot?.dispose(() => clearTimeout(focusTimer))
+
   let remoteNonce, remoteTitle, leaseExpiry
   function syncLock() {
     if (window !== window.top) return
@@ -1502,6 +1662,7 @@ SOFTWARE.
     }
     showBadge(true)
     displayLock()
+    if (!debug.stream) void remoteStream(GM_getValue(STREAM,null))
     if (!target.title || remoteTitle) return
     keyFor(session).then(key => openBox(key,LOCK+target.nonce,target.title)).then(title => {
       if (remoteNonce === target.nonce && currentLock()?.nonce === target.nonce) {
@@ -1520,7 +1681,7 @@ SOFTWARE.
     const l = active?.group.lock
     const target = currentLock()
     const message = target ? '语音 → ' + (l?.title || remoteTitle || '已锁定的聊天框') +
-      (target.draft ? ' · 仅写入' : l?.busy ? ' · 预览中' : ' · 逐句发送') + ' · Esc 取消' :
+      (target.paused ? ' · 已暂停' : target.draft ? ' · 仅写入' : l?.busy ? ' · 预览中' : ' · 逐句发送') + ' · Esc 取消' :
       lockNoticeUntil > now() ? lockNotice : ''
     if (debug.lock.textContent === message) return
     debug.lock.textContent = message
@@ -1542,13 +1703,14 @@ SOFTWARE.
   function writeLease(l) {
     l.until = now() + 6000
     GM_setValue(LOCK,{nonce:l.nonce,mode:l.mode,target:l.target,tab:tabId,page:pageId,
-      tag:l.key.slice(0,12),until:l.until,title:l.sealedTitle,draft:l.draft})
+      tag:l.key.slice(0,12),until:l.until,title:l.sealedTitle,draft:l.draft,paused:!!l.paused,level})
   }
 
   function endLock(group,cause) {
     const l = group.lock
     if (!l) return
     group.lock = null
+    if (GM_getValue(STREAM,null)?.nonce === l.nonce) GM_deleteValue(STREAM)
     clearTimeout(l.delay)
     clearTimeout(l.confirm)
     if (!l.clicked) receipt(l,cause || 'stopped')
@@ -1621,7 +1783,8 @@ SOFTWARE.
         !samePage() || currentLock()?.nonce !== l.nonce || !eligible(l.el) ||
         l.el.parentElement !== l.parent || l.el.form !== l.form || hot?.signal.aborted) return false
     const state = GM_getValue(STATE,null)
-    return state?.key === session && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000
+    return state?.key === session && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000 &&
+      (l.draft || (state.autoSend === true && autoSend && state.level === level))
   }
 
   function toggleLock(event) {
@@ -1633,7 +1796,7 @@ SOFTWARE.
       syncLock()
       return
     }
-    if (local || window !== window.top || !session) return
+    if (wakeMode || local || window !== window.top || !session || !level) return
     if (event.type === 'dblclick' && (!active || active.mode) && editing && deepFocus() === editing &&
         event.composedPath().includes(editing) && value(editing) === '') {
       editing = null
@@ -1667,10 +1830,17 @@ SOFTWARE.
         slice.group.slices.length !== 1) return
     const l = slice.group.lock = {nonce:id(), target:slice.id, mode:sendMode, key:session,
       el, parent:el.parentElement, form:el.form, index:0, consumed:'', busy:false, clicked:false}
-    l.draft = !sendMode || (double && !slackEditor(el) && !sendControl(el))
+    l.chat = !double || !!slackEditor(el) || !!sendControl(el)
+    l.draft = !autoSend || !sendMode || !l.chat
     l.title = (document.title.trim() || location.hostname).slice(0,100)
+    beginLease(l)
+  }
+
+  function beginLease(l) {
+    const el = l.el
     writeLease(l)
     displayLock()
+    refreshFocus()
     keyFor(l.key).then(key => seal(key,LOCK+l.nonce,l.title)).then(packet => {
       if (active?.group.lock !== l || !pinned(el)) return
       l.sealedTitle = packet
@@ -1716,7 +1886,7 @@ SOFTWARE.
   function preview(slice,l,reply) {
     const g = slice.group
     const skip = unsentOffset(slice.text,l.consumed)
-    const matches = () => locked(slice,l) && g.expected === value(l.el) &&
+    const matches = () => !slice.paused && inScope() && locked(slice,l) && g.expected === value(l.el) &&
       skip >= 0 && slice.text.startsWith(reply.raw,skip) && slice.text.startsWith(l.consumed)
     if (!matches() || !reply.raw || !reply.text || !reply.text.trim() ||
         reply.raw.length > 480 || reply.text.length > 480 || /[\r\n]/.test(reply.text) ||
@@ -1780,7 +1950,7 @@ SOFTWARE.
 
   function render(group) {
     const el = group.el
-    if (group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
+    if (wakeMode || group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
     if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
@@ -1864,11 +2034,39 @@ SOFTWARE.
       slice.group.dead = true
       fields.delete(slice.group.el)
     }
-    if (slice.key === session) poll(slice)
+    if (slice.key === session && !slice.paused) poll(slice)
+  }
+
+  // A final pass may confirm exactly the same text without advancing the
+  // recognizer revision. Keep the poll cursor separate from the editor receipt.
+  function transcriptUpdate(slice,response) {
+    const seen = slice.seen ?? slice.version
+    if (response.version < seen) return
+    if (response.version > seen && typeof response.text === 'string') {
+      slice.seen = response.version
+      slice.transcript = response.text
+    }
+    if (!slice.transcript || response.version !== slice.seen) return
+    const text = slice.transcript
+    const end = Number.isSafeInteger(response.finalLength) ? response.finalLength :
+      response.done || (response.speech === false && response.refining === false) ? text.length : 0
+    if (end < 0 || end > text.length) return
+    const prefix = text.slice(0,end)
+    previewSpeech(slice,text.slice(Math.max(end,slice.text.length)).trimStart())
+    if (!prefix || (prefix === slice.text && slice.version === slice.seen)) return
+    if (!prefix.startsWith(slice.text) && !response.done) return
+    slice.text = prefix
+    slice.version = slice.seen
+    if (slice.group.terminal) slice.finalVersion = slice.version
+    render(slice.group)
   }
 
   function poll(slice) {
     const g = slice.group
+    if (g.lock) {
+      pinScope()
+      if (slice !== active || slice.paused) return
+    }
     if (!slice.until) {
       const focused = deepFocus()
       if (active !== slice || !samePage() || (focused !== g.el && !g.lock) || (slice.mode
@@ -1929,11 +2127,8 @@ SOFTWARE.
         if (!slice.until && active === slice) slice.timer = setTimeout(() => poll(slice), 450)
         return
       }
-      if (response.version > slice.version && typeof response.text === 'string') {
-        slice.text = response.text
-        slice.version = response.version
-        render(g)
-      }
+      if (g.lock && !inScope()) return pinScope()
+      transcriptUpdate(slice,response)
       if (g.dead) return
       slice.retries = 0
       if (unsent) slice.sentTerms = unsent
@@ -1978,6 +2173,8 @@ SOFTWARE.
       pageId = id()
     }
     if (active?.group.lock) {
+      pinScope()
+      if (!active?.group.lock || active.paused) return
       const l = active.group.lock
       if (locked(active,l) && (value(l.el) === active.group.expected || (l.clicked && !value(l.el)))) return
       return stopLock(l,'聊天框已变化，已解除锁定')
@@ -2088,5 +2285,38 @@ SOFTWARE.
     clearTimeout(editTimer)
     clearTimeout(restart)
   })
+  // Only an explicit wake command can append to a bound, unfocused editor.
+  // Use the native setter so controlled inputs see exactly one edit.
+  function routeDraft(el,text) {
+    if (!wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
+    const before = value(el), addition = space(before,text) + text
+    const next = before + addition
+    if (!el.isContentEditable && el.maxLength >= 0 && next.length > el.maxLength) return false
+    const props = {inputType:'insertText',data:addition,bubbles:true,composed:true}
+    rendering = true
+    try {
+      if (!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) ||
+          !eligible(el,true) || value(el) !== before) return false
+      if (slackEditor(el)) {
+        if (!slackInsert(el,next,next.length)) return false
+      } else if (el.isContentEditable) {
+        if (el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return false
+        el.appendChild(document.createTextNode(addition))
+      } else {
+        const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+        Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
+      }
+      el.dispatchEvent(new InputEvent('input',props))
+      if (active?.group.el === el) active.group.expected = next
+      return value(el) === next
+    } finally { rendering = false }
+  }
+  /*__wake-client__*/
+  syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+    session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft})
+  /*__reading-client__*/
+  syncReading = installReading({local,on,hot,id,now,keyFor,seal,openBox,
+    session:()=>session,owner:()=>micOwner})
   state(GM_getValue(STATE, null))
+  }
 })()

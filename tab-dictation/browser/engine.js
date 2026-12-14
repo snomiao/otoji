@@ -183,7 +183,7 @@
         this.history.set(this.version, text)
         if (this.history.size > 8) this.history.delete(this.history.keys().next().value)
       }
-      return { version:this.version, text,
+      return { version:this.version, text, finalLength:join(this.results.slice(0,this.finalized)).length,
         done:this.closed && !this.jobs, closed:this.closed, failed:false,
         hotwordCount:this.words.length, manual:this.manual, speech:this.live, refining:this.jobs > 0 && !this.live }
     }

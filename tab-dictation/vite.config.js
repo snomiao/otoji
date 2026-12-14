@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import monkey from 'vite-plugin-monkey'
 import { dictationHot } from './vite-hot.js'
@@ -14,7 +15,14 @@ export default defineConfig({
     fs:{deny:['**/.run/**','**/models/**','**/.venv/**','**/.git/**','**/.env*','**/*.pem']},
     watch:{ignored:['**/.run/**','**/.venv/**','**/models/**','**/dist/**','**/public/tab-dictation.user.js']},
   },
-  plugins: [dictationHot(), monkey({
+  plugins: [dictationHot(), {
+    name:'dictation-edition',
+    enforce:'pre',
+    transform(code, file) {
+      if (file.endsWith('/loader.js') && code.includes('/*__TD_EDITION__*/'))
+        return code.replace('/*__TD_EDITION__*/', () => readFileSync(new URL('./edition.js', import.meta.url),'utf8'))
+    },
+  }, monkey({
     entry: 'loader.js',
     userscript: {
       name: '随页听写 · Tab Dictation [Dev]',

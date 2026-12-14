@@ -667,3 +667,27 @@ test('failed handoff leaves the previous page available and a cancelled wait can
   assert.equal(next.requests.length,1)
   assert.ok(!old.closed)
 })
+
+test('auto send is off by default, follows page levels, and resets on stop', async () => {
+  const h = fixture(), states = []
+  h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
+  await h.start()
+  const checkbox = h.field('local-polish'), level = h.field('lock-level')
+  assert.equal(states.at(-1).autoSend,false)
+  level.value='2'
+  level.dispatchEvent(new Event('change'))
+  assert.equal(checkbox.checked,true)
+  assert.equal(states.at(-1).autoSend,true)
+  checkbox.checked=false
+  checkbox.dispatchEvent(new Event('change'))
+  assert.equal(level.value,'1')
+  level.value='4'
+  level.dispatchEvent(new Event('change'))
+  assert.equal(states.at(-1).level,4)
+  assert.equal(states.at(-1).autoSend,false)
+  checkbox.checked=true
+  checkbox.dispatchEvent(new Event('change'))
+  assert.equal(states.at(-1).level,4)
+  h.emit('stop')
+  assert.equal(checkbox.checked,false)
+})
