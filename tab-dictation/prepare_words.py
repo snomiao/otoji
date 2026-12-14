@@ -56,14 +56,19 @@ def atomic_write(path, data):
 
 def build():
     template = ROOT / "client.user.js"
+    transport = ROOT / "browser" / "relay.js"
     modules = ["reading-client", "edition", "wake-client", "badge-panel", "badge-data"]
     output = ROOT / "public" / "tab-dictation.user.js"
     if not CACHE.is_file() or CACHE.stat().st_size != BITS // 8:
         atomic_write(CACHE, make_filter())
     if (output.exists() and output.stat().st_mtime_ns >=
-            max(p.stat().st_mtime_ns for p in [CACHE, template, *(ROOT / (m+".js") for m in modules)])):
+            max(p.stat().st_mtime_ns for p in [CACHE, template, transport, *(ROOT / (m+".js") for m in modules)])):
         return output
     script = template.read_bytes()
+    # Private dashboards may select local WASM recognition for a session.
+    script = script.replace(b"const privateRelay = null",
+        b"const privateRelay = (\n" + transport.read_bytes() +
+        b"\n)(local, () => browserSession ? session : '', id)")
     for module in modules:
         marker = f"/*__{module}__*/".encode()
         if script.count(marker) != 1:

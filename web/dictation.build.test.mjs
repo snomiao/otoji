@@ -164,7 +164,8 @@ test("production emits only the static allowlist, with no development grants or 
     assert.ok(pos > previous, "missing or misplaced dictation step " + id);
     previous = pos;
   }
-  assert.match(page, /id="asr-enabled"[^>]*\bchecked\b[^>]*\bdisabled\b/);
+  assert.match(page, /id="asr-enabled"[^>]*\bchecked\b/);
+  assert.doesNotMatch(page, /id="asr-enabled"[^>]*\bdisabled\b/);
   assert.match(page, /id="auto-input"[^>]*\bchecked\b/);
   assert.match(page, /id="endpoint-ms"[^>]*value="200"/);
   assert.match(page, /id="send-delay"[^>]*value="1500"/);
