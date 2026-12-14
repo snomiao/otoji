@@ -144,7 +144,7 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(page, /id="send-state" role="status"/);
   new Script(assets["dictation/polish.js"]);
   assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);
-  for (const id of ["log-list", "log-count", "log-clear", "wake-chat", "route-sound", "adapter-settings", "adapter-code"]) assert.ok(page.includes('id="' + id + '"'));
+  for (const id of ["log-list", "log-count", "log-clear", "wake-chat", "wake-send", "resource-note", "route-sound", "adapter-settings", "adapter-code"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
   const version = script.match(/@version\s+([\d.]+)/)[1];
   assert.ok(script.includes("tabDictationVersion = '" + version + "'"));
@@ -174,7 +174,9 @@ test("the public installer omits routing metadata when masking a protected edito
   const body = assets["dictation/tab-dictation.user.js"];
   const source = body.match(/^([ \t]*)function headersFor\(slice, stamp\) \{[\s\S]*?^\1\}/m)?.[0];
   assert.ok(source);
+  const labels = [];
   const headers = runInNewContext(source + "\nheadersFor", {
+    announceTitle: (slice) => labels.push(slice.id),
     tabId: "fixture-tab", location: { hostname: "private.invalid" },
   });
   const target = { id: "opaque", start: 10, version: 0, page: "fixture-page", field: "textarea" };
@@ -185,6 +187,7 @@ test("the public installer omits routing metadata when masking a protected edito
       "X-TD-Target": "opaque", "X-TD-Start": "10", "X-TD-At": "20", "X-TD-Version": "0", "X-TD-Mode": mode,
     });
   }
+  assert.deepEqual(labels, ["opaque"]);
 });
 
 test("Vite routes JS, worker and HTML changes through the hot module without full reload", async (t) => {

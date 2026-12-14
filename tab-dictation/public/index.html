@@ -45,6 +45,7 @@
         </select>
         <span id="asr-note" aria-live="polite"></span>
       </div>
+      <p id="resource-note" role="status" hidden></p>
       <label class="switch route-sound" data-no-dictation>
         <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令）
       </label>
@@ -129,8 +130,9 @@
     </section>
     <section class="try" id="wake-settings" data-no-dictation>
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
-      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和自动发送</label>
-      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。跨页说「tata，明天见，完毕」只写入草稿。关闭后清空绑定。</p>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和锁定发送</label>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" disabled>双呼发送 · 仅本次开启</label>
+      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。关闭唤醒后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
       <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
@@ -141,7 +143,7 @@
       <div id="wake-chat" role="log" aria-labelledby="wake-chat-title" aria-live="polite" tabindex="0"></div>
       <details class="wake-help">
         <summary>命令示例 · 仅唤醒词模式可用</summary>
-        <p>中文说「小音小音，绑定选区朗读，完毕」。先开启网页朗读，再选中要监听的文字。</p>
+        <p>开启网页朗读后选中文字，说「小音小音绑定选区朗读完畢」或「Otoji Otoji 绑定选区朗读 over」。</p>
         <p>英文连叫两次呼叫名，以 over 结束。例如「Otoji Otoji, bind input box tata, over」。</p>
         <p>绑定 小林 / bind Xiaolin　解绑 小林 / unbind Xiaolin</p>
         <p>列表 / list　取消 / cancel　帮助 / help</p>

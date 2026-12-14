@@ -108,7 +108,15 @@ Levels 3 and 4 use the **自动发送** checkbox. Background throttling or a sus
 
 **网页朗读** queues updates on the microphone page using installed local voices. Choose a region in the userscript menu or save an exact origin and CSS selector. Initial text is optional for saved rules. Stop the microphone to clear playback. Browser echo cancellation depends on the device, so use headphones when needed.
 
-**唤醒词路由** temporarily replaces normal routing. Focus an editor and say **绑定唤醒词小林**, then speak **小林，明天见，完毕** from another page. Say **解绑唤醒词小林** to remove the binding. This mode only writes drafts and never clicks Send. Closing the mode clears the bindings.
+**唤醒词路由** temporarily replaces normal routing. Focus an editor and say **绑定唤醒词小林**, then speak **小林，明天见，完毕** from another page. Say **解绑唤醒词小林** to remove the binding. Single calls only write drafts. To send to an empty bound chat field from a different page, turn on **双呼发送** for this session, then say “tata tata hello over”. It requires one identifiable Send button and an unchanged chat. A click without a confirmed clear is never retried. Closing the mode clears the bindings.
+
+Select ordinary page text and hover over the Otoji pill to choose **绑定选区朗读**, or enable voice routing and say “Otoji Otoji 绑定选区朗读 over” or “小音小音绑定选区朗读完畢”. Enable webpage reading first.
+
+### Memory and recognition
+
+Auto checks headroom before loading ASR. Native Windows uses available RAM and commit. Browsers can only estimate pressure from available browser signals. A busy CPU warns without forcing a model change. A running utterance keeps its model. Interim previews decode up to four seconds at a time and reconcile overlaps. The final pass still receives the complete audio for each segment.
+
+The private service offers opt-in local Qwen proofreading through Ollama on the recognition host. It checks installed local weights and memory before each suggestion. It never downloads a language model or sends a failed request to a cloud provider. No model fitting the current budget means the transcript stays unchanged. Suggestions are copy-only. Website titles in the journal travel through encrypted userscript storage and are excluded from proofreading requests.
 
 ### Voice console
 

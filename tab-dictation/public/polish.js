@@ -1,4 +1,4 @@
-// Optional Workers AI suggestions. The microphone page alone owns this module.
+// Optional local or Workers AI suggestions. The microphone page alone owns this module.
 // Keep credentials and history here. Only a matching editor receives
 // a suggestion, encrypted by the isolated manager before transport.
 (() => {
@@ -82,7 +82,8 @@
     return ''
   }
 
-  function conversations(endpoint, token, report, onPolish) {
+  function conversations(endpoint, token, report, onPolish, localRequest) {
+    const offline = typeof localRequest === 'function'
     const pages = new Map()
     const seen = new Map()
     const calls = new Map()
@@ -96,7 +97,7 @@
       report(key,index,{...result,trace:job.trace})
       // UI restoration and cancellation never pass through this completion path.
       // A page that hit the capacity limit may retry for display only.
-      if (!open || !onPolish || typeof target !== 'string' || !target || !raw ||
+      if (!open || offline || !onPolish || typeof target !== 'string' || !target || !raw ||
           index < (overflow.get(key) || 0)) return
       try {
         const pending = onPolish({target,tab,page,index,raw,text:result.text || ''})
@@ -148,29 +149,43 @@
       const timer = setTimeout(() => {
         controller.abort('timeout')
         fail()
-      }, 20000)
+      }, offline ? 120000 : 20000)
       try {
-        const response = await fetch(endpoint, {
-          method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
-          mode:'cors', cache:'no-store', signal:controller.signal,
-          headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token,
-            'X-Session-Affinity':page.affinity}, body
-        })
-        if (!open || controller.signal.aborted) return
-        job.trace.status = response.status
-        if (!response.ok) {
-          const reason = response.status === 429 ? '请求较多，已保留原句' :
-            response.status === 401 ? '服务口令无效' : '服务暂不可用，已保留原句'
-          finish({note:reason})
-          return
+        let result
+        if (offline) {
+          // Use only the already authorized microphone connection. Never
+          // forward local failures, context or credentials to a cloud provider.
+          result = await localRequest(JSON.parse(body), controller.signal)
+          if (result?.error) {
+            finish({note:result.error === 'memory' ? '内存不足，已跳过本机润稿并保留原句' :
+              result.error === 'busy' ? '本机润稿繁忙，已保留原句' : '本机润稿不可用，请检查 Ollama 和已安装的 Qwen 模型'})
+            return
+          }
+        } else {
+          const response = await fetch(endpoint, {
+            method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
+            mode:'cors', cache:'no-store', signal:controller.signal,
+            headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token,
+              'X-Session-Affinity':page.affinity}, body
+          })
+          if (!open || controller.signal.aborted) return
+          job.trace.status = response.status
+          if (!response.ok) {
+            const reason = response.status === 429 ? '请求较多，已保留原句' :
+              response.status === 401 ? '服务口令无效' : '服务暂不可用，已保留原句'
+            finish({note:reason})
+            return
+          }
+          result = await response.json()
         }
-        const result = await response.json()
         if (!open || controller.signal.aborted) return
         const edit = result?.text
         if (!safe(edit,Math.min(768,Array.from(text).length * 2 + 32)) ||
             /<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(edit) ||
-            edit.includes(token)) throw new Error('Unexpected suggestion')
-        const cacheInfo = recordUsage(page,plan,history.length,result.usage)
+            (token && edit.includes(token))) throw new Error('Unexpected suggestion')
+        if (offline && typeof result.model === 'string' && /^[\p{L}\p{N}._:/ +()-]{1,96}$/u.test(result.model))
+          job.trace.provider = '本机 · ' + result.model
+        const cacheInfo = offline ? '' : recordUsage(page,plan,history.length,result.usage)
         history.push({user:text, assistant:edit})
         if (history.length > 6) history.shift()
         finish({text:edit,cacheInfo})
@@ -194,7 +209,7 @@
       const origin = sourceOf(msg)
       const name = origin || tab + '/' + pageId
       const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index],
-        trace:{origin,queued:Date.now()}})
+        trace:{origin,queued:Date.now(),provider:offline ? '本机 Qwen' : 'DeepSeek',offline}})
       let page = pages.get(name)
       if (!page) {
         if (pages.size >= 32) {
@@ -219,7 +234,7 @@
         const job = item(i)
         Object.assign(job.trace,{conversation:page.conversation,turn:++page.turn,
           matches:context.filter(w => Array.isArray(msg.homophones) && msg.homophones.includes(w))})
-        if (!safe(job.raw,512) || job.raw.includes(token)) {
+        if (!safe(job.raw,512) || (token && job.raw.includes(token))) {
           if (job.raw) complete(key,job,{note:'可能含隐私信息或句子过长，仅本地保留'})
           continue
         }
@@ -245,7 +260,8 @@
     return {update,close}
   }
 
-  function mount({root,send,state,onPolish}) {
+  function mount({root,send,state,onPolish,localRequest}) {
+    const available = typeof localRequest === 'function' && document.documentElement?.dataset?.browser !== 'true'
     const lifetime = new AbortController()
     const slots = new Map()
     const entries = state.entries ??= new Map()
@@ -259,10 +275,18 @@
     root.className = 'try polish-panel'
     root.setAttribute('data-no-dictation','')
     const form = build('details',root,'')
-    const header = build('summary',form,'polish-heading','DeepSeek 润稿')
+    const header = build('summary',form,'polish-heading',available ? '文本润稿' : 'DeepSeek 润稿')
     const status = build('span',header,'polish-mode','已关闭')
     const marker = build('span',document.querySelector('header .local'),'polish-live','云端润稿已开启')
     marker.hidden = true
+    let offlineToggle, offline = false
+    if (available) {
+      build('p',form,'polish-info','本机 Qwen 按可用内存自动选择模型。仅用已写入的定稿、最多 16 个可见词和同源最近 2 轮对话。仅显示建议，不回写、不自动发送、不转到云端。')
+      offlineToggle = build('button',build('div',form,'polish-fields'),'','开启本机润稿')
+      offlineToggle.id = 'polish-offline-toggle'
+      offlineToggle.type = 'button'
+      build('h3',form,'polish-info','云端 · DeepSeek')
+    }
     build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和同源最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。协议、域名、端口相同的标签页共享润稿历史。同音候选优先。生效前的语音、未投递的语音和自定义词表不会上传。')
     build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。默认只在听写记录里显示建议，可单独复制。仅手动锁定的聊天输入框可自动发送。')
     const option = build('label',form,'switch','允许润稿回写当前普通文本框（仅原文、焦点和光标未变时，不发送）')
@@ -325,6 +349,7 @@
             const t = item.trace, req = t.request
             return [
               new Date(t.queued).toLocaleTimeString() + ' · 第 ' + (t.turn || '—') + ' 轮',
+              t.provider,
               req && '上屏原文　' + req.text,
               req && '同音候选　' + (t.matches.join('、') || '无'),
               req && '可见词　' + (req.context.join('、') || '无'),
@@ -332,7 +357,7 @@
               req && '排队 ' + (t.sent - t.queued) + ' ms' + (t.status ? ' · HTTP ' + t.status : '') +
                 (t.elapsed != null ? ' · ' + t.elapsed + ' ms' : ''),
               item.cacheInfo, item.text ? '润稿　' + item.text : item.note,
-              t.delivery || (item.text && '仅建议，尚无回写确认')
+              t.delivery || (item.text && (t.offline ? '仅供复制' : '仅建议，尚无回写确认'))
             ].filter(Boolean).join('\n')
           }).join('\n\n')
         }
@@ -344,7 +369,7 @@
         return
       }
       const content = build('div',block,'')
-      build('span',content,'','DeepSeek 建议')
+      build('span',content,'',(result.trace?.provider || 'DeepSeek') + ' 建议')
       if (result.cacheInfo) {
         const info = build('small',content,'polish-cache',result.cacheInfo)
         info.title = '按同源相近间隔的历史请求估计。仅命中系统提示也计入一次。'
@@ -379,24 +404,48 @@
     function reflect() {
       const active = !!agent
       marker.hidden = !active
-      status.textContent = active ? '已开启 · 按来源共享' : '已关闭'
+      marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
+      status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · 按来源共享' : '已关闭'
+      if (offlineToggle) {
+        offlineToggle.disabled = active && !offline
+        offlineToggle.textContent = offline ? '关闭本机润稿' : '开启本机润稿'
+        offlineToggle.setAttribute('aria-pressed',String(offline))
+      }
       url.disabled = secret.disabled = active
-      toggle.textContent = active ? '关闭润稿' : '开启润稿'
-      toggle.setAttribute('aria-pressed',String(active))
-      notice.textContent = active ? '本次开启有效。停止听写时清除口令和对话上下文。' :
-        '口令只用于连接你的 Worker。关闭后需要重新输入。'
+      toggle.disabled = rewrite.disabled = offline
+      toggle.textContent = active && !offline ? '关闭润稿' : available ? '开启云端润稿' : '开启润稿'
+      toggle.setAttribute('aria-pressed',String(active && !offline))
+      notice.textContent = offline ? '本机润稿已开启，云端服务已停用。' :
+        active ? '本次开启有效。停止听写时清除口令和对话上下文。' :
+          '口令只用于连接你的 Worker。关闭后需要重新输入。'
     }
 
     function disable() {
       clearPending()
+      offline = false
       rewrite.checked = false
       endpoint = token = secret.value = ''
       if (ready) send({type:'polish',enabled:false})
       reflect()
     }
 
+    const createAgent = () => offline
+      ? conversations('', '', report, undefined, localRequest)
+      : conversations(endpoint, token, report, onPolish)
+
+    offlineToggle?.addEventListener('click',event => {
+      if (!event.isTrusted || (agent && !offline)) return
+      if (offline) return disable()
+      rewrite.checked = false
+      endpoint = token = secret.value = ''
+      offline = true
+      agent = createAgent()
+      if (ready) send({type:'polish',enabled:true})
+      reflect()
+    },{signal:lifetime.signal})
+
     toggle.addEventListener('click',event => {
-      if (!event.isTrusted) return
+      if (!event.isTrusted || offline) return
       if (agent) return disable()
       const checked = address(url.value)
       if (!checked) {
@@ -410,7 +459,7 @@
       endpoint = url.value = checked
       token = secret.value
       secret.value = ''
-      agent = conversations(endpoint,token,report,onPolish)
+      agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
       reflect()
     },{signal:lifetime.signal})
@@ -424,6 +473,7 @@
         refresh()
       },
       isEnabled() { return !!agent },
+      isLocal() { return offline },
       ready() {
         ready = true
         if (agent) send({type:'polish',enabled:true})
@@ -442,7 +492,7 @@
         clearPending()
         entries.clear()
         slots.clear()
-        if (enabled) agent = conversations(endpoint,token,report,onPolish)
+        if (enabled) agent = createAgent()
       },
       stop() { ready = false; disable() },
       dispose() {
