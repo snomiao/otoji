@@ -1674,13 +1674,19 @@
         page:'统计激活页，包括屏幕外的文字。跳过隐藏内容和输入值。',
         site:'默认只用同源热词。仅从脚本可访问的已打开页面和本次听写的同源记录中提取。'
       }[$('scope').value]
+      const names=named?.checked ? bindingWords : []
+      if($('binding-hints')){
+        $('binding-hints').hidden=!names.length
+        $('binding-count').textContent=names.length+' 个输入框名 · 优先热词'
+        $('binding-list').textContent=names.join('、')
+      }
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         // Session-local names never go into the user's custom word field or storage.
         const ranked=new Map()
-        for(const word of [...(named?.checked?bindingWords:[]),...manual]){
+        for(const word of [...names,...manual]){
           if(!ranked.has(word.toLowerCase()))ranked.set(word.toLowerCase(),word)
         }
-        current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
+        current.ws.send(JSON.stringify({type:'vocabulary', bindingCount:names.length, context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
         announce(current.key)
       }
     }
@@ -1694,7 +1700,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.27', latestLoader = '1.4.2'
+    const latestClient = '1.19.28', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1858,6 +1864,7 @@
       s.abort.abort()
       s.engine?.close()
       bindingWords=[]
+      preferences()
       if (s.key) journal?.end()
       polish?.stop?.()
       reflectInput()
@@ -2511,7 +2518,7 @@
       updatePicker()
       $('intro').textContent = offlineJR ? '离线 · 浏览器识别，仅在本页记录。' : '保持此页打开。录音留在浏览器。'
       $('vocabulary').hidden = false
-      $('budget').textContent = '自定义词优先，最多 128 词、1024 字符。点听写标记查看候选词。'
+      $('budget').textContent = '输入框名优先，其次自定义词，最多 128 词、1024 字符。点听写标记查看候选词。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}

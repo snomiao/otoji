@@ -262,17 +262,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.27/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.28/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.27 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.28 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.27'
+  data.tabDictationVersion = '1.19.28'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.28'
+  data.tabDictationVersion = '1.19.29'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -287,7 +287,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.27'
+  data.tabDictationVersion = '1.19.28'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1299,6 +1299,8 @@ test('profile names lead vocabulary in supplied visibility order without mutatin
   emit(['Oak','Maple'])
   const latest=()=>h.sockets[0].sent.filter(s=>typeof s==='string'&&s.includes('vocabulary')).map(s=>JSON.parse(s)).at(-1)
   assert.deepEqual(latest().manual,['Oak','Maple','Pine'])
+  assert.equal(latest().bindingCount,2)
+  assert.equal(h.field('binding-list').textContent,'Oak、Maple')
   assert.equal(h.field('words').value,'Pine,Oak')
   emit([])
   assert.deepEqual(latest().manual,['Pine','Oak'])

@@ -92,6 +92,37 @@ export function detokenizer(vocab) {
   }
 }
 
+// Only validated, session-local binding names enter the empty system turn.
+// The pinned tokenizer assigns each merge the ID 256 + its BPE rank.
+export function namePrompt({vocab,splits},prefix,names) {
+  if(!names?.length || prefix[1]!==9125 || prefix[2]!==198 || prefix[3]!==151645)return prefix
+  const alphabet=[]
+  let next=256
+  for(let b=0;b<256;b++)alphabet.push(String.fromCharCode(
+    b>=33 && b<=126 || b>=161 && b<=172 || b>=174 ? b : next++))
+  const encoder=new TextEncoder(), ids=[]
+  for(const name of names.slice(0,16)){
+    if(typeof name!=='string' || name.length>24 || !/^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,2}$/u.test(name))continue
+    const term=[]
+    for(const part of ((ids.length?', ':'')+name).match(/ ?\p{L}+|[\p{N}]|./gu)){
+      const units=Array.from(encoder.encode(part),b=>alphabet[b])
+      while(units.length>1){
+        let best=Infinity, at=-1
+        for(let i=0;i+1<units.length;i++){
+          const id=vocab[units[i]+units[i+1]]
+          if(id<best && splits[id-256]===units[i].length){best=id;at=i}
+        }
+        if(at<0)break
+        units.splice(at,2,units[at]+units[at+1])
+      }
+      for(const piece of units)term.push(vocab[piece])
+    }
+    if(ids.length+term.length>96)break
+    ids.push(...term)
+  }
+  return [...prefix.slice(0,3),...ids,...prefix.slice(3)]
+}
+
 export async function prepareQwen(progress) {
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') throw Error('WebGPU FP16 unavailable')
@@ -122,7 +153,11 @@ export async function prepareQwen(progress) {
   progress('Qwen3-ASR · 3/3 · 词表')
   const weights = new Int8Array(await asset('embed_tokens.int8.bin'))
   const scales = new Float32Array(await asset('embed_scales.f32.bin'))
-  const decode = detokenizer((await json('tokenizer.json')).model.vocab)
+  // Retain only the split position per merge, not 151k arrays of strings.
+  const tokenizer = (await json('tokenizer.json')).model
+  tokenizer.splits = Uint16Array.from(tokenizer.merges, pair=>pair[0].length)
+  delete tokenizer.merges
+  const decode = detokenizer(tokenizer.vocab)
   const { prompt } = await json('prompt_config.json')
   const embed = ids => {
     const data = new Float16Array(ids.length * 1024)
@@ -131,8 +166,9 @@ export async function prepareQwen(progress) {
     })
     return data
   }
-  const before = embed(prompt.prefix_ids), after = embed(prompt.suffix_ids)
-  return async samples => {
+  const empty = embed(prompt.prefix_ids), after = embed(prompt.suffix_ids)
+  return async (samples,names) => {
+    const before=names?.length ? embed(namePrompt(tokenizer,prompt.prefix_ids,names)) : empty
     const mel = logMel(samples, filters)
     const {audio_features} = await encoder.run({mel:new ort.Tensor('float32', mel, [1, 128, mel.length / 128])})
     let input = new Float16Array(before.length + audio_features.data.length + after.length)

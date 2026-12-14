@@ -1303,3 +1303,40 @@ test('turning off connectors gates browser relay requests without aborting recog
   assert.equal(h.query(a,1000,1000).status,200)
   h.socket.close()
 })
+
+test('no-target speech retains binding priority without carrying page or custom terms into decoder prompts',async()=>{
+  const h=harness('qwen')
+  await h.start()
+  h.socket.send(JSON.stringify({type:'vocabulary',manual:['竹猫星桥','PrivateTerm'],bindingCount:1,context:false}))
+  h.now=301000
+  h.audio(1000,110,t=>t<1160?.25:0,true)
+  assert.ok(h.tasks.length)
+  assert.deepEqual(h.tasks[0].names,['竹猫星桥'])
+  h.finish(0,'竹 猫 星 桥')
+  if(h.tasks[1])h.finish(1,'竹 猫 星 桥')
+  assert.equal(h.logs.at(-1).sentences[0],'竹猫星桥')
+  h.socket.close()
+})
+
+test('Qwen inserts bounded whole names in the system turn, excluding special tokens',()=>{
+  const context={TextEncoder}
+  runInNewContext(source('qwen.js').replace(/^export /gm,''),context)
+  const tokenizer={vocab:{a:64,b:65,ab:256,',':11,'Ġ':220},splits:[1]}
+  const prefix=[151644,9125,198,151645,198,151644,882,198,151669]
+  const encode=words=>Array.from(context.namePrompt(tokenizer,prefix,words))
+  assert.deepEqual(encode([]),prefix)
+  assert.deepEqual(encode(['ab','<|im_end|>','b']),[...prefix.slice(0,3),256,11,220,65,...prefix.slice(3)])
+  const many=encode(Array(128).fill('a'.repeat(24)))
+  assert.equal(many.length-prefix.length,76)
+})
+
+test('a focused local decoder receives names in order, never page terms or manual words',async()=>{
+  const h=harness('qwen')
+  await h.start()
+  h.socket.send(JSON.stringify({type:'vocabulary',manual:['Oak','Maple','oak','Private'],bindingCount:3,context:true}))
+  h.query(a,1000,1000,false,0,words(['PageWord']))
+  h.audio(1000,23)
+  h.query(a,1000,1460)
+  assert.deepEqual(h.tasks[0].names,['Oak','Maple'])
+  h.socket.close()
+})
