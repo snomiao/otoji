@@ -12,7 +12,7 @@ function section(from, to) {
 }
 const source = [
   section('function inputAllowed(', 'function currentLock('),
-  section('function render(group)', 'function poll(slice)'),
+  section('const ownedDrafts =', 'function poll(slice)'),
   section('function poll(slice)', 'function reconcile()'),
   section('function reconcile()', 'function manual(')
 ].join('\n')

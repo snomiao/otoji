@@ -11,7 +11,7 @@ const script = hosted
   ? readFileSync(resolve(process.env.SITE_DIST || '../web/dist/dictation','tab-dictation.user.js'),'utf8')
     .replaceAll('https://otoji.org/dictation','http://127.0.0.1:17860')
   : source('public/tab-dictation.user.js')
-assert.equal(script.includes('function createRelay('),hosted)
+assert.ok(script.includes('function createRelay('))
 const app = source('public/app.js')
 assert.ok(script.includes('function toggleLock('))
 const local = app.slice(app.indexOf('  function localPolish('),app.indexOf('  function newJournal()'))
@@ -153,7 +153,7 @@ try {
         status.textContent=''
         const detail=JSON.stringify({
           sentences:[line],finalized:1,target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],
-          start:stamp=Math.max(Date.now(),stamp+1),origin:h['X-TD-Origin'],field:'textarea'
+          start:stamp=Math.max(Date.now(),stamp+1),title:document.title,origin:h['X-TD-Origin'],field:'textarea'
         })
         hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
         if (duplicate) hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
@@ -571,7 +571,7 @@ try {
   await page.evaluate(()=>window.fixture.discover())
   await voice('Otoji Otoji skip over','未启用')
   await page.evaluate(()=>window.fixture.enableWakeSend())
-  await voice('Otoji Otoji bind orbit over','已绑定')
+  await voice('小音小音 bind orbit 立即执行','已绑定')
   const pillHas=(text,shown=true)=>wait(([name,want])=>{
     const pill=window.fixture.rootFor('#td-pill')?.querySelector('#td-pill')
     return pill && pill.textContent.includes(name)===want
@@ -633,11 +633,22 @@ try {
   await page.evaluate(()=>{window.fixture.lastFocus=null})
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
-  await voice('Otoji Otoji format Cue over','脚本已执行')
+  await voice('Otoji Otoji Dictation chat fixture format Cue over','脚本已执行')
   assert.equal(await page.title(),'Cuemessage')
   await voice('Otoji Otoji point delta over','已绑定')
   await voice('delta hello 完毕','已写入')
   assert.equal(await field.inputValue(),'HELLO')
+  await voice('小音小音发送立即执行','请说完整')
+  assert.equal(await field.inputValue(),'HELLO')
+  await voice('小音小音清除草稿立即执行','已清除草稿')
+  assert.equal(await field.inputValue(),'')
+  await voice('delta hello 完毕','已写入')
+  await second.focus()
+  await voice('小音小音 delta 发送草稿立即执行','已请求发送')
+  assert.equal(await field.inputValue(),'')
+  assert.equal((await sent()).at(-1),'HELLO')
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  console.log('Full command cleared an owned draft and sent a named draft without stealing focus')
   await page.evaluate(()=>window.fixture.selection())
   const pill='button[aria-label*="语音预览与页面设置"]'
   await wait(s=>!!window.fixture.point(s),pill)
@@ -697,7 +708,7 @@ try {
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
   await voice('Otoji Otoji stop over','已关闭')
   assert.ok(await page.evaluate(()=>window.fixture.stopped))
-  assert.equal((await sent()).length,7)
+  assert.equal((await sent()).length,8)
   console.log('Origin-bound page script, disabled script, alias, draft transform and mic stop passed')
   const events = await page.evaluate(()=>{
     clearInterval(window.fixture.heartbeat)

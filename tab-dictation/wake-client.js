@@ -1,5 +1,5 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput}) {
+    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
@@ -60,6 +60,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   function reserved(name) {
     return /^(otoji|小音小音|小音小[输輸]入框|over)$/i.test(name) ||
+      folded(name)===folded(commandWords()?.start || '') ||
       folded(name)===folded(node('name')?.value?.trim() || '') ||
       folded(name)===folded(trim(node('end')?.value || '') || '完毕')
   }
@@ -171,6 +172,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   function reset(keepCursor = false) {
     epoch++
+    if (frame) onPending?.(frame,'')
     clearTimeout(frame?.timer)
     frame = firstCall = answer = null
     reporting = false
@@ -386,6 +388,25 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       }
       return true
     }
+    if (msg.action==='clear-draft' || msg.action==='send-draft') {
+      if (!valid(n) || !current() || msg.tab!==tabId || !titleMatches(msg)) return false
+      const dest = msg.ref ? fields.get(msg.ref) : null
+      const slice = active()
+      const el = dest ? dest.el : slice?.group?.el
+      if (!safe(el) || !value(el)) return false
+      if (msg.ref) {
+        if (!dest || dest.name!==msg.name || !unchanged(dest) || dest.previous!==value(el)) return false
+      } else if (!foreground() || !msg.target || slice?.id!==msg.target || slice.mode || slice.until ||
+          slice.group.dead || slice.group.terminal || el!==deepFocus() || !eligible(el)) return false
+      // The editor owns the final provenance check. Do not serialize its text.
+      writing = el
+      try {
+        const act = msg.action==='send-draft' ? sendDraft : clearDraft
+        if (act?.(el)!==true) return false
+        if (!value(el)) for (const item of fields.values()) if (item.el===el) item.previous=''
+        return true
+      } finally { writing = null }
+    }
     if (msg.action === 'bind') {
       const slice = active(), el = slice?.group?.el
       if (!slice || slice.id !== msg.target || slice.mode || slice.until || slice.group.dead ||
@@ -428,6 +449,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     confirmed?.()
     return 'sent'
   }
+  const titleMatches = msg => !msg.title || document.title?.trim()===msg.title
   function foreground() {
     return window === window.top && !document.hidden && document.hasFocus()
   }
@@ -436,7 +458,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   // not evaluate it in the userscript sandbox or forward privileged handles.
   function runPage(msg,n) {
     const el = deepFocus()
-    if (!foreground() || msg.origin !== location.origin || msg.page !== pageId() ||
+    if (msg.ref) {
+      const dest = fields.get(msg.ref)
+      if (!dest || dest.name!==msg.name || el!==dest.el || !unchanged(dest) || value(el)!==dest.previous) return false
+    }
+    if (!foreground() || !titleMatches(msg) || msg.origin !== location.origin || msg.page !== pageId() ||
         !/^https?:$/.test(location.protocol) || typeof msg.code !== 'string' ||
         msg.code.length > 4096 || typeof msg.args !== 'string' || msg.args.length > 96 ||
         (msg.target && (active()?.id !== msg.target || active()?.group?.el !== el || !safe(el) || !eligible(el))) ||
@@ -552,32 +578,36 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (dest) void publish(bus + '.' + dest.tab,{...dest,action:'forget',ticket:id()},epoch).catch(()=>{})
   }
   const trim = text => text.replace(/^[\s，。！？、,.!?:：；;]+|[\s，。！？、,.!?:：；;]+$/gu,'')
-  const command = /^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞][\s，,:：]*([\p{L}\p{N}]{1,24})$/u
-  // Only accept a closed command from a single focus interval. Never pass
-  // command fragments (even malformed ones) to a pending dictation.
-  const shortcutHead = /^小音小[输輸]入框/u
-  function commandHead(word,line,mayInterrupt,msg,draft) {
-    // 5a owns the entire double wake phrase, even if ASR finalized it
-    // alongside or across fragments of an unfinished 5b message. A custom
-    // English name adds an alias. The built-in Otoji stays reserved.
-    const double = new RegExp('(?<![a-z0-9])(' + word + '|Otoji)[\\s，。！？、,.!?:：；;]*\\1\\b|小音[\\s，。！？、,.!?:：；;]*小音','iu')
-    const head = double.exec(line)
-    if (head && (head.index === 0 || mayInterrupt))
-      return {english:/^[a-z]/i.test(head[0]),body:line.slice(head.index+head[0].length)}
-    const previous = draft?.last || ''
-    if (previous) {
-      const joined = previous + ' ' + line
-      const split = double.exec(joined)
-      if (split && split.index < previous.length && split.index + split[0].length > previous.length) {
-        if (draft.target !== msg.target || draft.start !== msg.start) return {stale:true}
-        return {english:/^[a-z]/i.test(split[0]),body:joined.slice(split.index+split[0].length)}
+  const legacyCommand = /^(?:小音小[输輸]入框|(?:绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞])/u
+  function commandWords() {
+    const read = (id,fallback) => (document.getElementById?.(id)?.value ?? fallback).normalize('NFKC').trim()
+    const start = read('command-prefix','小音小音'), end = read('command-end','立即执行')
+    const valid = text => text.length<=32 && /^[\p{L}\p{N}\s]+$/u.test(text) && [...text.replace(/\s/g,'')].length>=4
+    if (!valid(start) || !valid(end)) return null
+    return {start,end,defaults:start==='小音小音' && /^立即[执執]行$/u.test(end)}
+  }
+  const separators = '[\\s，。！？、,.!?:：；;]*'
+  // Only letters and numbers reach the dynamic pattern.
+  const spoken = text => [...text.replace(/\s/g,'')].join(separators)
+  function commandHead(word,line,mayInterrupt,msg,draft,words) {
+    if (!words) return
+    const english = words.defaults ? '(?<![a-z0-9])('+word+'|Otoji)'+separators+'\\1\\b|' : ''
+    const prefix = new RegExp(english + spoken(words.start) + (/[a-z0-9]$/i.test(words.start)?'(?![a-z0-9])':''),'iu')
+    const match = (text,hit) => ({end:hit[1]?'over':words.end,body:text.slice(hit.index+hit[0].length)})
+    const head = prefix.exec(line)
+    if (head && (head.index===0 || mayInterrupt)) return match(line,head)
+    if (draft?.last) {
+      const joined = draft.last+' '+line
+      const split = prefix.exec(joined)
+      if (split && split.index<draft.last.length && split.index+split[0].length>draft.last.length) {
+        if (draft.target!==msg.target || draft.start!==msg.start) return {stale:true}
+        return match(joined,split)
       }
     }
-    const shortcut = shortcutHead.exec(line)
-    if (shortcut) return {shortcut:true,english:false,body:line.slice(shortcut[0].length)}
   }
   const binding = /^(?:[输輸]入框\s*)?(绑定|綁定|解绑|解綁|bind\b|unbind\b)[\s，,:：]*(?:(?:[输輸]入框|[唤喚]醒[词詞]|input\s*box\b)[\s，,:：]*)?([\p{L}\p{N}]{1,24})$/iu
   function dropFrame() {
+    if (frame) onPending?.(frame,'')
     clearTimeout(frame?.timer)
     frame = null
   }
@@ -589,15 +619,17 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       .find(w=>nameLength(line,w))
     // A pause can finalize the first half of a double wake word alone.
     const previous = firstCall && now()-firstCall.at<=12000 ? firstCall : null
-    const head = commandHead(word,line,!!(draft||name),msg,draft||previous)
+    const words = commandWords()
+    const head = commandHead(word,line,!!(draft||name),msg,draft||previous,words)
     const single = !head && !frame && !draft && !name &&
-      (line==='小音' || /^otoji$/i.test(line) || line.toLowerCase()===word.toLowerCase())
+      (words?.start.toLowerCase().startsWith(line.toLowerCase()) && [...line].length>=2 ||
+       words?.defaults && (/^otoji$/i.test(line) || line.toLowerCase()===word.toLowerCase()))
     return {word,name,head,single}
   }
   // Only the mic owner has the complete set of bindings and open commands.
   // Never release a failed/stale command or a cancelled draft to the editor.
   function claimed(line,msg) {
-    if (!line || frame || command.test(line) || /^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞]/u.test(line)) return true
+    if (!line || frame || legacyCommand.test(line)) return true
     const draft = composing && now()-composing.at<=30000 ? composing : null
     const {name,head,single} = prefix(line,msg,draft)
     return !!(head || single || draft || (namedOn() && name))
@@ -612,7 +644,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const {name,head}=prefix(line,msg,draft)
     const continuing=frame && frame.target===msg.target && frame.start===msg.start
     if(head?.stale)return ''
-    if(head||continuing||command.test(line)||/^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞]/u.test(line))
+    if(head||continuing||legacyCommand.test(line))
       return commandsOn()?'语音指令':''
     const dest=name||draft?.name
     return namedOn() && dest ? '指名投送 · '+dest : ''
@@ -629,10 +661,15 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       firstCall = {at:now(),last:line,target:msg.target,start:msg.start}
       return
     }
-    let op = command.exec(line)
+    let op
+    if (!head && !frame && legacyCommand.test(line)) {
+      dropFrame()
+      composing = null
+      return status('请同时使用语音指令前缀和执行口令')
+    }
     // Turning off command execution must not turn the same reserved phrase
     // into the rest of a named draft. Consume it and abandon both buffers.
-    if ((head || frame || op) && !commandsOn()) {
+    if ((head || frame) && !commandsOn()) {
       dropFrame()
       composing = null
       return
@@ -643,7 +680,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         tone('command')
         composing = null
         if (head.stale) return status('输入目标已变更，已取消命令')
-        frame = {target:msg.target,start:msg.start,body:'',english:head.english}
+        frame = {target:msg.target,start:msg.start,body:'',end:head.end}
         frame.timer = setTimeout(()=>{
           if (valid(n) && frame) {
             dropFrame()
@@ -656,39 +693,65 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         return status('输入目标已变更，已取消命令')
       }
       frame.body = trim(frame.body + ' ' + trim(head ? head.body : line))
-      const close = frame.english ? /(?:\bover|otoji)$/i : /完[毕畢]$/u
+      const pattern = spoken(frame.end).replace(/[执執]/gu,'[执執]')
+      const close = new RegExp((/^[a-z0-9]/i.test(frame.end)?'(?<![a-z0-9])':'')+pattern+'$','iu')
       if (frame.body.length > 96) {
         dropFrame()
         return status('命令过长，已取消')
       }
-      const shortcut = head?.shortcut
-      if (!close.test(frame.body) && !shortcut)
-        return status('命令已激活，请说「' + (frame.english ? 'over' : '完毕') + '」结束')
+      if (!close.test(frame.body)) {
+        onPending?.(frame,frame.body || '等待指令')
+        return status('命令已激活，请说「' + frame.end + '」确认')
+      }
       let body = trim(frame.body.replace(close,''))
       dropFrame()
       chat(body || '…')
       let adapters = {}
-      if (shortcut && !binding.test(body)) return status('快捷口令仅支持绑定和解绑')
-      if (!shortcut) {
-        try { adapters = JSON.parse(node('adapters')?.value || '{}') } catch {}
+      try { adapters = JSON.parse(node('adapters')?.value || '{}') } catch {}
+      if (!body) return status('缺少命令名称')
+      const clean = text => text.normalize('NFKC').replace(/\s+/g,' ').trim()
+      body = clean(body)
+      const fullCommand = body
+      const title = typeof msg.title==='string' ? msg.title.trim() : ''
+      const environments = [...bindings].map(([name,dest])=>({name,dest}))
+      if (title) environments.push({name:title,title})
+      const env = environments.sort((a,b)=>b.name.length-a.name.length).find(({name})=>{
+        const label = clean(name)
+        return folded(body).startsWith(folded(label)) && body.length>label.length &&
+          !(/[a-z0-9]$/i.test(label) && /^[a-z0-9]/i.test(body.slice(label.length)))
+      })
+      if (env) body=trim(body.slice(clean(env.name).length))
+      const scope = env?.dest ? {name:env.name,ref:env.dest.ref} : env?.title ? {title} : {}
+      if (/^(?:发送|發送|send)$/i.test(body)) return status('请说完整的「发送草稿」')
+      if (/^(?:清除草稿|clear draft|发送草稿|發送草稿|send draft)$/i.test(body)) {
+        const sending = /^(?:发送草稿|發送草稿|send draft)$/i.test(body)
+        const dest = env?.dest || {tab:msg.tab,page:msg.page,target:msg.target}
+        if (!dest.tab || !dest.page || (!dest.ref && !dest.target)) return status('请先聚焦输入框或指定绑定名称')
+        const ok = await call({...dest,...scope,action:sending?'send-draft':'clear-draft'},n)
+        if (valid(n)) status(ok===true ? (sending?'已请求发送':'已清除草稿') : '未操作，请确认输入框及听写草稿没有变化')
+        return
       }
-      const normalized = body.normalize('NFKC').toLowerCase().replace(/\s+/g,' ')
-      const find = rules => Object.keys(rules || {}).sort((a,b)=>b.length-a.length).find(alias=>
-        normalized === alias || normalized.startsWith(alias+' ') ||
+      const find = (rules,normalized) => Object.keys(rules || {}).sort((a,b)=>b.length-a.length).find(alias=>
+        normalized === alias || normalized.endsWith(' '+alias) ||
+        (/^[\u3400-\u9fff]/u.test(alias) && normalized.endsWith(alias)) || normalized.startsWith(alias+' ') ||
         (/[\u3400-\u9fff]$/u.test(alias) && normalized.startsWith(alias)))
       let site = msg
-      if (!msg.origin && Object.values(adapters).some(find))
+      if (!msg.origin && Object.values(adapters).some(rules=>find(rules,body.toLowerCase()) || find(rules,fullCommand.toLowerCase())))
         site = await call({tab:'selection',action:'identify'},n)
       if (!valid(n) || !commandsOn()) { reporting = false; answer = null; return }
       const rules = site?.origin && Object.hasOwn(adapters,site.origin) ? adapters[site.origin] : null
-      const alias = find(rules)
+      const qualified = env && find(rules,fullCommand.toLowerCase())
+      const alias = qualified || find(rules,body.toLowerCase())
+      if (qualified) body = fullCommand
+      if (env?.dest && (site?.tab!==env.dest.tab || site?.page!==env.dest.page || !msg.target))
+        return status('请先聚焦指定输入框')
       if (alias) {
         const task = rules[alias]
-        const args = trim(body.normalize('NFKC').replace(/\s+/g,' ').slice(alias.length))
+        const args = trim(body.toLowerCase().endsWith(alias) ? body.slice(0,-alias.length) : body.slice(alias.length))
         if (typeof task === 'string') body = trim(task + ' ' + args)
         else {
           if (!task?.enabled || !site.tab || !site.page) return status('此脚本未启用或网页不可用')
-          const result = await call({tab:site.tab,page:site.page,origin:site.origin,target:site===msg ? msg.target : '',
+          const result = await call({...scope,tab:site.tab,page:site.page,origin:site.origin,target:site===msg ? msg.target : '',
             action:'script',code:task.code,args},n)
           if (!valid(n)) return
           if (result === 'off') {
@@ -702,18 +765,16 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (/^(列表|列出唤醒词|列出喚醒詞|list)$/i.test(body))
         return status(bindings.size ? '已绑定：' + [...bindings.keys()].join('、') : '暂无绑定')
       if (/^(帮助|幫助|help)$/i.test(body))
-        return status('绑定 名称、解绑 名称、列表、取消。示例：小音小音，绑定输入框 tata，完毕。')
+        return status('绑定 名称、解绑 名称、列表、取消。示例：小音小音，绑定输入框 tata，立即执行。')
       if (/^(取消|cancel)$/i.test(body)) return status('已取消本次听写')
       if (/^(?:[绑綁]定\s*[选選][区區]\s*朗[读讀]|bind selection reading|read selection)$/i.test(body)) {
         const ok = await call({tab:'selection',action:'read'},n)
         if (valid(n)) status(ok ? '请确认朗读区域' : '未绑定。请开启网页朗读并在目标页选中文字。')
         return
       }
-      op = binding.exec(body)
-      if (!op) return status('不支持此命令。说「小音小音，帮助，完毕」查看命令。')
-    } else if (op) {
-      tone('command')
-      chat(line)
+      const postfix=/^([\p{L}\p{N}]{1,24})[\s，,]*?(解绑|解綁|绑定|綁定|unbind|bind)(?:[输輸]入框)?$/iu.exec(fullCommand)
+      op = binding.exec(body) || (postfix && [fullCommand,postfix[2],postfix[1]])
+      if (!op) return status('不支持此命令。说「小音小音，帮助，立即执行」查看命令。')
     }
     if (op) {
       composing = null
@@ -726,7 +787,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         draw()
         return status('已解绑 ' + name)
       }
-      if (name.toLowerCase() === word.toLowerCase() || /^(otoji|小音小音|小音小[输輸]入框)$/i.test(name)) return status('请避开命令唤醒词')
+      if (reserved(name)) return status('请避开命令唤醒词')
       if (name === end || (!bindings.has(name) && bindings.size >= 32))
         return status('唤醒词与结束词重复，或已达到 32 个绑定上限')
       if (!msg.tab || !msg.page || !msg.target || !['input','textarea','rich'].includes(msg.field))
@@ -798,6 +859,12 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   if (local) {
     on(document,'tab-dictation:ready',() => { sync(); draw() })
+    on(document,'input',event=>{
+      if (['command-prefix','command-end'].includes(event.target?.id)) {
+        firstCall = null
+        dropFrame()
+      }
+    })
     on(document,'change',event=>{
       if (event.target?.id === 'command-input' && !commandsOn()) dropFrame()
       if (event.target?.id === 'named-input' && !namedOn()) composing = null

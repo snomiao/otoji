@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.19
+// @version      1.19.20
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -97,6 +97,8 @@
 
   // The hosted build supplies an encrypted manager transport at this seam.
   const relay = null
+  let browserSession = false
+  const privateRelay = null
 
   // This shared marker carries only random IDs and an expiry. Candidate text
   // travels in a separate, authenticated envelope for this one lock and index.
@@ -523,6 +525,8 @@
       return
     }
     if (relay && session && !key) relay.reset()
+    if (browserSession && !key) privateRelay?.reset()
+    browserSession = !!(key && value?.browserSession)
     if (session !== key) { closePanel?.(); idleSince=0; pendingSpeech=null }
     session = key
     panelSession?.sync(key)
@@ -660,7 +664,7 @@
         GM_setValue(TITLE, null)
         GM_setValue(EXCLUDED, null)
       }
-      const next = {key: status.key, at: status.at, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
+      const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
         scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay),
         focusTime:status.focusTime !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
@@ -668,7 +672,8 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.19'
+      document.documentElement.dataset.tabDictationVersion = '1.19.20'
+      if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -681,6 +686,7 @@
 
   function request(path, key, headers, complete, current) {
     if (relay) return relay(path, key, headers, complete, current)
+    if (browserSession) return privateRelay ? privateRelay(path,key,headers,complete,current) : complete(0)
     // Privileged, cookie-free loopback calls work on sites with restrictive CSP.
     // The page cannot obtain the capability or choose a destination.
     let finished = false
@@ -1723,10 +1729,10 @@ SOFTWARE.
       const token=session
       if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed())return
       try{
-        const {text,start,target,draft,version}=JSON.parse(event.detail)
+        const {text,start,target,draft,version,pending}=JSON.parse(event.detail)
         if(!Number.isFinite(start)||typeof text!=='string'||(!target&&!text))return
         const n=++published
-        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now(),draft,version})
+        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now(),draft,version,pending})
         if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed())return
         GM_setValue(FLOAT,box)
         setTimeout(()=>{if(GM_getValue(FLOAT,null)?.iv===box.iv)GM_deleteValue(FLOAT)},3200)
@@ -1737,11 +1743,12 @@ SOFTWARE.
       if(!box||!crypto.subtle||!inputAllowed()||(!idleSince&&!(active&&!active.mode)))return
       const n=++received, token=session
       try{
-        const {start,text,at,target,draft,version}=await openBox(await keyFor(token),FLOAT,box)
+        const {start,text,at,target,draft,version,pending}=await openBox(await keyFor(token),FLOAT,box)
         if(target){
           if(token===session&&n===received&&Math.abs(now()-at)<3000&&
              active?.id===target&&!active.mode&&inputAllowed()&&foreground()){
             if(wakeMode){
+              if(pending)active.commandPending=text
               active.routeHint=text
               debug?.refreshCaption()
             }
@@ -2110,6 +2117,7 @@ SOFTWARE.
         const name=syncWake?.focusName?.(active.group.el,active.routeHint)
         if (name) text='听写中 · 🎙 → '+name+(ordinary||active.routeHint?'':' · 需叫名')
       }
+      if (!selectionOnly && wakeMode && active?.commandPending && foreground())text=active.commandPending
       if (caption.textContent!==text) {
         caption.textContent=text
         caption.title=text
@@ -2685,6 +2693,7 @@ SOFTWARE.
       l.clicked = true
       l.clickedAt = now()
       l.confirmReading = typeof syncReading==='function' && syncReading.beforeSend?.(reply.text) || null
+      ownedDrafts.delete(l.el)
       try { button.click() }
       catch { return stopLock(l,'无法确认已发送，请手动核对') }
       receipt(l,'clicked')
@@ -2742,6 +2751,15 @@ SOFTWARE.
     finally { l.reading = false }
   }
 
+  const ownedDrafts = new WeakMap()
+  function rememberOwned(el,before,next) {
+    const old=ownedDrafts.get(el)
+    if (!next || (before && (old?.key!==session || old.page!==pageId || old.text!==before))) {
+      ownedDrafts.delete(el)
+      return
+    }
+    ownedDrafts.set(el,{key:session,page:pageId,text:next,parent:el.parentElement,form:el.form})
+  }
   function render(group) {
     const el = group.el
     const late = active?.group !== group
@@ -2824,6 +2842,7 @@ SOFTWARE.
         setter.call(el, next)
         if (el.selectionStart != null) el.setSelectionRange(cursor, cursor)
       }
+      rememberOwned(el,group.expected,next)
       group.expected = next
       group.points = selection(el)
       el.dispatchEvent(new InputEvent('input', props))
@@ -3108,6 +3127,7 @@ SOFTWARE.
 
   function manual(event) {
     if (rendering || !session) return
+    for (const node of event?.composedPath?.() || []) ownedDrafts.delete(node)
     const el = deepFocus()
     if (!el || (event && !event.composedPath().includes(el))) return
     const group = fields.get(el)
@@ -3185,6 +3205,48 @@ SOFTWARE.
   })
   // Only an explicit wake command can append to a bound, unfocused editor.
   // Use the native setter so controlled inputs see exactly one edit.
+  function draftAction(el,send) {
+    const draft=ownedDrafts.get(el)
+    const valid=()=>draft && ownedDrafts.get(el)===draft && draft.key===session && draft.page===pageId &&
+      draft.parent===el.parentElement && draft.form===el.form && samePage() && wakeMode && inputAllowed() &&
+      eligible(el,true) && !terminalScreen(el) && !composing && value(el)===draft.text &&
+      !el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')
+    if(rendering || !valid())return false
+    const button=send && sendControl(el,true)
+    if(send && (!button || draft.text.length>480 || /[\r\n]/.test(draft.text) || sensitive.test(draft.text)))return false
+    const group=fields.get(el)
+    if(group?.lock?.clicked)return false
+    if(!send && (!el.dispatchEvent(new InputEvent('beforeinput',{cancelable:true,bubbles:true,
+        composed:true,inputType:'deleteContentBackward'})) || !valid()))return false
+    if(group)invalidate(group)
+    if(!valid() || (send && sendControl(el,true)!==button))return false
+    ownedDrafts.delete(el)
+    rendering=true
+    try {
+      if(send){
+        const confirmed=syncReading?.beforeSend?.(draft.text)
+        button.click()
+        const deadline=now()+1000
+        function check(){
+          if(session!==draft.key || pageId!==draft.page || !el.isConnected)return
+          if(!value(el)){confirmed?.();receipt({target:id(),index:0,key:draft.key,mode:'command'},'sent');return}
+          if(value(el)===draft.text && now()<deadline)setTimeout(check,80)
+        }
+        check()
+      }else{
+        if(slackEditor(el)){
+          if(!slackInsert(el,'',0))return false
+        }else if(el.isContentEditable)el.replaceChildren()
+        else{
+          const proto=el.tagName==='INPUT'?HTMLInputElement.prototype:HTMLTextAreaElement.prototype
+          Object.getOwnPropertyDescriptor(proto,'value').set.call(el,'')
+        }
+        el.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true,inputType:'deleteContentBackward'}))
+        if(value(el))return false
+      }
+      return true
+    }finally{rendering=false;queueMicrotask(reconcile)}
+  }
   function routeDraft(el,text,sending=false) {
     if (!inputAllowed() || !wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
     const before = value(el)
@@ -3210,6 +3272,7 @@ SOFTWARE.
       el.dispatchEvent(new InputEvent('input',props))
       if (active?.group.el === el) active.group.expected = next
       if (value(el) !== next) return false
+      if (!sending) rememberOwned(el,before,next)
       recordDelivery(id(),text)
       return true
     } finally { rendering = false }
@@ -3218,7 +3281,13 @@ SOFTWARE.
     session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
   /*__wake-client__*/
   syncWake = installWake({local,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+    clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
+    onPending:({target,start,end},pending)=>{
+      document.dispatchEvent(new CustomEvent('tab-dictation:floating',{detail:JSON.stringify({
+        target,start,text:pending?'待确认 · '+pending+' → '+end:'',pending:true
+      })}))
+    },
     onDecision:publishDecision, onNames:()=>debug?.refreshCaption(),
     session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
     sendButton:el=>inputAllowed() ? sendControl(el,true) : null,

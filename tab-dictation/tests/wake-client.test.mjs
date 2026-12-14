@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
-function fixture({wakeSend=false,onDecision}={}) {
+function fixture({wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)
@@ -42,7 +42,7 @@ function fixture({wakeSend=false,onDecision}={}) {
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,onDecision,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -61,7 +61,7 @@ function fixture({wakeSend=false,onDecision}={}) {
 
 test('cross-tab wake phrases consume finalized sentences once, without plaintext storage or a send',async()=>{
   const {log,hub,first,second,sent}=fixture()
-  const commands=['绑定唤醒词，小林。','小林，今天下午。','一起讨论，完毕。']
+  const commands=['小音小音绑定唤醒词，小林立即执行。','小林，今天下午。','一起讨论，完毕。']
   log(commands,{finalized:1})
   await sleep(5)
   assert.equal(hub.ui.bindings.textContent,'小林')
@@ -78,7 +78,7 @@ test('cross-tab wake phrases consume finalized sentences once, without plaintext
   log(['小林，第二句，完畢。'],{target:'gap',tab:'',field:'',reason:'no-target'})
   await sleep(10)
   assert.equal(first.el.value,'draft今天下午。一起讨论第二句')
-  log([...commands,'解绑唤醒词小林','小林不写完毕'])
+  log([...commands,'小音小音解绑唤醒词小林立即执行','小林不写完毕'])
   await sleep(5)
   assert.equal(first.el.value,'draft今天下午。一起讨论第二句')
   assert.equal(hub.ui.bindings.textContent,'暂无绑定')
@@ -88,7 +88,7 @@ test('changed route, changed text, protected field, terminal and session stop pr
   for(const kind of ['url','value','private','terminal','session']) {
     const {log,first,disable}=fixture()
     if(kind==='terminal') first.slice.group.terminal=true
-    log(['绑定唤醒词小林'])
+    log(['小音小音绑定唤醒词小林立即执行'])
     await sleep(5)
     if(kind==='url') first.location.href += '/other'
     if(kind==='value') first.el.value='manual'
@@ -102,7 +102,7 @@ test('changed route, changed text, protected field, terminal and session stop pr
 
 test('framed commands bind the focused field, report in chat and route a draft once',async()=>{
   const {hub,first,second,log,disable,sent}=fixture()
-  const lines=['小音，小音。','绑定輸入框tata完毕。','Tata，明天见，完毕。','Otoji Otoji, list, over.']
+  const lines=['小音，小音。','绑定輸入框tata立即执行。','Tata，明天见，完毕。','Otoji Otoji, list, over.']
   log(lines)
   log(lines)
   await sleep(15)
@@ -122,7 +122,7 @@ test('framed commands bind the focused field, report in chat and route a draft o
 
 test('selection command reaches only the focused document and handles no editor',async()=>{
   const {hub,first,second,log}=fixture()
-  for (const [i,command] of ['小音小音绑定选区朗读完毕','小音小音绑定选区朗读完畢','Otoji Otoji 绑定选区朗读 over'].entries()) {
+  for (const [i,command] of ['小音小音绑定选区朗读立即执行','小音小音绑定选区朗读立即執行','Otoji Otoji 绑定选区朗读 over'].entries()) {
     first.ui.read=false
     log([command],{target:'gap',start:i+1,tab:'',field:'',reason:'no-target'})
     await sleep(10)
@@ -136,27 +136,27 @@ test('unfinished, stale, unknown and private commands do not write or execute',a
   const {hub,first,log}=fixture()
   log(['Otoji Otoji bind Alpha'])
   log(['over'],{start:2})
-  log(['Otoji Otoji send everything Otoji'],{start:3})
-  log(['小音小音绑定输入框秘完毕'],{start:4,reason:'sensitive'})
+  log(['Otoji Otoji send everything over'],{start:3})
+  log(['小音小音绑定输入框秘立即执行'],{start:4,reason:'sensitive'})
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,'暂无绑定')
   assert.equal(first.el.value,'draft')
   assert.match(hub.ui.status.textContent,/不支持/)
 })
 
-test('exact origin including port scopes aliases and the short binding form only binds',async()=>{
+test('exact origin including port scopes aliases and the old shortcut is rejected',async()=>{
   const {log,hub}=fixture()
   const origin='https://demo.example:444'
   hub.ui.adapters={value:JSON.stringify({[origin]:{'记住':'bind','绑定':'help'}})}
-  log(['小音小音记住海风完毕'],{origin:'https://demo.example'})
+  log(['小音小音记住海风立即执行'],{origin:'https://demo.example'})
   await sleep(5)
   assert.equal(hub.ui.bindings.textContent,'暂无绑定')
-  log(['小音小音记住海风完毕'],{origin,start:2})
+  log(['小音小音记住海风立即执行'],{origin,start:2})
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,'海风')
   log(['小音小輸入框绑定 工作'],{origin,start:3})
   await sleep(10)
-  assert.equal(hub.ui.bindings.textContent,'海风、工作')
+  assert.equal(hub.ui.bindings.textContent,'海风')
 })
 
 test('panel routes to captured editor without focus and isolates names by document',async()=>{
@@ -202,10 +202,10 @@ test('panel rejects unsafe or changed targets, pending commands and inactive ses
 
 test('4a interrupts unfinished 4b messages even when ASR joins or splits the command head',async()=>{
   for (const lines of [
-    ['小林，未说完','小音小音，列表，完毕'],
-    ['小林，未说完','还有内容，小音、小音，列表，完畢'],
-    ['小林，未说完，小音小音，列表，完毕'],
-    ['小林，未说完，小音。','小音，列表，完毕'],
+    ['小林，未说完','小音小音，列表，立即执行'],
+    ['小林，未说完','还有内容，小音、小音，列表，立即執行'],
+    ['小林，未说完，小音小音，列表，立即执行'],
+    ['小林，未说完，小音。','小音，列表，立即执行'],
     ['小林 unfinished','Otoji Otoji list over'],
     ['小林 unfinished','more text. Otoji Otoji list over'],
     ['小林 unfinished Otoji,','Otoji list','over'],
@@ -231,7 +231,7 @@ test('a split command cannot cross focus intervals or fall back to named deliver
   const {hub,first,log}=fixture()
   await first.sync.manage('bind','小林',first.el)
   log(['小林，未说完，小音'])
-  log(['小音，解绑小林完毕','完毕'],{start:2})
+  log(['小音，解绑小林立即执行','完毕'],{start:2})
   await sleep(5)
   assert.equal(first.el.value,'draft')
   assert.equal(hub.ui.bindings.textContent,'小林')
@@ -279,7 +279,7 @@ test('4a feedback is independent, fixed and never repeats a private command', as
   log(['小音小音绑定输入框海风'])
   await sleep(5)
   assert.deepEqual(feedback,[])
-  log(['小音小音绑定输入框海风','完毕'])
+  log(['小音小音绑定输入框海风','立即执行'])
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,'海风')
   assert.deepEqual(feedback,['指令已处理'])
@@ -297,7 +297,7 @@ test('disabled 4a still preempts 4b without executing or exposing the reserved p
   await first.sync.manage('bind','工作',first.el)
   hub.ui['command-input']={checked:false}
   hub.ui['named-input']={checked:true}
-  log(['工作未说完','小音小音解绑工作完毕','完毕','解绑唤醒词工作'])
+  log(['工作未说完','小音小音解绑工作立即执行','完毕','解绑唤醒词工作'])
   await sleep(5)
   assert.equal(hub.ui.chat.children.length,0)
   assert.equal(hub.ui.bindings.textContent,'工作')
@@ -314,7 +314,7 @@ test('4b delivery and sending switches cannot be bypassed by a bound name',async
   hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
   hub.ui['named-input']={checked:false}
   hub.ui['named-send']={checked:false}
-  log(['小音小音绑定工作完毕','工作单句完毕'])
+  log(['小音小音绑定工作立即执行','工作单句完毕'])
   await sleep(5)
   assert.equal(hub.ui.bindings.textContent,'工作')
   assert.equal(first.el.value,'')
@@ -349,7 +349,7 @@ test('badge management requires the exact binding reference and cannot overwrite
 
 test('partial routing is reversible and has no side effects',async()=>{
   const {hub,first,log,sent}=fixture()
-  log(['绑定唤醒词，小林。'])
+  log(['小音小音绑定唤醒词，小林立即执行。'])
   await sleep(10)
   const preview=text=>hub.sync.preview({text,target:'target',start:1})
   const count=sent.length, cues=hub.ui.cues.length
@@ -435,7 +435,7 @@ for(const mode of ['kana','en']) test(mode+' generated names support preview, do
 test('hub decides once per final in order across binds, named fragments, commands and focus',async()=>{
   const decisions=[]
   const {hub,first,log}=fixture({onDecision:(msg,i,suppress)=>decisions.push([i,suppress])})
-  const lines=['普通听写','绑定唤醒词，小林。','小林，今天下午。','一起讨论，完毕。',
+  const lines=['普通听写','小音小音绑定唤醒词，小林立即执行。','小林，今天下午。','一起讨论，完毕。',
     '普通听写','Otoji Otoji unknown','over','普通听写']
   log(lines)
   log(lines)
@@ -469,8 +469,73 @@ test('failed routes never fall back to focus and invalid sessions issue no decis
 test('a double wake word split by ASR never types either half into the focused field',async()=>{
   const decisions=[]
   const {hub,log}=fixture({onDecision:(msg,i,suppress)=>decisions.push(suppress)})
-  log(['小音。','小音，列表，完毕。','Otoji','Otoji list over','Otoji','ordinary'])
+  log(['小音。','小音，列表，立即执行。','Otoji','Otoji list over','Otoji','ordinary'])
   await sleep(5)
   assert.deepEqual(decisions,[true,true,true,true,true,false])
   assert.equal(hub.ui.chat.children.length,2)
+})
+
+test('only full command pairs execute, including custom environment aliases',async()=>{
+  const {hub,log}=fixture()
+  const origin='https://demo.example'
+  hub.ui.adapters={value:JSON.stringify({[origin]:{'原神啓動':'bind game'}})}
+  log(['绑定唤醒词测试','小音小音绑定测试完毕','Otoji Otoji bind test Otoji'])
+  await sleep(5)
+  assert.equal(hub.ui.chat.children.length,0)
+  log(['小音小音 原神啓動 立即执行'],{origin,start:2})
+  await sleep(5)
+  assert.equal(hub.ui.bindings.textContent,'game')
+  hub.ui['command-prefix']={value:'开始指令'}
+  hub.ui['command-end']={value:'确认操作'}
+  log(['开始指令 绑定工作 确认操作'],{start:3})
+  await sleep(5)
+  assert.equal(hub.ui.bindings.textContent,'game、工作')
+  for(const [i,start,end] of [[4,'开始','确认操作'],[5,'开始指令','确认'],[6,'a  b','确认操作']]){
+    hub.ui['command-prefix'].value=start
+    hub.ui['command-end'].value=end
+    log([start+' 解绑工作 '+end],{start:i})
+    await sleep(5)
+  }
+  assert.equal(hub.ui.bindings.textContent,'game、工作')
+})
+
+test('draft commands require both guards and a current safe target, explicit names isolate pages',async()=>{
+  const calls=[]
+  const {first,second,log}=fixture({
+    clearDraft:el=>{calls.push(['clear',el]);return true},
+    sendDraft:el=>{calls.push(['send',el]);return true}
+  })
+  await second.sync.manage('bind','青山月光',second.el)
+  first.doc.title='聊天页面'
+  log(['小音小音 聊天页面 清除草稿 立即执行','小音小音 青山月光 发送草稿 立即执行',
+    'Otoji Otoji clear draft over','Otoji Otoji send draft over',
+    '小音小音发送立即执行','Otoji Otoji send over','小音小音发送草稿完毕'],{title:first.doc.title})
+  await sleep(10)
+  assert.deepEqual(calls,[['clear',first.el],['send',second.el],['clear',first.el],['send',first.el]])
+  second.el.value='manual'
+  log(['小音小音 青山月光 清除草稿 立即执行'],{start:2})
+  log(['小音小音 聊天页面 发送草稿 立即执行'],{start:3,title:'different'})
+  log(['Otoji Otoji send draft over'],{target:'not-current',start:4})
+  await sleep(10)
+  first.el.private=true
+  log(['小音小音发送草稿立即执行'],{start:5})
+  await sleep(10)
+  assert.equal(calls.length,4)
+})
+
+test('postfix confirmation waits for the exact final word and commits once',async()=>{
+  const calls=[]
+  const {hub,log}=fixture({sendDraft:el=>{calls.push(el);return true}})
+  const words=['小音小音','发送草稿']
+  log(words)
+  await sleep(8)
+  assert.equal(calls.length,0)
+  const confirmed=[...words,'立即执行']
+  log(confirmed)
+  log(confirmed)
+  await sleep(10)
+  assert.equal(calls.length,1)
+  log(['小音小音 小云 绑定输入框 立即执行'],{start:8})
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'小云')
 })
