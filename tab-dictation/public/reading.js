@@ -56,6 +56,23 @@
     add(head,'h2','网页朗读')
     const toggle = check(head,'开启麦克风时朗读','enabled',supported && prefs?.enabled === true)
     toggle.disabled = !supported
+    const quick = document.getElementById?.('reply-reading')
+    const configure = document.getElementById?.('reply-config')
+    if (quick) {
+      quick.checked=toggle.checked
+      quick.disabled=toggle.disabled
+      quick.addEventListener('change',()=>{
+        if (toggle.disabled) return
+        toggle.checked=quick.checked
+        save()
+      },{signal})
+      toggle.addEventListener('change',()=>{quick.checked=toggle.checked},{signal})
+    }
+    configure?.addEventListener('click',()=>{
+      root.tabIndex=-1
+      root.focus({preventScroll:true})
+      root.scrollIntoView({block:'start'})
+    },{signal})
     const controls = add(root,'div','','controls')
     const voice = add(controls,'select','','voice')
     voice.setAttribute('aria-label','本机声音')
@@ -114,19 +131,24 @@
     function activity(voice) {
       if (!running || signal.aborted || speaking === voice) return
       speaking = voice
-      if (!enabled()) return
+      if (!enabled() && !current?.confirmation && !queue[0]?.confirmation) return
       if (speaking) pause()
       else resume()
       next()
     }
     function next() {
-      if (!enabled() || speaking || current || !queue.length) return display()
+      if (speaking || current || !queue.length || !running || !voices.length || signal.aborted) return display()
+      if (queue[0].confirmation && !document.getElementById?.('command-speak')?.checked) {
+        queue.shift()
+        return next()
+      }
+      if (!enabled() && !queue[0].confirmation) return display()
       const item = queue.shift()
       const u = new SpeechSynthesisUtterance(item.text)
       const lang = /[ぁ-ヿ]/.test(item.text) ? 'ja' : /[一-鿿]/.test(item.text) ? 'zh' : 'en'
       u.voice = voices.find(v=>v.voiceURI === choice) || voices.find(v=>v.lang.startsWith(lang)) || voices[0]
       u.lang = u.voice.lang
-      current = {origin:item.origin, utterance:u}
+      current = {origin:item.origin, utterance:u, confirmation:item.confirmation}
       // A speech edge may arrive between speak() and native playback.
       u.onstart = () => {
         if (current?.utterance === u && speaking && synth.paused === false) pause()
@@ -216,7 +238,7 @@
       if (!running || !exact(msg?.origin) || !valid(msg.selector)) return
       site.value = msg.origin
       selector.value = msg.selector
-      initial.checked = true
+      initial.checked = false
       note.textContent = '已选取区域，保存规则后可在下次自动监听。'
     })
     on(document,'tab-dictation:read',event => {
@@ -233,11 +255,22 @@
     on(voice,'change',() => { choice = voice.value; save() })
     if (supported) on(synth,'voiceschanged',updateVoices)
     on(document,'tab-dictation:reading-ready',publish)
+    const speakCheck=document.getElementById?.('command-speak')
+    if (speakCheck) on(speakCheck,'change',()=>{
+      if (speakCheck.checked) return
+      for (let i=queue.length-1;i>=0;i--) if (queue[i].confirmation) queue.splice(i,1)
+      if (current?.confirmation) cancel(false)
+    })
+    function confirm() {
+      if (!running || !speakCheck?.checked || !voices.length || signal.aborted || queue.length>=32) return
+      queue.unshift({text:'指令已处理',origin:'语音指令',confirmation:true})
+      next()
+    }
     function stop() { running = speaking = false; cancel(true); publish() }
     signal.addEventListener('abort',stop,{once:true})
     draw()
     updateVoices()
-    return { start() { running = true; updateVoices() }, activity, stop }
+    return { start() { running = true; updateVoices() }, activity, confirm, stop }
   }
   window.TabDictationReading = {mount}
 })()
