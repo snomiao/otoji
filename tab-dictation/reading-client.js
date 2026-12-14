@@ -105,13 +105,28 @@
     if (text && !paused && enabled && !sensitive.test(text) && !/\b(?:\d[ -]?){13,19}\b/.test(text))
       publish(out, {id:rule.id, text, origin})
   }
+  // A voice command must not turn a broad document selection into a page
+  // monitor. Recheck the bound on replacements as well as the first snapshot.
+  function smallRegion(el) {
+    if (!safe(el) || el.matches('html,body,main,[role="main"]')) return false
+    const nodes = [el]
+    let size = 0
+    for (const node of nodes) {
+      if (node.nodeType === 3) size += node.length
+      if (size > 2400) return false
+      if (node.nodeType !== 1) continue
+      if (!safe(node) || nodes.length + node.childNodes.length > 120) return false
+      nodes.push(...node.childNodes)
+    }
+    return true
+  }
   function scan() {
     timer = null
     if (!enabled || paused || !token || token !== current()) return
     for (const w of watches) {
       let el
       try { el = document.querySelector(w.selector) } catch { continue }
-      if (!el) continue
+      if (!el || (w.voice && !smallRegion(el))) continue
       const text = snapshot(el)
       if (!text || text === w.last) continue
       const old = w.last
@@ -133,11 +148,12 @@
     picker?.abort()
     picker = null
   }
-  function rebind() {
+  function rebind(seed) {
     disconnect()
     const targets = rules.filter(r => r.origin === origin).slice(0,8)
     if (manual && !targets.some(r => r.selector === manual.selector)) targets.push(manual)
-    watches = targets.map(r => ({...r, last:watches.find(w => w.selector === r.selector)?.last}))
+    watches = targets.map(r => ({...r, last:r.selector === seed?.selector
+      ? seed.last : watches.find(w => w.selector === r.selector)?.last}))
     if (local || paused || !enabled || !watches.length) return
     observer = new MutationObserver(() => { if (!timer) timer = setTimeout(scan, 450) })
     observer.observe(document, {subtree:true, childList:true, characterData:true,
@@ -191,6 +207,41 @@
       alert('请先在常驻麦克风页开启听写和网页朗读。')
       return false
     }
+    function bindRegion(target, selection = '') {
+      if (!safe(target) || !enabled || !token || token !== current()) return false
+      const path = []
+      for (let el = target; el; el = el.parentElement) {
+        if (/^[a-zA-Z][\w-]{0,60}$/.test(el.id) && document.querySelector('#' + el.id) === el) {
+          path.unshift('#' + el.id)
+          break
+        }
+        let index = 1
+        for (let p = el.previousElementSibling; p; p = p.previousElementSibling)
+          if (p.localName === el.localName) index++
+        path.unshift(el.localName + ':nth-of-type(' + index + ')')
+      }
+      const selector = path.join(' > ')
+      if (selector.length > 256 || document.querySelector(selector) !== target) return false
+      paused = false
+      manual = {id:'manual-' + id(), selector, initial:true, origin, voice:!!selection}
+      publish(out, {picked:true, origin, selector})
+      // Read only selected words now, then announce deltas of this small region.
+      if (selection) say(manual, selection)
+      rebind(selection ? {selector,last:snapshot(target)} : null)
+      return true
+    }
+    sync.bindSelection = () => {
+      if (!enabled || !token || current() !== token || document.hidden || !document.hasFocus()) return false
+      if (document.activeElement?.closest(privateArea)) return false
+      const sel = document.getSelection()
+      if (sel?.rangeCount !== 1 || sel.isCollapsed) return false
+      const range = sel.getRangeAt(0), root = range.commonAncestorContainer
+      const el = root.nodeType === 1 ? root : root.parentElement
+      if (!smallRegion(el)) return false
+      const text = snapshot(el,range)
+      if (!text || text.length > 1200 || sensitive.test(text) || /\b(?:\d[ -]?){13,19}\b/.test(text)) return false
+      return bindRegion(el,text)
+    }
     GM_registerMenuCommand('朗读选中文字', () => {
       if (!ready()) return
       const sel = document.getSelection()
@@ -218,24 +269,7 @@
         e.preventDefault()
         e.stopImmediatePropagation()
         picker?.abort()
-        if (!safe(e.target) || !current()) return
-        const path = []
-        for (let el = e.target; el; el = el.parentElement) {
-          if (/^[a-zA-Z][\w-]{0,60}$/.test(el.id) && document.querySelector('#' + el.id) === el) {
-            path.unshift('#' + el.id)
-            break
-          }
-          let index = 1
-          for (let p = el.previousElementSibling; p; p = p.previousElementSibling)
-            if (p.localName === el.localName) index++
-          path.unshift(el.localName + ':nth-of-type(' + index + ')')
-        }
-        const selector = path.join(' > ')
-        if (selector.length > 256 || document.querySelector(selector) !== e.target) return
-        paused = false
-        manual = {id:'manual-' + id(), selector, initial:true, origin}
-        publish(out, {picked:true, origin, selector})
-        rebind()
+        bindRegion(e.target)
       }, options)
     })
     GM_registerMenuCommand('停止本页朗读监控', () => {

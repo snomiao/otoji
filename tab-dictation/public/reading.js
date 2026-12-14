@@ -62,7 +62,7 @@
     const clear = button(controls,'清空队列','clear',() => cancel(true))
     const status = add(root,'p','','status')
     status.setAttribute('role','status')
-    add(root,'p','仅使用本机声音。通过用户脚本菜单选取区域，或添加规则。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。建议佩戴耳机，避免麦克风收录朗读声。')
+    add(root,'p','仅使用本机声音。可用脚本菜单选择区域，或在唤醒词模式下选中文字，说「Otoji Otoji 绑定选区朗读 Otoji」。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。建议佩戴耳机，避免麦克风收录朗读声。')
     const list = add(root,'div','','rules')
     const form = add(root,'form','','form')
     const site = add(add(form,'label','网站来源'),'input','','origin')
