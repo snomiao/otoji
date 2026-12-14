@@ -247,17 +247,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.3/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.4/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.3 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.4 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.3'
+  data.tabDictationVersion = '1.19.4'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.4'
+  data.tabDictationVersion = '1.19.5'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -272,7 +272,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.3'
+  data.tabDictationVersion = '1.19.4'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1028,5 +1028,21 @@ test('only floating speech is previewed and each row shows its route',async()=>{
   const rows=h.field('log-list').childNodes
   assert.equal(find(rows[0],'ordinal').textContent,'悬浮')
   assert.equal(find(rows[1],'ordinal').textContent,'已定向')
+  h.emit('stop')
+})
+
+test('interim previews update on revisions without dispatching a wake command',async()=>{
+  const h=fixture(), actions=[], previews=[]
+  h.field('wake-enabled').checked=true
+  h.document.addEventListener('tab-dictation:prefix',e=>{
+    if(JSON.parse(e.detail).text.startsWith('小音小音'))h.document.dispatchEvent(
+      new CustomEvent('tab-dictation:prefix-result',{detail:'语音指令'}))
+  })
+  h.document.addEventListener('tab-dictation:wake-log',e=>actions.push(e.detail))
+  h.document.addEventListener('tab-dictation:floating',e=>previews.push(JSON.parse(e.detail).text))
+  await h.start()
+  for(const text of ['小音小音','小心'])h.sockets[0].log({target:'no-target-1',reason:'no-target',text,sentences:[text],finalized:0})
+  assert.deepEqual(previews,['语音指令 › 小音小音','小心'])
+  assert.deepEqual(actions,[])
   h.emit('stop')
 })

@@ -12,7 +12,7 @@ function fixture({wakeSend=false}={}) {
   function make(local,tabId) {
     const doc = new EventTarget(), ui = {end:{value:'完毕'},bindings:{},status:{},clear:{}}
     doc.getElementById = name=>ui[name.startsWith('wake-') ? name.slice(5) : name]
-    const win = {}
+    const win = new EventTarget()
     win.top = win
     doc.hasFocus = ()=>tabId==='first'
     ui.chat = {children:[],append(el){this.children.push(el)},replaceChildren(){this.children=[]}}
@@ -50,7 +50,7 @@ function fixture({wakeSend=false}={}) {
       value:e=>e.value,insert(e,text){e.value+=text; return true}
     })
     sync()
-    return {ui,doc,location,el,slice,sync}
+    return {ui,doc,location,el,slice,sync,win}
   }
   const hub=make(true,'hub'), first=make(false,'first'), second=make(false,'second')
   const log = (sentences,overrides={})=>hub.doc.dispatchEvent(new CustomEvent('tab-dictation:wake-log',
@@ -263,7 +263,7 @@ test('named cues distinguish a confirmed send from a draft, uncertain click or r
     log(['工作 工作 明天见 over'])
     log(['工作 工作 明天见 over'])
     await new Promise(resolve=>setImmediate(resolve))
-    const completed=outcome==='sent'?['named','send']:outcome==='draft'?['named']:[]
+    const completed=outcome==='sent'?['named','send']:outcome==='draft'?['named']:['disconnect']
     assert.deepEqual(hub.ui.cues,['route',...completed],outcome)
     assert.equal(first.el.value,['sent','refused'].includes(outcome)?'':'明天见',outcome)
   }
@@ -345,4 +345,36 @@ test('badge management requires the exact binding reference and cannot overwrite
   assert.equal(first.el.value,'drafthello')
   assert.deepEqual([...await manage('unbind','Sky',first.el,refFor('Sky'))],['Snow'])
   assert.doesNotMatch(sent.join(''),/Rio|Snow|Sky|draft|hello/)
+})
+
+test('partial routing is reversible and has no side effects',async()=>{
+  const {hub,first,log,sent}=fixture()
+  log(['绑定唤醒词，小林。'])
+  await sleep(10)
+  const preview=text=>hub.sync.preview({text,target:'target',start:1})
+  const count=sent.length, cues=hub.ui.cues.length
+  assert.equal(preview('小林，今天'),'指名投送 · 小林')
+  assert.equal(preview('小音小音 绑'),'语音指令')
+  assert.equal(preview('Otoji Otoji bind'),'语音指令')
+  assert.equal(preview('普通听写'),'')
+  assert.equal(preview('小林 小林 发出去 完毕'),'指名投送 · 小林')
+  assert.equal(first.el.value,'draft')
+  assert.equal(sent.length,count)
+  assert.equal(hub.ui.cues.length,cues)
+  assert.equal(hub.ui.bindings.textContent,'小林')
+})
+
+test('page exit, replaced element and manual unbind revoke exactly once',async()=>{
+  for(const cause of ['exit','replace','manual']){
+    const {hub,first,second}=fixture()
+    await first.sync.manage('bind','工作',first.el)
+    await second.sync.manage('bind','其他',second.el)
+    if(cause==='replace'){first.el.isConnected=false;first.sync()}
+    if(cause==='manual')await first.sync.manage('unbind','工作')
+    first.win.dispatchEvent(new Event('pagehide'))
+    first.win.dispatchEvent(new Event('pagehide'))
+    await sleep(5)
+    assert.deepEqual(hub.ui.cues,['disconnect'],cause)
+    assert.equal(hub.ui.bindings.textContent,'其他')
+  }
 })
