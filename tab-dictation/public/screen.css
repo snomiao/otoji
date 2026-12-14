@@ -376,13 +376,14 @@ footer > span:last-child { margin-inline-start:auto; }
 #connect-hint { color:#885119; }
 #connect-hint:empty { display:none; }
 #capability-list { padding:4px; background:#fff; border:1px solid #cadbd1; border-radius:10px; }
-#capability-list button { display:grid; width:100%; grid-template-columns:7em 1fr auto; align-items:center; gap:4px; padding:7px; text-align:left; font:inherit; color:#185841; background:#eaf6ef; border:0; border-radius:6px; cursor:pointer; }
-#capability-list button:disabled { background:transparent; color:#6c7471; cursor:default; }
-#capability-list button:enabled:hover { background:#dcf0e4; }
-#capability-list button small { width:auto; color:inherit; font:500 11px/1.3 system-ui; }
+#capability-list label { display:grid; grid-template-columns:18px 7em 1fr auto; align-items:center; gap:6px; padding:7px; text-align:left; font:inherit; color:#185841; border-radius:6px; cursor:pointer; }
+#capability-list label:has(:checked) { background:#eaf6ef; }
+#capability-list label:has(:disabled) { color:#6c7471; cursor:default; }
+#capability-list label:has(:enabled):hover { background:#dcf0e4; }
+#capability-list label small { width:auto; margin:0; color:inherit; font:500 11px/1.3 system-ui; }
 @media(max-width:500px) {
-  #capability-list button { grid-template-columns:1fr auto; gap:1px; }
-  #capability-list button span { grid-row:2; grid-column:1/-1; }
+  #capability-list label { grid-template-columns:20px 1fr auto; gap:2px; }
+  #capability-list label span { grid-row:2; grid-column:2/-1; }
 }
 #connect-popup {position:fixed;inset:0;margin:auto;padding:20px;width:min(420px,90vw);max-height:85dvh;overflow:auto;background:white;border:1px solid #ceded5;border-radius:18px}
 #connect-popup::backdrop {background:#0c251e59}
@@ -418,3 +419,10 @@ footer > span:last-child { margin-inline-start:auto; }
 }
 
 #capability-list .capability-note { margin:4px 7px; font-size:12px; line-height:1.5; }
+
+.pipeline .step .single-trigger:is(#words-rule-trigger,#name-style-trigger,#reply-mode-trigger) { grid-column:2; }
+.pipeline #polish-picker #polish-range-trigger { grid-row:auto; grid-column:2/-1; }
+.pipeline .single-menu button { display:block; width:100%; border:0; padding:9px 12px; font:inherit; color:#173d31; text-align:left; border-radius:7px; background:white; cursor:pointer; overflow-wrap:anywhere; }
+.pipeline .single-menu button[aria-selected=true] { background:#e1f3e9; color:#17553f; font-weight:600; }
+.pipeline .single-menu button:is(:hover,:focus-visible) { background:#d2ebdf; outline:1px solid #64967d; outline-offset:-1px; }
+.pipeline .single-menu button:disabled { color:#737d79; cursor:default; }

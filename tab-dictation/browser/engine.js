@@ -849,7 +849,9 @@
       function abort() { close() }
       const emit = data => socket?.onmessage?.({ data:JSON.stringify(data) })
 
+      let allowRequest=()=>true
       function request(event) {
+        if (!allowRequest())return
         let input
         try { input = JSON.parse(event.detail) } catch { return }
         if (!timeline || !/^[0-9a-f]{32}$/.test(input?.ticket)) return
@@ -883,7 +885,8 @@
         } catch (error) { close(error) }
       }
 
-      function connect({speaker,standalone=false} = {}) {
+      function connect({speaker,standalone=false,relayEnabled} = {}) {
+        if (relayEnabled) allowRequest=relayEnabled
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
         socket = { readyState:1, bufferedAmount:0, busy:()=>timeline.queue.waiting.length>=5, send, close:abort }

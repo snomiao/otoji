@@ -453,7 +453,7 @@
       }
       if (prior==='api' || resolveChoice()==='byok')
         return setMode('off','请确认识别服务','使用外部语音 API 前，请手动开启麦克风。')
-      if (scriptReady() && !document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true})))
+      if (useScript() && scriptReady() && !document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true})))
         return setMode('off','另一标签页正在听写','点击开启麦克风可手动接管。')
       void start(undefined,true)
     }
@@ -473,9 +473,18 @@
     const speakerModel = $('speaker-model'), step = $('speaker-step'), progress = $('speaker-progress')
     // Freeze delivery capability for the lifetime of a recording. A late
     // installer handshake must not turn an existing journal into a relay.
-    const standalone = () => current ? current.standalone : !scriptReady()
-    const journalTip = '仅在本页记录。跨网页输入需安装或更新用户脚本。'
-    const readyTip = () => standalone() ? journalTip : '开启后，切到目标输入框。'
+    const connectors = ['app','script','extension','mcp','webhooks'].map(key=>[key,$('capability-'+key)]).filter(([,el])=>el)
+    const connectorKey='otoji.connectors.v1'
+    let selected=['script']
+    try {
+      const saved=JSON.parse(localStorage.getItem(connectorKey))
+      if(Array.isArray(saved))selected=saved
+    } catch {}
+    for(const [key,el] of connectors) el.checked=!el.disabled && selected.includes(key)
+    const useScript = () => $('capability-script')?.checked!==false
+    const standalone = () => current ? current.standalone : !useScript() || !scriptReady()
+    const journalTip = () => !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
+    const readyTip = () => standalone() ? journalTip() : '开启后，切到目标输入框。'
     function openEnrollment() {
       if (!dialog || current || dialog.open) return
       progress.value = 0
@@ -964,8 +973,41 @@
       listen(document,'pointerdown',event=>{
         if (!capList.hidden && !capabilities.contains(event.target)) showCapabilities(false)
       })
-      for(const btn of [$('connection-status'),$('capability-script')])
-        if(btn)listen(btn,'click',()=>showCapabilities(false))
+      if ($('connection-status')) listen($('connection-status'),'click',()=>showCapabilities(false))
+      function reflectConnectors() {
+        const chosen=connectors.filter(([,el])=>el.checked && !el.disabled)
+        capTrigger.textContent=chosen.map(([key,el])=>el.nextElementSibling?.textContent || key).join(' + ') || '关闭 · 仅记录'
+        return chosen.map(([key])=>key)
+      }
+      reflectConnectors()
+      for (const [key,field] of connectors) listen(field,'change',()=>{
+        const s=current
+        if (s?.externalAudio || field.disabled) {
+          field.checked=!field.disabled && selected.includes(key)
+          return
+        }
+        selected=reflectConnectors()
+        try { localStorage.setItem(connectorKey,JSON.stringify(selected)) } catch {}
+        if (s && !useScript() && !s.standalone) {
+          if (s.key) announce('',s.key)
+          s.standalone=true
+          reading?.stop()
+          showActivePage()
+          wakeEpoch++
+          for(const el of [local,wakeSend,namedSend]) if(el)el.checked=false
+          if(s.key && !s.registering) setMode('listening','仅记录',journalTip())
+        } else if (s?.standalone && useScript() && s.relayAvailable && scriptReady() &&
+            document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true}))) {
+          s.standalone=false
+          s.recordOnlyUntil=Date.now()
+          if(s.key && !s.catching && !s.registering) {
+            announce(s.key)
+            reading?.start()
+            setMode('waiting','正在等待输入框','切换到目标网页并点入输入框。')
+          }
+        }
+        reflectInstallation()
+      })
     }
     const nameStyle=$('name-style'), namingHelp=$('naming-help')
     if (nameStyle) {
@@ -1103,7 +1145,7 @@
       }
       reflectRule()
       if ($('write-path')) $('write-path').textContent = wake?.checked ? '仅唤醒词投递' : enabled ? '其他标签页的输入框' : '仅听写记录'
-      if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip : !enabled ? '仅保留听写记录，不写入或发送。' :
+      if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip() : !enabled ? '仅保留听写记录，不写入或发送。' :
         wake?.checked ? '当前优先处理语音指令和指名投送，普通输入暂停。' :
         suggestionsOnly() ? '此润稿模式仅提供建议，自动发送暂停。' :
         '聚焦空白聊天框后才可自动发送。失焦、编辑或新语音会中断倒计时。'
@@ -1241,7 +1283,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.11', latestLoader = '1.4.2'
+    const latestClient = '1.19.12', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1268,7 +1310,7 @@
         input.disabled = !standalone() && clientUpdate
       }
       const hint = $('connect-hint')
-      if (hint) hint.textContent = !ready ? '5、6 区需要收发连接。请安装并启用 Userscript。' :
+      if (hint) hint.textContent = !useScript() ? '收发已关闭，仅在本页记录。' : !ready ? '5、6 区需要收发连接。请安装并启用 Userscript。' :
         standalone() ? '脚本已连接，重新开麦后 5、6 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
       const popup = $('connect-popup')
       if (popup) popup.dataset.ready = String(ready)
@@ -1334,6 +1376,7 @@
       clearTimeout(s.speakerTimer)
       s.worker?.terminate()
       s.sample?.fill(0)
+      if ($('capability-script')) $('capability-script').disabled=false
       if (input) input.disabled=false
       if (speaker) speaker.disabled = false
       if (record) record.disabled = speakerModel.disabled = false
@@ -1458,8 +1501,9 @@
         releaseStream(resume)
         return
       }
-      const journalOnly = !scriptReady() || (!writing() && input?.disabled)
-      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,
+      const relayAvailable=scriptReady() && !(!writing() && input?.disabled)
+      const journalOnly = !useScript() || !relayAvailable
+      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,relayAvailable,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
       if (s.standalone) reflectInstallation()
@@ -1469,7 +1513,7 @@
       if (s.externalAudio && (!writing() || wake?.checked)) return stop('外部语音 API 仅支持聚焦输入，请关闭唤醒模式并启用自动输入。')
       locations?.active(true)
       if (s.externalAudio) {
-        for (const field of [input,wake,wakeFilter,local,level,commands,named]) if (field) field.disabled=true
+        for (const field of [input,wake,wakeFilter,local,level,commands,named,$('capability-script')]) if (field) field.disabled=true
         if (local) local.checked=false
       }
       if (speaker) speaker.disabled = true
@@ -1703,8 +1747,8 @@
           s.registering = false
           if (dialog?.open) dialog.close()
           speakerStatus('逐句验证')
-          reading?.start()
-          if (s.standalone) setMode('listening','声纹登记完成 · 仅记录',journalTip)
+          if (!s.standalone) reading?.start()
+          if (s.standalone) setMode('listening','声纹登记完成 · 仅记录',journalTip())
           else setMode('waiting','声纹登记完成','现在可以开始听写。')
         }
         if (s.gated && inBrowser) {
@@ -1759,7 +1803,7 @@
           },delay)
         }
         function connect() {
-          const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:s.standalone}) : new WebSocket(endpoint)
+          const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:!s.relayAvailable,relayEnabled:()=>!s.standalone}) : new WebSocket(endpoint)
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
           ws.onclose = ws.onerror = () => reconnect(inBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
@@ -1833,7 +1877,7 @@
               if (s.catching) return
               if (s.standalone || (!writing() && !wake?.checked)) {
                 s.target = undefined
-                setMode('listening','仅记录',s.standalone ? journalTip : '自动输入已关闭。')
+                setMode('listening','仅记录',s.standalone ? journalTip() : '自动输入已关闭。')
                 return
               }
               const route = msg.target ? msg.route || 'active' : ''
@@ -1884,13 +1928,13 @@
               if (s.vocabulary) preferences()
               s.activate = () => {
                 heartbeat()
-                if (!s.registering) reading?.start()
+                if (!s.registering && !s.standalone) reading?.start()
                 s.keepAlive = setInterval(heartbeat, 5000)
                 if (!resume && !s.standalone) document.dispatchEvent(new Event('tab-dictation:started'))
                 if (s.registering) {
                   speakerStatus('检测背景音')
                   setMode('starting','请安静 1 秒，正在检测背景音','看到提示后再开始说话。')
-                } else if (s.standalone) setMode('listening','仅记录',journalTip)
+                } else if (s.standalone) setMode('listening','仅记录',journalTip())
                 else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
               }
               s.ready = true

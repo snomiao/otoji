@@ -250,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.11/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.12/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.11 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.12 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.11'
+  data.tabDictationVersion = '1.19.12'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.12'
+  data.tabDictationVersion = '1.19.13'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.11'
+  data.tabDictationVersion = '1.19.12'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1152,4 +1152,23 @@ test('hotword selector follows active titles without relabeling history or reviv
   h.emit('stop')
   assert.equal(h.field('active-page-title').textContent,'')
   assert.equal(h.field('words-page-label').textContent,'仅激活页')
+})
+
+test('connector selection persists and live opt-out releases routing without stopping capture',async()=>{
+  const map=new Map()
+  const storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)}
+  const h=fixture({storage,browser:true}),states=[]
+  h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
+  await h.start()
+  const field=h.field('capability-script')
+  assert.equal(field.checked,true)
+  const change=enabled=>{field.checked=enabled;field.dispatchEvent(new Event('change'))}
+  change(false)
+  assert.equal(states.at(-1).key,'')
+  assert.equal(h.requests[0].readyState,'live')
+  assert.equal(fixture({storage}).field('capability-script').checked,false)
+  change(true)
+  assert.ok(states.at(-1).key)
+  assert.equal(h.requests.length,1)
+  h.emit('stop')
 })

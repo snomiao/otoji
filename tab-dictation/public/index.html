@@ -139,13 +139,13 @@
           <label for="capability-trigger"><small>4</small>收发能力</label>
           <button type="button" id="capability-trigger" class="model-trigger" aria-expanded="false" aria-controls="capability-list">Userscript</button>
           <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="连接网页与脚本安装"><span id="installed" data-ready="false">等待安装</span></button>
-          <div id="capability-list" role="group" aria-label="收发能力" hidden>
-            <button type="button" disabled><strong>Otoji App</strong><span>通过 UIA 无障碍树输入与朗读</span><small>Coming soon</small></button>
-            <button type="button" id="capability-script" popovertarget="connect-popup"><strong>Userscript</strong><span>跨标签页输入与朗读</span><small>✓ 已选</small></button>
-            <button type="button" disabled><strong>Extension</strong><span>跨标签页输入与朗读</span><small>Coming soon</small></button>
-            <button type="button" disabled><strong>MCP</strong><span>连接 MCP 客户端</span><small>Coming soon</small></button>
-            <button type="button" disabled><strong>Webhooks</strong><span>连接外部服务</span><small>Coming soon</small></button>
-            <p class="capability-note">5 输入与投送、6 回信朗读适用于 Userscript、Extension 和 Otoji App。本地 App 将通过 UI Automation 无障碍树定位输入框和读取回复。</p>
+          <div id="capability-list" role="group" aria-label="收发能力，可多选" hidden>
+            <label><input type="checkbox" id="capability-app" value="app" autocomplete="off" disabled><strong>Otoji App</strong><span>通过 UIA 无障碍树输入与朗读</span><small>Coming soon</small></label>
+            <label><input type="checkbox" id="capability-script" value="script" autocomplete="off" checked><strong>Userscript</strong><span>跨标签页输入与朗读</span><small>可用</small></label>
+            <label><input type="checkbox" id="capability-extension" value="extension" autocomplete="off" disabled><strong>Extension</strong><span>跨标签页输入与朗读</span><small>Coming soon</small></label>
+            <label><input type="checkbox" id="capability-mcp" value="mcp" autocomplete="off" disabled><strong>MCP</strong><span>连接 MCP 客户端</span><small>Coming soon</small></label>
+            <label><input type="checkbox" id="capability-webhooks" value="webhooks" autocomplete="off" disabled><strong>Webhooks</strong><span>连接外部服务</span><small>Coming soon</small></label>
+            <p class="capability-note">可多选，全部取消则仅在本页记录。5 输入与投送、6 回信朗读适用于 Userscript、Extension 和 Otoji App。本地 App 将通过 UI Automation 无障碍树定位输入框和读取回复。</p>
           </div>
           <span id="connect-hint" role="status">5、6 区需要收发连接。请安装并启用 Userscript。</span>
         </div>
@@ -357,7 +357,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.11</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.12</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

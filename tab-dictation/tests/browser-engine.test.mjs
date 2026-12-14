@@ -1098,3 +1098,14 @@ test('a five-minute-old startup utterance is recognized at capture time without 
   assert.equal(log.done,true)
   h.socket.close()
 })
+
+test('turning off connectors gates browser relay requests without aborting recognition',async()=>{
+  const h=harness()
+  let enabled=false
+  await h.start({relayEnabled:()=>enabled})
+  h.now=1000
+  assert.equal(h.query(a,1000,1000),undefined)
+  enabled=true
+  assert.equal(h.query(a,1000,1000).status,200)
+  h.socket.close()
+})
