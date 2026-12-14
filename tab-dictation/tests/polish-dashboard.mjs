@@ -96,9 +96,17 @@ try {
   await standalone.evaluate(()=>fakeSocket.push({type:'log',target:'no-target-1',start:Date.now(),
     text:'仅本页',sentences:['仅本页'],version:1,finalized:1,reason:'no-target',done:true}))
   assert.match(await standalone.locator('#log-list').innerText(),/仅本页/)
+  assert.equal(await standalone.evaluate(()=>window.states),0)
+  await standalone.evaluate(()=>{
+    window.originalMic=window.testTrack
+    Object.assign(document.documentElement.dataset,{tabDictation:'1',tabDictationProtocol:'2',tabDictationAuto:'1'})
+    document.dispatchEvent(new Event('tab-dictation:installed'))
+  })
+  await standalone.waitForFunction(()=>window.states>0)
+  assert.equal(await standalone.evaluate(()=>window.testTrack===window.originalMic && window.testTrack.readyState==='live'),true)
+  assert.equal(await standalone.locator('#connect-hint').textContent(),'')
   await standalone.locator('#toggle').click()
   assert.equal(await standalone.evaluate(()=>window.testTrack.readyState),'ended')
-  assert.equal(await standalone.evaluate(()=>window.states),0)
   await standalone.close()
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',async route=>{
@@ -160,7 +168,9 @@ try {
     await page.keyboard.press('Escape')
   }
   await page.locator('#asr-model-trigger').click()
-  await page.locator('#asr-model-menu .model-connect').click()
+  const modelMenu=page.locator('#asr-model-menu')
+  await modelMenu.getByRole('button',{name:'查看权限 ↗'}).waitFor()
+  await modelMenu.getByRole('button',{name:'连接',exact:true}).click()
   await page.locator('[data-guide=app]').waitFor()
   await page.keyboard.press('Escape')
   await page.locator('#asr-model-trigger').click()
@@ -374,7 +384,6 @@ try {
   await page.waitForFunction(()=>document.querySelector('#notes').value.includes('Keep this sentence.'))
   assert.doesNotMatch(await notes.inputValue(),/Yeah/)
   assert.match(await page.locator('#log-list').textContent(),/Yeah/)
-  await page.locator('#notes-filter').click()
   await page.locator('#notes-auto').uncheck()
   assert.match(await notes.inputValue(),/Yeah/)
   await page.locator('#notes-auto').check()

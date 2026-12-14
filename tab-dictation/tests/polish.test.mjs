@@ -869,13 +869,8 @@ test('custom completions reject malformed, oversized, tool, reasoning and echoed
   assert.equal(field('rewrite').disabled,false)
 })
 
-test('private dashboard blocks incompatible BYOK endpoints and clears unused secrets on stop',()=>{
+test('private dashboard allows approved BYOK endpoints and clears unused secrets on stop',()=>{
   const {field,dashboard,approve} = customProvider(false)
-  approve()
-  field('toggle').click()
-  assert.equal(dashboard.isEnabled(),false)
-  assert.match(field('notice').textContent,/workers\.dev/)
-  field('byok-url').value = 'https://proofreader.account.workers.dev/v1/chat/completions'
   approve()
   field('toggle').click()
   assert.equal(dashboard.suggestionsOnly(),true)

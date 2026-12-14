@@ -1241,9 +1241,19 @@
     }
     const capabilities=$('capabilities'),capTrigger=$('capability-trigger'),capList=$('capability-list')
     if (capabilities && capTrigger && capList) {
+      const floating=!!capList.showPopover && !!window.TabDictationScreen?.positionMenu
+      const position=()=>{if(floating && !capList.hidden)window.TabDictationScreen.positionMenu(capTrigger,capList)}
+      if(floating){
+        capList.popover='manual'
+        capList.classList.add('model-menu')
+        listen(window,'resize',position)
+        document.addEventListener('scroll',e=>{if(!capList.contains(e.target))position()},{capture:true,signal:ui.signal})
+      }
       function showCapabilities(open) {
+        if(floating && !open && capList.matches(':popover-open'))capList.hidePopover()
         capList.hidden=!open
         capTrigger.setAttribute('aria-expanded',String(open))
+        if(floating && open){capList.showPopover();position()}
       }
       listen(capTrigger,'click',()=>showCapabilities(capList.hidden))
       listen(capabilities,'keydown',event=>{
@@ -1278,16 +1288,7 @@
           wakeEpoch++
           for(const el of [local,wakeSend,namedSend]) if(el)el.checked=false
           if(s.key && !s.registering) setMode('listening','仅记录',journalTip())
-        } else if (s?.standalone && useScript() && s.relayAvailable && scriptReady() &&
-            document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true}))) {
-          s.standalone=false
-          s.recordOnlyUntil=Date.now()
-          if(s.key && !s.catching && !s.registering) {
-            announce(s.key)
-            reading?.start()
-            setMode('waiting','正在等待输入框','切换到目标网页并点入输入框。')
-          }
-        }
+        } else if(s?.standalone)attachScript(s)
         reflectInstallation()
       })
     }
@@ -1528,7 +1529,7 @@
     function announce(key, old = '') {
       if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
-        detail: JSON.stringify({ key, old, at: Date.now(), browserSession:current?.choice==='browser-lite',
+        detail: JSON.stringify({ key, old, at: Date.now(), browserSession:current?.choice==='browser-lite' || current?.choice==='byok',
           sendPhrase:phrase?.checked ? sendPhrase : '',
           phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
@@ -1700,7 +1701,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.29', latestLoader = '1.4.2'
+    const latestClient = '1.19.30', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1713,6 +1714,27 @@
       row.dataset.status = !installed || !valid ? 'unknown' : diff < 0 ? 'outdated' : diff > 0 ? 'newer' : 'current'
       row.textContent = name + ' · ' + value + ' · 最新 ' + latest + status
       return row.dataset.status === 'outdated'
+    }
+    // A late userscript may join the current capture, but must never
+    // displace another mic owner or replay speech from journal-only mode.
+    function attachScript(s) {
+      if (!s || current!==s || !s.standalone || !s.ready || !s.key || s.catching ||
+          s.registering || s.externalAudio || !useScript() || !scriptReady() ||
+          (s.choice==='browser-lite' && document.documentElement.dataset.tabDictationBrowser!=='1'))return false
+      if (!document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true}))) {
+        s.ownerBusy=true
+        return false
+      }
+      s.ownerBusy=false
+      s.recordOnlyUntil=Date.now()
+      s.standalone=false
+      wakeEpoch++
+      reflectInstallation()
+      announce(s.key)
+      reading?.start()
+      if(s.vocabulary)document.dispatchEvent(new Event('tab-dictation:request-binding-words'))
+      if(!s.sleeping)setMode('waiting','正在等待输入框','切换到目标网页并点入输入框。')
+      return true
     }
     function reflectInstallation() {
       const ready = scriptReady()
@@ -1728,7 +1750,7 @@
       }
       const hint = $('connect-hint')
       if (hint) hint.textContent = !useScript() ? '收发已关闭，仅在本页记录。' : !ready ? '4、5 区需要收发连接。请安装并启用 Userscript。' :
-        standalone() ? '脚本已连接，重新开麦后 4、5 区设置生效。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
+        current?.ownerBusy ? '其他常驻页正在听写，本页仅记录。' : clientUpdate ? '更新脚本以使用最新功能。' : ''
       const popup = $('connect-popup')
       if (popup) popup.dataset.ready = String(ready)
       reflectInput()
@@ -1944,17 +1966,21 @@
       }
       const relayAvailable=scriptReady() && !(!writing() && input?.disabled)
       const journalOnly = !useScript() || !relayAvailable
-      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,relayAvailable,
+      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
       const onDevice=s.choice==='browser-lite'
-      const useBrowser=inBrowser || onDevice
-      if(onDevice && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
+      const useBrowser=inBrowser || onDevice || s.choice==='byok'
+      if(!inBrowser && useBrowser && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
       if (s.standalone) reflectInstallation()
       s.noASR=recognize?.checked===false
       s.gated = !s.noASR && !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
       s.externalAudio = !s.noASR && (s.externalSpeaker || s.choice==='byok')
+      if (s.externalSpeaker && !useBrowser)
+        return stop('声纹 API 需搭配浏览器 SenseVoice 或自带密钥的语音识别 API。')
+      if (s.gated && !s.externalSpeaker && !inBrowser && s.choice==='byok')
+        return stop('转写 API 无法使用设备声纹，请选择声纹 API 或关闭声纹筛选。')
       if (s.externalAudio && sleepUI?.get().enabled && sleepUI.get().mode==='wake')
         return stop('外部语音 API 不支持口令待机。')
       if (s.externalAudio && (!writing() || wake?.checked)) return stop('外部语音 API 仅支持聚焦输入，请关闭唤醒模式并启用自动输入。')
@@ -2205,18 +2231,18 @@
             if (buffered) notice(detail)
             else $('action').textContent = '取消准备'
           }
-          progress(onDevice || s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(s.choice==='byok' ? '正在准备转写 API…' : onDevice || s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
             let prepared
-            if(onDevice){
+            if(!inBrowser){
               await browserRuntime()
               if(s!==current)return
-              await cacheBrowserModel(s.abort.signal,progress)
+              if(onDevice)await cacheBrowserModel(s.abort.signal,progress)
               if(s!==current)return
             }
-            if (!onDevice && (offlineJR || navigator.onLine===false) && engine.modelStatus) {
+            if (!onDevice && s.choice!=='byok' && (offlineJR || navigator.onLine===false) && engine.modelStatus) {
               const models=await engine.modelStatus()
               if (s!==current)return
               if (s.choice==='auto')s.choice=models.qwen.downloaded && !models.lite.downloaded ? 'qwen' : 'lite'
@@ -2264,6 +2290,7 @@
           if (dialog?.open) dialog.close()
           speakerStatus('逐句验证')
           if (!s.standalone) reading?.start()
+          else attachScript(s)
           if (s.standalone) setMode('listening','声纹登记完成 · 仅记录',journalTip())
           else setMode('waiting','声纹登记完成','现在可以开始听写。')
         }
@@ -2324,7 +2351,7 @@
           },delay)
         }
         function connect() {
-          const ws = s.ws = useBrowser ? s.engine.connect({speaker:s.worker,standalone:!s.relayAvailable,relayEnabled:()=>!s.standalone}) : new WebSocket(endpoint)
+          const ws = s.ws = useBrowser ? s.engine.connect({speaker:s.worker,relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint)
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
           ws.onclose = ws.onerror = () => reconnect(useBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
@@ -2442,7 +2469,8 @@
             const heartbeat = () => {
               if (current !== s || s.catching || ws.readyState !== WebSocket.OPEN) return
               if (msg.timing) ws.send(JSON.stringify({ type:'clock', at:Date.now() }))
-              announce(s.key)
+              if(s.standalone)attachScript(s)
+              else announce(s.key)
             }
             try {
               if (!buffered) capture()
@@ -2456,8 +2484,9 @@
               }
               if (s.vocabulary) {preferences();document.dispatchEvent(new Event('tab-dictation:request-binding-words'))}
               s.activate = () => {
+                const attached=!s.standalone
                 heartbeat()
-                if (!s.registering && !s.standalone) reading?.start()
+                if (!s.registering && attached) reading?.start()
                 s.keepAlive = setInterval(heartbeat, 5000)
                 if (!resume && !s.standalone) document.dispatchEvent(new Event('tab-dictation:started'))
                 if (s.registering) {
@@ -2510,6 +2539,11 @@
     listen(document, 'tab-dictation:installed', ()=>{
       reflectInstallation()
       if (restoreTimer && scriptReady()) restoreMic()
+      const s=current
+      // Finish userscript initialization before dispatching session events.
+      if(s?.standalone)Promise.resolve().then(()=>{
+        if(!ui.signal.aborted && current===s && !attachScript(s))reflectInstallation()
+      })
     })
     listen(document, 'tab-dictation:stop', () => { cancelRestore(); stop() })
     reflectInstallation()

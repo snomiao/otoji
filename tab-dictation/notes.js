@@ -272,9 +272,9 @@ export function mount(history,listen,signal){
     }
     if(enabled.checked){
       const {texts,count}=quietNotes(items)
-      filter.textContent=count?'已滤 '+count:'降噪'
+      filter.textContent=count?'已过滤 '+count+' 处 · 仅笔记':'重复短句 · 仅笔记'
       items.forEach((item,i)=>{item.text=texts[i]})
-    }else filter.textContent='降噪关'
+    }else filter.textContent='已关闭 · 仅笔记'
     for(const item of items){
       if(!item.text)continue
       const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(item.text)

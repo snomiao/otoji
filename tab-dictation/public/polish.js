@@ -463,8 +463,6 @@
     const byokFields = build('div',form,'')
     byokFields.setAttribute('data-private','')
     byokFields.setAttribute('data-no-reading','')
-    if (document.documentElement?.dataset?.browser !== 'true')
-      build('p',byokFields,'polish-info','本机服务的安全策略仅允许连接 *.workers.dev。')
     build('p',byokFields,'polish-info','请只连接可信的 OpenAI 兼容服务。浏览器将直接向下方地址发送 API 密钥和所选范围内的文字，服务商可能留存内容并收费。需支持跨域请求。密钥仅本次使用。仅显示建议，不回写或自动发送。')
     const custom = build('div',byokFields,'polish-fields')
     const chatUrl = makeInput('完整 HTTPS 接口地址','polish-byok-url','url','https://example.com/v1/chat/completions',custom)
@@ -732,10 +730,6 @@
         const name = chatModel.value?.trim()
         if (!checked) {
           notice.textContent = '请使用完整的 HTTPS /chat/completions 地址，不含账号、参数或片段。'
-          return
-        }
-        if (document.documentElement?.dataset?.browser !== 'true' && !new URL(checked).hostname.endsWith('.workers.dev')) {
-          notice.textContent = '本机服务的安全策略仅允许连接 *.workers.dev，请使用可信兼容代理或浏览器版。'
           return
         }
         if (!/^[\w][\w.:\/-]{0,127}$/.test(name || '')) {

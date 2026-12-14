@@ -146,11 +146,14 @@ function fixture({controller,privateBrowser=false,fresh=false, host='unit.test',
     connect() {}
     disconnect() { this.disconnected = true }
   }
-  const engine = () => ({prepare:async (_progress, signal, mode) => {
+  const engine = () => ({prepareApi:async (config,signal)=>{
+    state.apiEndpoint=config.endpoint
+    return engine().prepare(null,signal,'byok')
+  },prepare:async (_progress, signal, mode) => {
     state.requestedModel = mode
     if (state.waitModel) await state.waitModel
     signal.addEventListener('abort', () => {state.workerAborted = true})
-    return {model:mode, connect:() => new Socket(), close:() => {state.workerClosed = true}}
+    return {model:mode, connect:opts => {state.relay=opts.relayEnabled; return new Socket()}, close:() => {state.workerClosed = true}}
   }})
   let timer = 0
   const remember = (fn, delay) => {
@@ -219,7 +222,7 @@ function fixture({controller,privateBrowser=false,fresh=false, host='unit.test',
 }
 
 for (const browser of [true,false]) for (const legacy of [true,false]) {
-  test('journal works without sharing a session with an absent or legacy script '+browser+'/'+legacy, async () => {
+  test('a late compatible script joins a running journal without restarting or delivering old speech '+browser+'/'+legacy, async () => {
     const h=fixture({browser})
     const data=h.document.documentElement.dataset
     delete data[legacy?'tabDictationProtocol':'tabDictation']
@@ -234,14 +237,23 @@ for (const browser of [true,false]) for (const legacy of [true,false]) {
     await h.start()
     assert.equal(h.requests.length,1)
     assert.match(h.field('state').textContent,/仅记录/)
+    assert.deepEqual(events,[])
+    if(browser)assert.equal(h.relay(),false)
     data.tabDictation='1'
     data.tabDictationProtocol='2'
     h.emit('installed')
+    await flush()
+    assert.ok(events.includes('state'))
+    if(browser)assert.equal(h.relay(),true)
+    assert.equal(h.requests.length,1)
+    assert.equal(h.sockets.length,1)
+    assert.equal(h.requests[0].readyState,'live')
+    assert.doesNotMatch(h.field('connect-hint').textContent,/重新开麦/)
     assert.equal(h.field('auto-input').disabled,false)
     h.sockets[0].log({target:'no-target-1',text:'test',sentences:['test'],finalized:1,reason:'no-target'})
     assert.equal(h.field('log-list').childNodes.length,1)
     h.emit('stop')
-    assert.deepEqual(events,[])
+    assert.ok(events.every(name=>name==='state'))
     assert.equal(h.field('auto-input').disabled,false)
     assert.equal(h.field('auto-input').checked,true)
     assert.equal(h.requests[0].readyState,'ended')
@@ -262,17 +274,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.29/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.30/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.29 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.30 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.29'
+  data.tabDictationVersion = '1.19.30'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.30'
+  data.tabDictationVersion = '1.19.31'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -287,7 +299,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.29'
+  data.tabDictationVersion = '1.19.30'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1364,4 +1376,40 @@ test('explicit live update hands off only queued PCM before new microphone audio
   next.sockets[0].message('ready')
   assert.deepEqual(packets(next.sockets[0]),[12,13,14])
   next.emit('stop')
+})
+
+test('a late userscript cannot take over another owner or override disabled connectors',async()=>{
+  const h=fixture({browser:true})
+  const data=h.document.documentElement.dataset
+  delete data.tabDictation
+  const states=[]
+  h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
+  await h.start()
+  h.document.addEventListener('tab-dictation:check-owner',e=>e.preventDefault(),{once:true})
+  data.tabDictation='1'
+  h.emit('installed')
+  await flush()
+  assert.equal(h.relay(),false)
+  h.field('capability-script').checked=false
+  h.emit('installed')
+  await flush()
+  assert.equal(h.relay(),false)
+  assert.deepEqual(states,[])
+  h.emit('stop')
+})
+
+test('private BYOK uses the browser relay without a local download or server ASR socket', async()=>{
+  const endpoint='https://provider.example.org/v1/audio/transcriptions'
+  const locations={apiOnly:k=>k==='asr', config:k=>k==='asr'?{endpoint,model:'test'}:null, refresh(){},active(){}}
+  const h=fixture({privateBrowser:true,locations})
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  const events=[]
+  h.document.addEventListener('tab-dictation:state',e=>events.push(JSON.parse(e.detail)))
+  await h.start()
+  assert.equal(h.apiEndpoint,endpoint)
+  assert.equal(h.workerURL,undefined)
+  assert.equal(h.sockets[0].url,undefined)
+  assert.equal(h.relay(),true)
+  assert.ok(events.some(e=>e.browserSession===true))
+  h.emit('stop')
 })

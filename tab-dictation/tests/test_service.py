@@ -54,6 +54,13 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(redirect.headers["Location"], "/asr/")
         home = await self.get("/asr/", "voice.example.test")
         self.assertIn("wss://voice.example.test", home.headers["Content-Security-Policy"])
+        policy = home.headers["Content-Security-Policy"]
+        self.assertRegex(policy, r"connect-src [^;]+ https:;")
+        self.assertIn("script-src 'self';", policy)
+        for path in ["engine.js", "speaker-api.js"]:
+            asset = await self.get("/asr/" + path, "voice.example.test")
+            self.assertEqual(asset.status_code, 200)
+            self.assertTrue(asset.headers["Content-Type"].startswith("text/javascript"))
         self.assertIn('data-remote="true"', home.body.decode())
         self.assertNotIn("Access-Control-Allow-Origin", home.headers)
         self.assertEqual(home.headers["Cache-Control"], "no-store")

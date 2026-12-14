@@ -65,7 +65,7 @@ test('CAM++ uses the actual execution location and never opens a URL on mount',(
     assert.ok(h.option('campp').textContent.includes(label))
     assert.ok(h.option('campp').textContent.includes('CAM++'))
     assert.equal(h.option(here),undefined)
-    assert.equal(h.option('byok').disabled,!browser)
+    assert.equal(h.option('byok').disabled,false)
     h.select.pick('campp')
     assert.equal(h.select.value,'campp')
     assert.deepEqual(h.opened,[])

@@ -69,12 +69,7 @@
     const on=(el,type,fn)=>el.addEventListener(type,fn,{signal})
     function position(){
       if(!open())return
-      const r=button.getBoundingClientRect()
-      const above=r.top-10, below=innerHeight-r.bottom-10
-      const up=below<Math.min(330,panel.scrollHeight)&&above>below
-      panel.style.maxHeight=Math.max(100,up?above:below)+'px'
-      panel.style.left=Math.max(6,Math.min(r.right-panel.offsetWidth,innerWidth-panel.offsetWidth-6))+'px'
-      panel.style.top=Math.max(5,up?r.top-panel.offsetHeight-4:r.bottom+4)+'px'
+      window.TabDictationScreen?.positionMenu?.(button,panel)
     }
     function paint(){
       const values=enabled()?selected():[]
@@ -271,7 +266,7 @@
     // API presets are shortcuts to explicit consent, never local candidates.
     function asrPresets(api){
       const group=make('div','asr-presets')
-      group.append(make('div','model-guide',browser?'其他模型 · 需自备兼容转写 API':'其他模型 · 本页未接入'))
+      group.append(make('div','model-guide','其他模型 · 需自备兼容转写 API'))
       for(const [name,model] of [
         ['Qwen3-ASR 1.7B','Qwen/Qwen3-ASR-1.7B'],
         ['Fun-ASR-Nano 2512','FunAudioLLM/Fun-ASR-Nano-2512'],
@@ -281,7 +276,7 @@
         row.type='button'
         row.value=model||'sensevoice-large'
         row.disabled=!model || api.disabled || select.disabled
-        row.append(make('span','',name),make('small','',!model?'暂无公开权重':browser?'配置 API':'仅网页版 API'))
+        row.append(make('span','',name),make('small','',!model?'暂无公开权重':'配置 API'))
         row.addEventListener('click',e=>{
           if(!e.isTrusted || !model || api.disabled || select.disabled || button.disabled)return
           panel.hidePopover()
@@ -372,6 +367,14 @@
           apply([...values])
         }
       }
+      const official=make('div','model-app-row')
+      const login=make('button','model-connect','查看权限 ↗')
+      login.type='button'
+      login.addEventListener('click',event=>{
+        if(event.isTrusted)window.open('https://otoji.org/auth/#'+stage,'_blank','noopener,noreferrer')
+      })
+      official.append(make('span','','OTOJI.org · 官网服务（筹备中）'),login)
+      list.append(official)
       paint()
       position()
       void refreshModels()
@@ -429,7 +432,7 @@
     const info={
       wake:['唤醒检测','会将唤醒模式中每句定稿文字发给兼容 OpenAI 的 /chat/completions。模型仅判断是否放行原文，不能改写或生成指令。'],
       asr:['语音识别','会向转写接口发送已分配到普通输入框的语音片段。接口路径须以 /audio/transcriptions 结尾。无焦点、仅记录和唤醒模式不使用此接口。'],
-      speaker:['声纹验证','会发送 6 秒登记录音和后续输入框的语音片段，包括可能属于他人的声音。接口需接受 WAV 并返回 embedding 数组。声纹属于敏感数据。']
+      speaker:['声纹验证','会发送 6 秒登记录音和后续输入框的语音片段（需搭配浏览器识别或转写 API），包括可能属于他人的声音。接口需接受 WAV 并返回 embedding 数组。声纹属于敏感数据。']
     }
     let configuring
     function reset() {
@@ -444,7 +447,7 @@
       configuring={entry,auto,accept}
       const [title,warning]=info[entry.stage]
       $('provider-title').textContent=title+' · 自带密钥'
-      $('provider-warning').textContent=warning+(!browser?' 私网版仅允许 *.workers.dev。':'')
+      $('provider-warning').textContent=warning
       modal.showModal()
     }
     on(modal,'cancel',reset)
@@ -457,7 +460,6 @@
       try {url=new URL(endpoint)} catch {}
       if(!url || url.protocol!=='https:' || url.username || url.password || /[?#\\\s]/.test(endpoint) ||
         !/\.[a-z][a-z0-9-]+$/.test(url.hostname) || /\.(local|internal|test|localhost|ts\.net|invalid|example|nip\.io|sslip\.io)$/.test(url.hostname) ||
-        (!browser && !url.hostname.endsWith('.workers.dev')) ||
         entry.stage==='wake' && !url.pathname.endsWith('/chat/completions') ||
         entry.stage==='asr' && !url.pathname.endsWith('/audio/transcriptions') ||
         !/^[!-~]{1,2048}$/.test(token) || !/^[!-~]{1,128}$/.test(model) || !$('provider-consent').checked){
@@ -481,7 +483,6 @@
       if(!select?.options)return
       const local=stage==='wake'||browser && stage!=='polish'
       const device=stage==='speaker'?currentPlace:local || browser?'浏览器':location.hostname.split('.')[0]
-      const apiAvailable=browser || stage==='wake' || stage==='polish'
       const previous=select.value
       for(const o of [...select.options]){
         if(o.dataset.added){o.remove();continue}
@@ -489,7 +490,7 @@
         o.textContent=device+' · '+o.textContent
         o.dataset.named='1'
       }
-      if(stage!=='polish')option(select,'byok','API · 自带密钥'+(apiAvailable?'':'（仅浏览器版）'),!apiAvailable)
+      if(stage!=='polish')option(select,'byok','API · 自带密钥',false)
       if(stage==='speaker'){
         for(const [place,name] of Object.entries(places)){
           if(place!==site)option(select,place,name+' · 打开听写页 ↗')
@@ -554,7 +555,7 @@
         if(name==='wake')item.select.disabled=busy
         if(name==='asr'){
           item.select.disabled=busy && !!item.config
-          for(const o of item.select.options)if(o.value==='byok')o.disabled=busy||!browser
+          for(const o of item.select.options)if(o.value==='byok')o.disabled=busy
         }
         if(!busy){
           if(item.config)item.resetMenu?.()

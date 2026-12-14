@@ -1,0 +1,37 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>账号和权限 · OTOJI.org</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.6 system-ui,sans-serif}
+body{margin:0 auto;padding:7vh 1.3rem;max-width:31rem}
+header{font-weight:750;letter-spacing:.04em}
+h1{font-size:1.45rem;margin:2rem 0 .4rem}
+h2{font-size:1.1rem;margin:0}
+section{padding:1.2rem;border:1px solid #8886;border-radius:1rem;margin:1rem 0}
+p{margin:.5rem 0 1rem}
+small{display:block;opacity:.78}
+button{border:0;background:#17624e;color:white;border-radius:.6rem;padding:.65rem 1rem;font:inherit;cursor:pointer}
+button:disabled{opacity:.65;cursor:wait}
+#state{font-size:.9rem}
+</style>
+<header>OTOJI.org</header>
+<h1>登录与服务权限</h1>
+<section>
+<h2>登录 OTOJI.org</h2>
+<p>使用 Google 登录会向 OTOJI.org 提供账号标识、电子邮箱、姓名和头像，用于识别你的账号和维持登录。</p>
+<small>openid · email · profile</small>
+<p id="state" role="status">正在检查登录状态…</p>
+<button id="action" disabled>使用 Google 登录</button>
+</section>
+<section>
+<h2 id="service">官网听写服务</h2>
+<p id="details"></p>
+<small>服务尚未开通，未授予任何数据权限。登录不会打开麦克风、切换模型或上传语音、热词、笔记及自带密钥。</small>
+</section>
+<p>关闭此页可继续使用原来的配置。退出登录可结束当前浏览器的官网会话。</p>
+<script src="./account.js"></script>
+</html>
