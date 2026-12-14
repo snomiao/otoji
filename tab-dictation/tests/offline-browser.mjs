@@ -33,6 +33,27 @@ try{
   await page.goto(root+'/')
   await page.locator('#offline-status').waitFor({state:'attached'})
   await page.waitForFunction(()=>!!navigator.serviceWorker.controller)
+  // Exercise the real worker lifetime across navigation without a microphone.
+  const token=await page.evaluate(async()=>{
+    const token=crypto.randomUUID(), channel=new MessageChannel()
+    const frames=[new ArrayBuffer(648),new ArrayBuffer(648)]
+    new DataView(frames[1]).setUint16(8,42)
+    const saved=new Promise(resolve=>channel.port1.onmessage=e=>resolve(e.data))
+    navigator.serviceWorker.controller.postMessage({type:'otoji:mic-handoff',token,frames},[channel.port2])
+    if(!await saved)throw Error('audio not staged')
+    return token
+  })
+  await page.reload()
+  assert.deepEqual(await page.evaluate(async token=>{
+    const read=()=>new Promise(resolve=>{
+      const channel=new MessageChannel()
+      channel.port1.onmessage=e=>resolve(e.data)
+      navigator.serviceWorker.controller.postMessage({type:'otoji:mic-handoff',token},[channel.port2])
+    })
+    const frames=await read()
+    return [frames.length,new DataView(frames[1]).getUint16(8),await read()]
+  },token),[2,42,null])
+  console.log('One-time in-memory audio handoff passed')
   if(model && sample)await page.evaluate(async()=>{
     const cache=await caches.open('otoji-models-v1')
     for(const file of ['tokens.txt','model.int8.onnx']){

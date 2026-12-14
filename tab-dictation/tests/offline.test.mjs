@@ -44,7 +44,7 @@ function fixture(scope='/'){
       return new Response('online',{status:env.status})
     }
     runInNewContext(source.replace('__OTOJI_REVISION__',version).replace('__OTOJI_RUNTIME_REVISION__',digest),
-      {self,caches,URL,Request,Response,fetch})
+      {self,caches,URL,Request,Response,fetch,ArrayBuffer,setTimeout,clearTimeout})
     function run(event,details={}){
       let result
       const accept=p=>{result=p}
@@ -119,4 +119,25 @@ test('failed release retains the working snapshot and UI-only updates reuse runt
   assert.equal(calls.filter(path=>path.endsWith('.wasm')).length,2)
   assert.equal(storage.size,3)
   assert.ok(storage.has('otoji-models-v1'))
+})
+
+test('update audio stays in memory for one same-path read and never reaches cache',async()=>{
+  const {worker,storage,calls}=fixture()
+  const {run}=worker('test')
+  let result
+  const handoff=(path,frames)=>run('message',{source:{url:origin+path},
+    data:{type:'otoji:mic-handoff',token:'a'.repeat(36),frames},
+    ports:[{postMessage:v=>{result=v}}]})
+  const frames=[new ArrayBuffer(648)]
+  const pending=handoff('/',frames)
+  assert.equal(result,true)
+  handoff('/dictation/')
+  assert.equal(result,null)
+  handoff('/')
+  assert.equal(result,frames)
+  await pending
+  handoff('/')
+  assert.equal(result,null)
+  assert.equal(storage.size,0)
+  assert.deepEqual(calls,[])
 })
