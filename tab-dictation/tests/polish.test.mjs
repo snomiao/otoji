@@ -15,7 +15,7 @@ const now = 120000
 function load(bindings = {}) {
   const window = {}
   runInNewContext(source, {
-    URL, window, crypto, AbortController, TextEncoder, Date: { now: () => now }, ...bindings,
+    URL, window, crypto, AbortController, TextEncoder, TextDecoder, Date: { now: () => now }, ...bindings,
   })
   return { ...window.testing, ...window.TabDictationPolish }
 }
@@ -525,7 +525,7 @@ test('callback failures never cause duplicate notifications or break a page queu
 })
 
 function dashboardUI() {
-  const byId = new Map(), sent = [], rendered = []
+  const byId = new Map(), sent = [], rendered = [], outputs = []
   const node = () => ({
     set id(value) { byId.set(value, this) },
     appendChild(child) { rendered.push(child); return child },
@@ -535,17 +535,18 @@ function dashboardUI() {
       this[type] = (isTrusted = true) => { if (!signal.aborted) listener({ isTrusted }) }
     },
   })
-  for (const id of ['polish-picker','polish-enabled','polish-range','polish-model','polish-refresh','polish-model-info','polish-context',
+  for (const id of ['polish-picker','polish-enabled','polish-range','polish-model','polish-model-info','polish-context',
     'polish-local-controls','polish-local-status']) byId.set(id,node())
   const ui = {
     root: node(), state: {}, document: { createElement: node, querySelector: node, getElementById:id=>byId.get(id) },
     send(value) { sent.push({ ...value }) },
+    onOutput(target) { outputs.push(target) },
   }
-  return { ui, byId, sent, rendered, node }
+  return { ui, byId, sent, rendered, node, outputs }
 }
 
 test('local suggestions need a supported private server, trusted opt-in and a ready connection', async () => {
-  const { ui, byId, node, sent, rendered } = dashboardUI()
+  const { ui, byId, node, sent, rendered, outputs } = dashboardUI()
   const requests = []
   ui.localRequest = (body, signal) => {
     const gate = Promise.withResolvers()
@@ -556,10 +557,12 @@ test('local suggestions need a supported private server, trusted opt-in and a re
   const toggle = byId.get('polish-offline-toggle')
   byId.get('polish-token').value = token
   assert.equal(dashboard.isLocal(), false)
+  assert.equal(dashboard.activeModel(),null)
   toggle.click(false)
   assert.equal(dashboard.isEnabled(), false)
   toggle.click()
   assert.equal(dashboard.isLocal(), true)
+  assert.equal(dashboard.activeModel(),'auto')
   assert.equal(byId.get('polish-token').value, '')
   assert.equal(byId.get('polish-toggle').disabled, true)
   assert.equal(byId.get('polish-rewrite').disabled, true)
@@ -572,6 +575,7 @@ test('local suggestions need a supported private server, trusted opt-in and a re
   assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), { text:'hello', context:['Otoji'], history:[], model:'auto', includeContext:true, origin:'' })
   requests[0].resolve({text:'Hello.', model:'Qwen3-0.6B'})
   await flush()
+  assert.deepEqual(outputs,['test-target'])
   assert.ok(rendered.some(el => el.textContent === '本机 · Qwen3-0.6B 建议'))
   rendered.findLast(el => el.className === 'polish-trace').ontoggle()
   assert.ok(rendered.some(el => /Qwen3-0.6B[\s\S]*Hello\.[\s\S]*仅供复制/.test(el.textContent)))
@@ -627,6 +631,7 @@ test('installed model selection is local, opt-in and never exports disabled cont
   const origin = 'https://private.example:8443'
   dashboard.update(log('hello',{origin}),node(),'one')
   await flush()
+  assert.equal(dashboard.activeModel(),tag)
   assert.equal(requests[0].body.model,tag)
   assert.equal(requests[0].body.origin,origin)
   assert.equal(requests[0].body.includeContext,true)
@@ -643,7 +648,7 @@ test('installed model selection is local, opt-in and never exports disabled cont
   }
   assert.equal(requests.length,3)
   models = []
-  byId.get('polish-refresh').click()
+  model.focus()
   await flush()
   assert.equal(model.value,tag)
   assert.match(byId.get('polish-model-info').textContent,/不可用/)
@@ -757,18 +762,143 @@ test('browser auto requires explicit API consent, page affinity isolates history
   assert.equal(dashboard.isEnabled(),false)
 })
 
+function customProvider(browser = true) {
+  const h = dashboardUI()
+  h.ui.document.documentElement = {dataset:{browser:String(browser)}}
+  const dashboard = session(null,h.ui)
+  const field = id=>h.byId.get('polish-'+id)
+  dashboard.ready()
+  field('model').value = 'byok'
+  field('model').change()
+  field('byok-url').value = 'https://chat.example.test/v1/chat/completions'
+  field('byok-model').value = 'family/test:small'
+  field('byok-key').value = token
+  const approve = trusted=>{
+    field('byok-consent').checked = true
+    field('byok-consent').change(trusted)
+  }
+  return {...h,field,dashboard,approve}
+}
+
+test('custom endpoint requires explicit trusted consent bound to HTTPS recipient and scope',async()=>{
+  const {field,dashboard,approve,node,rendered,outputs} = customProvider()
+  assert.equal(field('range').value,'sentence')
+  assert.equal(field('rewrite').disabled,true)
+  for (const url of ['http://api.example/v1/chat/completions','https://u:p@api.example/v1/chat/completions',
+    'https://api.example/bad','https://api.example/chat/completions?k=1','https://api.example/chat/completions#key']) {
+    field('byok-url').value = url
+    approve()
+    field('toggle').click()
+    assert.equal(dashboard.isEnabled(),false)
+  }
+  field('byok-url').value = 'https://chat.example.test/v1/chat/completions'
+  field('byok-url').input()
+  assert.ok(rendered.some(el=>el.textContent?.includes('https://chat.example.test')))
+  approve(false)
+  field('toggle').click()
+  assert.equal(dashboard.isEnabled(),false)
+  approve()
+  field('byok-url').value = 'https://other.example.test/v1/chat/completions'
+  field('toggle').click()
+  assert.equal(dashboard.isEnabled(),false)
+  approve()
+  field('byok-model').input()
+  assert.equal(field('byok-consent').checked,false)
+  approve()
+  field('toggle').click(false)
+  assert.equal(dashboard.isEnabled(),false)
+  field('toggle').click()
+  assert.equal(dashboard.suggestionsOnly(),true)
+  assert.equal(dashboard.activeModel(),'byok:family/test:small')
+  assert.equal(dashboard.isLocal(),false)
+  assert.equal(field('byok-key').value,'')
+  dashboard.update(log('hello'),node(),'a')
+  await flush()
+  const call = dashboard.calls[0]
+  assert.equal(call.url,'https://other.example.test/v1/chat/completions')
+  assert.equal(call.options.headers.Authorization,'Bearer '+token)
+  assert.equal(call.options.credentials,'omit')
+  assert.equal(call.options.referrerPolicy,'no-referrer')
+  assert.equal(call.options.redirect,'error')
+  assert.equal(affinity(call),undefined)
+  assert.equal(call.data.model,'family/test:small')
+  assert.equal(call.data.messages.length,2)
+  assert.deepEqual(call.data.messages.at(-1),{role:'user',content:'hello'})
+  assert.ok(!/Otoji|private\.example/.test(call.options.body))
+  assert.ok(!call.options.body.includes(token))
+  call.resolve(Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'Hello.'}}]}))
+  await flush()
+  assert.deepEqual(outputs,['test-target'])
+  assert.ok(rendered.some(el=>el.className==='polish-text' && el.textContent==='Hello.'))
+  assert.ok(rendered.some(el=>el.textContent==='自带密钥 · family/test:small 建议'))
+  assert.equal(dashboard.events.length,0)
+  dashboard.update(log('later'),node(),'b')
+  await flush()
+  field('range').value = 'page'
+  field('range').change()
+  assert.equal(dashboard.calls[1].options.signal.aborted,true)
+  assert.equal(dashboard.isEnabled(),false)
+  assert.equal(field('byok-consent').checked,false)
+  assert.equal(field('byok-key').value,'')
+  assert.ok(rendered.every(el=>!el.textContent?.includes(token)))
+  dashboard.calls[1].answer('late')
+  await flush()
+  assert.equal(dashboard.events.length,0)
+})
+
+test('custom completions reject malformed, oversized, tool, reasoning and echoed credential replies',async()=>{
+  const {field,dashboard,approve,node,rendered,outputs} = customProvider()
+  approve()
+  field('toggle').click()
+  const replies = [{tool_calls:[{}],content:'tool'}, {content:'<think>reason</think>'}, {content:token},
+    {content:'a'.repeat(65536)}, {content:['invalid']}, {role:'user',content:'wrong'}]
+  for (const [i,message] of replies.entries()) {
+    dashboard.update(log('test'),node(),'item-'+i)
+    await flush()
+    dashboard.calls[i].resolve(Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',...message}}]}))
+    await flush()
+  }
+  assert.deepEqual(outputs,[])
+  assert.ok(!rendered.some(el=>el.className==='polish-text'))
+  assert.equal(dashboard.events.length,0)
+  field('model').value = 'api'
+  field('model').change()
+  assert.equal(dashboard.isEnabled(),false)
+  assert.equal(field('byok-consent').checked,false)
+  assert.equal(field('token').value,'')
+  assert.equal(field('rewrite').disabled,false)
+})
+
+test('private dashboard blocks incompatible BYOK endpoints and clears unused secrets on stop',()=>{
+  const {field,dashboard,approve} = customProvider(false)
+  approve()
+  field('toggle').click()
+  assert.equal(dashboard.isEnabled(),false)
+  assert.match(field('notice').textContent,/workers\.dev/)
+  field('byok-url').value = 'https://proofreader.account.workers.dev/v1/chat/completions'
+  approve()
+  field('toggle').click()
+  assert.equal(dashboard.suggestionsOnly(),true)
+  dashboard.stop()
+  assert.equal(dashboard.isEnabled(),false)
+  field('byok-key').value = token
+  dashboard.dispose()
+  assert.equal(field('byok-key').value,'')
+  assert.equal(dashboard.calls.length,0)
+})
+
 test('browser mode hides the local provider even with a transport', () => {
   const { ui, byId } = dashboardUI()
   ui.document.documentElement = { dataset:{browser:'true'} }
   ui.localRequest = ui.localModels = () => assert.fail()
   session(null, ui)
   assert.equal(byId.get('polish-picker').hidden,false)
-  assert.equal(byId.get('polish-refresh').hidden,true)
+  assert.equal(byId.has('polish-refresh'),false)
   assert.equal(byId.has('polish-offline-toggle'), false)
 })
 
 test('dashboard enables by trusted click only and never replays callbacks on restore, clear, stop or unload', async () => {
-  const { ui, byId, node, sent, rendered } = dashboardUI()
+  const { ui, byId, node, sent, rendered, outputs } = dashboardUI()
   const dashboard = session(null, ui)
   assert.equal(byId.has('polish-offline-toggle'), false)
   const { update, calls, events, isEnabled } = dashboard
@@ -800,6 +930,8 @@ test('dashboard enables by trusted click only and never replays callbacks on res
   assert.ok(!trajectory.textContent.includes(token))
   assert.equal(events.length, 1)
   dashboard.restore('test-target', node(), 'first')
+  assert.equal(dashboard.activeModel(),'api')
+  assert.deepEqual(outputs,['test-target'])
   assert.equal(events.length, 1)
   for (const [i, action] of ['clear', 'stop', 'dispose'].entries()) {
     update(log('late'), node(), 'late' + i)

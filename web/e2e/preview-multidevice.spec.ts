@@ -38,7 +38,7 @@ const MESH_PROBE = () => {
 };
 
 async function join(page: Page, room: string, name: string) {
-  await page.goto("/?graph");
+  await page.goto("/graph/?graph");
   await page.getByPlaceholder("room code").fill(room);
   await page.getByPlaceholder("your name").fill(name);
   await page.getByRole("button", { name: "Join", exact: true }).click();

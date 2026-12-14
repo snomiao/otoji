@@ -6,7 +6,8 @@ const base = '__TAB_DICTATION_BASE__'
 const client = base + '/tab-dictation.user.js'
 const state = 'tab-dictation.live.v1'
 const changes = 'tab-dictation.hmr.v1'
-const isHub = location.origin + location.pathname === base + '/'
+const isHub = location.origin + location.pathname === base + '/' ||
+  (location.pathname === '/otoji/' && [location.origin+'/dictation',location.origin+'/dictation-dev'].includes(base)) /*__browser_home__*/
 let requested = false, current, socket, retry
 let wanted = GM_getValue(changes, '') || 'initial'
 let applied = ''
@@ -193,7 +194,7 @@ if (isHub) {
   const mark = () => {
     const data = document.documentElement.dataset
     data.tabDictationDev = '1'
-    data.tabDictationLoaderVersion = '1.4.1'
+    data.tabDictationLoaderVersion = '1.4.2'
     if (data.tabDictation === '1') document.dispatchEvent(new Event('tab-dictation:installed'))
     connect()
   }

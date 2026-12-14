@@ -4,7 +4,7 @@ import { App } from "./ui/App";
 import { MeshPanel } from "./ui/MeshPanel";
 import { GraphEditor } from "./ui/GraphEditor";
 import { Lobby } from "./ui/Lobby";
-import { isRoomCode } from "./lib/roomcode";
+import { isRoomCode, roomFromPath } from "./lib/roomcode";
 import { InstallPrompt } from "./ui/InstallPrompt";
 import { DirectConnect } from "./ui/DirectConnect";
 
@@ -12,7 +12,7 @@ if (import.meta.env.DEV) void import("./bench/zipformer-bench");
 
 const el = document.getElementById("root");
 const params = new URLSearchParams(location.search);
-const path = location.pathname.replace(/^\/+/, "");
+const path = roomFromPath(location.pathname);
 
 let view: React.ReactNode;
 if (params.has("direct")) {
@@ -26,7 +26,7 @@ if (params.has("direct")) {
 } else if (params.has("graph")) {
   view = <GraphEditor initialRoom={params.get("room") ?? undefined} federationDemo={params.has("federationDemo")} />;
 } else if (isRoomCode(path)) {
-  // Shareable join URL: otoji.org/kru-dfmq-atg
+  // Shareable join URL: otoji.org/graph/kru-dfmq-atg
   view = <GraphEditor initialRoom={path} />;
 } else if (location.hash.startsWith("#g=")) {
   // Shared-graph link (see lib/share-url.ts): expand it in the local editor.

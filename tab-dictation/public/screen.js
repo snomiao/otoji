@@ -1,5 +1,4 @@
-// Only move the two always-visible cards. Keep every editor, disclosure and
-// late-mounted vocabulary catalog in its original settings hierarchy.
+// Keep the microphone and log visible while navigating the settings.
 (() => {
   let dispose
   function mount({signal}) {
@@ -17,6 +16,51 @@
       main.before(card)
       return () => marker.replaceWith(card)
     })
+    // Relocate the live settings only for the lifetime of the modal. The
+    // userscript and microphone page retain their original nodes and listeners.
+    function bindDialog(id) {
+      const config = main.querySelector('#' + id + '-config')
+      const panel = main.querySelector('#' + id + '-settings')
+      const dialog = body.querySelector('#' + id + '-dialog')
+      if (!config || !panel || !dialog) return
+      let anchor
+      function restorePanel() {
+        if (dialog.open || !anchor) return
+        anchor.replaceWith(panel)
+        anchor = null
+        config.setAttribute('aria-expanded','false')
+      }
+      function closePanel() {
+        if (dialog.open) dialog.close()
+        restorePanel()
+      }
+      on(config,'click',() => {
+        if (dialog.open) return
+        restorePanel()
+        anchor = document.createComment(id + '-settings')
+        panel.before(anchor)
+        dialog.appendChild(panel)
+        try {
+          dialog.showModal()
+          dialog.scrollTop = 0
+          config.setAttribute('aria-expanded','true')
+        } catch {
+          restorePanel()
+          panel.scrollIntoView({block:'start'})
+        }
+      })
+      on(dialog.querySelector('#' + id + '-close'),'click',closePanel)
+      on(dialog,'close',restorePanel)
+      on(dialog,'click',event => {
+        if (event.target !== dialog) return
+        const rect = dialog.getBoundingClientRect()
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) closePanel()
+      })
+      restore.push(closePanel)
+    }
+    bindDialog('wake')
+    bindDialog('adapter')
     const nav = document.createElement('nav')
     nav.id = 'screen-nav'
     nav.setAttribute('aria-label','听写设置导航')

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { generateRoomCode, isRoomCode, joinUrl, ROOM_CODE_RE } from "../lib/roomcode";
+import { generateRoomCode, isRoomCode, joinUrl, roomFromPath, ROOM_CODE_RE } from "../lib/roomcode";
 
 describe("room codes (Google-Meet style)", () => {
   it("generates xxx-xxxx-xxx lowercase codes", () => {
@@ -16,7 +16,15 @@ describe("room codes (Google-Meet style)", () => {
     expect(isRoomCode("kru-dfmq-atg")).toBe(true); // legacy meet-style
     expect(isRoomCode("swift-otter-falcon")).toBe(true); // word-based
   });
+  it("strips the graph prefix without changing signaling room IDs", () => {
+    expect(roomFromPath("/graph/kru-dfmq-atg")).toBe("kru-dfmq-atg");
+    expect(roomFromPath("/graph/kru-dfmq-atg/")).toBe("kru-dfmq-atg");
+    expect(roomFromPath("/kru-dfmq-atg")).toBe("kru-dfmq-atg");
+    for (const path of ["/", "/graph/", "/graph/index.html", "/graph/room/child", "/editor/", "/dictation/"]) {
+      expect(roomFromPath(path)).toBe("");
+    }
+  });
   it("builds a path-style join URL", () => {
-    expect(joinUrl("kru-dfmq-atg", "https://otoji.org")).toBe("https://otoji.org/kru-dfmq-atg");
+    expect(joinUrl("kru-dfmq-atg", "https://otoji.org")).toBe("https://otoji.org/graph/kru-dfmq-atg");
   });
 });

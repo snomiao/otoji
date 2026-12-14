@@ -3,8 +3,8 @@ import { generateRoomCode } from "../lib/roomcode";
 import { getDeviceName, setDeviceName } from "../lib/device-id";
 import { JoinGate } from "./JoinGate";
 
-// Landing page ("/"): the shared JoinGate over a decorative voice graph. Joining
-// navigates to /<roomcode>, which main.tsx routes to the real GraphEditor (which
+// Landing page ("/graph/"): the shared JoinGate over a decorative voice graph. Joining
+// navigates to /graph/<roomcode>, which main.tsx routes to the real GraphEditor (which
 // then auto-joins, so there's no second "Join" step).
 
 export function Lobby() {
@@ -13,7 +13,7 @@ export function Lobby() {
 
   const go = () => {
     setDeviceName(name.trim() || "device");
-    location.href = `/${room.trim()}`;
+    location.href = `/graph/${room.trim()}`;
   };
 
   return (
@@ -28,7 +28,7 @@ export function Lobby() {
       footer={
         <>
           <button
-            onClick={() => { location.href = "/?local"; }}
+            onClick={() => { location.href = "/graph/?local"; }}
             style={{
               width: "100%",
               marginTop: 8,
@@ -44,7 +44,7 @@ export function Lobby() {
             ▶ Try it here (no room)
           </button>
           <div style={{ marginTop: 14, fontSize: 12, color: "#a0aec0", textAlign: "center" }}>
-            <a href="/?simple" style={{ color: "var(--otoji-gate-muted)" }}>or simple transcription →</a>
+            <a href="/graph/?simple" style={{ color: "var(--otoji-gate-muted)" }}>or simple transcription →</a>
           </div>
         </>
       }

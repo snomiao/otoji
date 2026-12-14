@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 import { dirname, join } from "node:path";
@@ -38,20 +38,41 @@ const copyEditor = {
 // stub, no npm wait) lives in ./rgui-alias.ts, shared with vitest.config.ts.
 const url = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
 
+// Nested graph routes share a shell. Keep filenames on the static asset path.
+const graphShell: Connect.NextHandleFunction = (req, _res, next) => {
+  const url = req.url ?? "";
+  const [path] = url.split("?", 1);
+  if (/^\/graph(?:\/[^.]*)?$/.test(path)) {
+    req.url = "/graph/index.html" + url.slice(path.length);
+  }
+  next();
+};
+
+const graphRoutes: Plugin = {
+  name: "graph-routes",
+  configureServer(server) { server.middlewares.use(graphShell); },
+  configurePreviewServer(server) { server.middlewares.use(graphShell); },
+};
+
 export default defineConfig({
   plugins: [
     react(),
     dropWasmAssets,
     copyEditor,
+    graphRoutes,
     dictationPages,
     VitePWA({
+      // Keep sw.js at the old URL so installed root workers can update.
+      // Only new /graph/ clients register this worker.
+      scope: "/graph/",
       registerType: "autoUpdate",
       injectRegister: "auto",
       manifest: {
         name: "otoji",
         short_name: "otoji",
         description: "realtime speech ⇄ text — wire mic → STT → translate → speech as a voice graph",
-        start_url: "/",
+        start_url: "/graph/",
+        scope: "/graph/",
         display: "standalone",
         theme_color: "#0d1117",
         background_color: "#0d1117",
@@ -66,9 +87,10 @@ export default defineConfig({
       },
       workbox: {
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
-        navigateFallback: "/index.html",
+        navigateFallback: "/graph/index.html",
+        navigateFallbackAllowlist: [/^\/graph(?:\/|\?|$)/],
         navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
-        globIgnores: ["editor/**", "dictation/**"], // Standalone pages load their own assets.
+        globIgnores: ["index.html", "editor/**", "dictation/**"], // Standalone pages load their own assets.
         // NOTE: no huggingface.co route here on purpose — HF `resolve` URLs
         // 302 to cdn-lfs, and a CacheFirst replay of a redirected response
         // makes the SECOND fetch throw "Failed to fetch" (hit live). Model
@@ -100,7 +122,7 @@ export default defineConfig({
   // rgui source lives outside web/ (submodule / sibling worktree); let the dev
   // server read it.
   server: { fs: { allow: [url("."), url("../packages/voiceprint-web/src"), dirname(rguiAlias)] } },
-  build: { outDir: "dist", sourcemap: true },
+  build: { outDir: "dist", sourcemap: true, rollupOptions: { input: url("./graph/index.html") } },
   test: {
     environment: "jsdom",
     globals: true,

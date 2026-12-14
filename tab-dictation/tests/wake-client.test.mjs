@@ -5,19 +5,20 @@ import {runInNewContext} from 'node:vm'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
-function fixture() {
-  let i = 0, live = {wake:true,key:'s',at:100}
+function fixture({wakeSend=false}={}) {
+  let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)
   function make(local,tabId) {
     const doc = new EventTarget(), ui = {end:{value:'完毕'},bindings:{},status:{},clear:{}}
-    doc.getElementById = name=>ui[name.slice(5)]
+    doc.getElementById = name=>ui[name.startsWith('wake-') ? name.slice(5) : name]
     const win = {}
     win.top = win
     doc.hasFocus = ()=>tabId==='first'
     ui.chat = {children:[],append(el){this.children.push(el)},replaceChildren(){this.children=[]}}
     doc.createElement = ()=>({append(...children){this.children=children}})
     ui.name = {value:'Otoji'}
+    ui.send = {checked:wakeSend}
     ui.cues = []
     doc.addEventListener('tab-dictation:cue',e=>ui.cues.push(e.detail))
     const location = {href:'https://example.test/edit'}
@@ -26,7 +27,10 @@ function fixture() {
     const slice = {id:'target',group:{el}}
     const context = {
       document:doc,location,clearTimeout,CustomEvent,window:win,
-      setTimeout(fn,ms){ const t=setTimeout(fn,ms); t.unref(); return t },
+      setTimeout(fn,ms) {
+        if (wakeSend && ms <= 180) return queueMicrotask(fn)
+        const t=setTimeout(fn,ms); t.unref(); return t
+      },
       GM_addValueChangeListener(k,fn) {
         if (!listeners.has(k)) listeners.set(k,[])
         listeners.get(k).push(fn)
@@ -36,6 +40,7 @@ function fixture() {
       GM_deleteValue:k=>store.delete(k)
     }
     const sync = runInNewContext(source+'\ninstallWake',context)({
+      sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
       local,tabId,id,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
@@ -103,7 +108,7 @@ test('framed commands bind the focused field, report in chat and route a draft o
   await sleep(15)
   assert.equal(first.el.value,'draft明天见')
   assert.equal(second.el.value,'draft')
-  assert.deepEqual(hub.ui.cues,['command','route','command'])
+  assert.deepEqual(hub.ui.cues,['command','route','named','command'])
   assert.equal(hub.ui.chat.children.length,2)
   assert.match(hub.ui.chat.children[1].children[1].textContent,/tata/)
   assert.doesNotMatch(sent.join(''),/tata|明天见/i)
@@ -124,7 +129,7 @@ test('selection command reaches only the focused document and handles no editor'
     assert.equal(first.ui.read,true)
   }
   assert.equal(second.ui.read,undefined)
-  assert.equal(hub.ui.status.textContent,'已绑定选区朗读')
+  assert.equal(hub.ui.status.textContent,'请确认朗读区域')
 })
 
 test('unfinished, stale, unknown and private commands do not write or execute',async()=>{
@@ -193,4 +198,131 @@ test('panel rejects unsafe or changed targets, pending commands and inactive ses
   disable()
   assert.deepEqual([...await manage('list')],[])
   await assert.rejects(manage('bind','小花',first.el),/开启/)
+})
+
+test('4a interrupts unfinished 4b messages even when ASR joins or splits the command head',async()=>{
+  for (const lines of [
+    ['小林，未说完','小音小音，列表，完毕'],
+    ['小林，未说完','还有内容，小音、小音，列表，完畢'],
+    ['小林，未说完，小音小音，列表，完毕'],
+    ['小林，未说完，小音。','小音，列表，完毕'],
+    ['小林 unfinished','Otoji Otoji list over'],
+    ['小林 unfinished','more text. Otoji Otoji list over'],
+    ['小林 unfinished Otoji,','Otoji list','over'],
+    ['小林，小林，未说完','Buddy Buddy list over']
+  ]) {
+    const {hub,first,log}=fixture()
+    hub.ui.name.value='Buddy'
+    await first.sync.manage('bind','小林',first.el)
+    log([...lines,'over','完毕'])
+    await sleep(5)
+    assert.equal(first.el.value,'draft',lines.join('/'))
+    assert.equal(hub.ui.chat.children.length,1)
+    assert.match(hub.ui.status.textContent,/已绑定：小林/)
+    assert.equal(hub.ui.cues.at(-1),'command')
+    // The interrupted draft is discarded. A genuinely new route still works.
+    log(['小林，新的消息完毕'],{start:2})
+    await sleep(5)
+    assert.equal(first.el.value,'draft新的消息')
+  }
+})
+
+test('a split command cannot cross focus intervals or fall back to named delivery',async()=>{
+  const {hub,first,log}=fixture()
+  await first.sync.manage('bind','小林',first.el)
+  log(['小林，未说完，小音'])
+  log(['小音，解绑小林完毕','完毕'],{start:2})
+  await sleep(5)
+  assert.equal(first.el.value,'draft')
+  assert.equal(hub.ui.bindings.textContent,'小林')
+  assert.match(hub.ui.status.textContent,/已取消命令/)
+})
+
+test('an unrecognized command consumes the named draft, a single quoted wake word remains content',async()=>{
+  const {hub,first,log}=fixture()
+  await first.sync.manage('bind','小林',first.el)
+  log(['小林 未说完','更多 Otoji Otoji unknown over','完毕'])
+  await sleep(5)
+  assert.equal(first.el.value,'draft')
+  assert.match(hub.ui.status.textContent,/不支持/)
+  log(['小林 Otoji is here over'],{start:2})
+  await sleep(5)
+  assert.equal(first.el.value,'draftOtoji is here')
+})
+
+test('named cues distinguish a confirmed send from a draft, uncertain click or refused delivery',async()=>{
+  for (const outcome of ['sent','draft','uncertain','refused']) {
+    const {hub,first,log}=fixture({wakeSend:true})
+    first.el.value=''
+    await first.sync.manage('bind','工作',first.el)
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    if (outcome==='refused') first.el.private=true
+    if (outcome!=='draft') first.ui.button={click(){
+      if (outcome==='sent') first.el.value=''
+    }}
+    log(['工作 工作 明天见 over'])
+    log(['工作 工作 明天见 over'])
+    await new Promise(resolve=>setImmediate(resolve))
+    const completed=outcome==='sent'?['named','send']:outcome==='draft'?['named']:[]
+    assert.deepEqual(hub.ui.cues,['route',...completed],outcome)
+    assert.equal(first.el.value,['sent','refused'].includes(outcome)?'':'明天见',outcome)
+  }
+})
+
+test('4a feedback is independent, fixed and never repeats a private command', async()=>{
+  const {hub,log}=fixture()
+  const feedback=[]
+  hub.doc.addEventListener('tab-dictation:command-confirm',e=>feedback.push(e.detail))
+  hub.ui['command-input']={checked:true}
+  hub.ui['command-echo']={checked:false}
+  hub.ui['command-speak']={checked:true}
+  log(['小音小音绑定输入框海风'])
+  await sleep(5)
+  assert.deepEqual(feedback,[])
+  log(['小音小音绑定输入框海风','完毕'])
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'海风')
+  assert.deepEqual(feedback,['指令已处理'])
+  assert.equal(hub.ui.chat.children.length,0)
+  hub.ui['command-echo'].checked=true
+  hub.ui['command-speak'].checked=false
+  log(['Otoji Otoji list over'],{start:2})
+  await sleep(5)
+  assert.equal(hub.ui.chat.children.length,1)
+  assert.deepEqual(feedback,['指令已处理'])
+})
+
+test('disabled 4a still preempts 4b without executing or exposing the reserved phrase', async()=>{
+  const {hub,log,first}=fixture()
+  await first.sync.manage('bind','工作',first.el)
+  hub.ui['command-input']={checked:false}
+  hub.ui['named-input']={checked:true}
+  log(['工作未说完','小音小音解绑工作完毕','完毕','解绑唤醒词工作'])
+  await sleep(5)
+  assert.equal(hub.ui.chat.children.length,0)
+  assert.equal(hub.ui.bindings.textContent,'工作')
+  assert.equal(first.el.value,'draft')
+  log(['工作明天见完毕'],{start:2})
+  await sleep(5)
+  assert.equal(first.el.value,'draft明天见')
+})
+
+test('4b delivery and sending switches cannot be bypassed by a bound name',async()=>{
+  const {hub,log,first}=fixture({wakeSend:true})
+  first.el.value=''
+  first.ui.button={click(){assert.fail('send is disabled')}}
+  hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+  hub.ui['named-input']={checked:false}
+  hub.ui['named-send']={checked:false}
+  log(['小音小音绑定工作完毕','工作单句完毕'])
+  await sleep(5)
+  assert.equal(hub.ui.bindings.textContent,'工作')
+  assert.equal(first.el.value,'')
+  hub.ui['named-input'].checked=true
+  log(['工作 工作 双呼 over'],{start:2})
+  await sleep(5)
+  assert.equal(first.el.value,'')
+  log(['工作允许写入完毕'],{start:3})
+  await sleep(5)
+  assert.equal(first.el.value,'允许写入')
 })

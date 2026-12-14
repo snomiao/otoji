@@ -34,6 +34,19 @@ function fixture() {
     const document = new EventTarget(), window = new EventTarget()
     window.top = window
     const page = {document,owner,menus:[],messages:[],scans:[],queries:0}
+    document.getSelection = ()=>null
+    document.documentElement = {appendChild(el){page.picker=el}}
+    document.createElement = tag=>{
+      const listeners = {}
+      return {tag,style:{},children:[],setAttribute(){},
+        appendChild(el){this.children.push(el)},
+        attachShadow(){return this},
+        addEventListener(type,fn){listeners[type]=fn},
+        click(){if(!this.disabled)listeners.click?.({isTrusted:true,stopPropagation(){}})},
+        remove(){page.picker=null}}
+    }
+    page.buttons=()=>page.picker.children.at(-1).children.filter(el=>el.tag==='button')
+    page.confirm=()=>page.buttons().find(el=>el.id==='td-confirm-reading').click()
     document.querySelector = css => { page.queries++; return css === '#feed' ? page.feed : null }
     document.addEventListener('tab-dictation:read',e=>page.messages.push(JSON.parse(e.detail)))
     const api = runInNewContext(cryptoHelpers + '\n' + src + '\n;({installReading,seal,keyFor,openBox})',{
@@ -121,16 +134,18 @@ test('only the selected range is read and a non-owner cannot enable monitoring',
   assert.doesNotMatch(JSON.stringify(writes),/these words/)
 })
 
-test('voice binding requires a focused page and a small nonprivate selection, reads it and follows updates', async()=>{
+test('binding highlights a public region but announces only changes after explicit confirmation', async()=>{
   const {tab,key,writes,state} = fixture()
   const hub = tab(true,'https://hub.example',key), page = tab(false)
   assert.equal(hub.sync.bindSelection, undefined)
   const bind = page.sync.bindSelection
   const doc = page.document
   doc.hasFocus = () => true
-  const root = page.feed = Object.assign(element('Other text. Read me'),{id:'feed'})
+  const root = page.feed = Object.assign(element('Other text. Read me'),{id:'feed',
+    getBoundingClientRect(){return {left:10,top:20,width:150,height:50,bottom:70}}})
   const text = root.childNodes[0]
-  let selection = {rangeCount:1,isCollapsed:false,getRangeAt:()=>({
+  text.getRootNode=()=>doc
+  const selection = {rangeCount:1,isCollapsed:true,getRangeAt:()=>( {
     commonAncestorContainer:text,startContainer:text,endContainer:text,startOffset:12,endOffset:19,
     intersectsNode:()=>true
   })}
@@ -138,33 +153,63 @@ test('voice binding requires a focused page and a small nonprivate selection, re
   assert.equal(bind(),false)
   hub.configure([{...rule,selector:'#unmatched'}])
   await until(()=>page.mutate)
-  for (const property of ['private','hidden','broad']) {
-    root[property] = true
-    assert.equal(bind(),false)
-    root[property] = false
-  }
   doc.hasFocus = () => false
   assert.equal(bind(),false)
   doc.hasFocus = () => true
-  selection.isCollapsed = true
-  assert.equal(bind(),false)
-  selection.isCollapsed = false
-  root.childNodes.push(Object.assign(element('hidden'),{private:true}))
-  assert.equal(bind(),false)
-  root.childNodes.pop()
   assert.equal(bind(),true)
-  await until(()=>hub.messages.length)
-  assert.equal(hub.messages[0].text,'Read me')
+  assert.ok(page.picker)
+  const disabled=()=>page.buttons().find(el=>el.id==='td-confirm-reading').disabled
+  assert.ok(disabled())
+  selection.isCollapsed=false
+  for(const property of ['private','hidden','broad']){
+    root[property]=true
+    doc.dispatchEvent(new Event('selectionchange'))
+    assert.ok(disabled())
+    root[property]=false
+  }
+  doc.dispatchEvent(new Event('selectionchange'))
+  assert.equal(disabled(),false)
+  assert.equal(page.picker.children[0].style.width,'150px')
+  const parent=Object.assign(element(root),{contains:n=>n===root||n===text,
+    getBoundingClientRect(){return {left:0,top:20,width:350,height:50,bottom:70}}})
+  root.parentNode=parent
+  parent.contains=n=>n===parent||n===root||n===text
+  text.parentNode=root
+  root.contains=n=>n===root||n===text
+  doc.dispatchEvent(new Event('selectionchange'))
+  page.buttons().find(el=>el.textContent==='扩大').click()
+  assert.equal(page.picker.children[0].style.width,'350px')
+  page.buttons().find(el=>el.textContent==='缩小').click()
+  assert.equal(page.picker.children[0].style.width,'150px')
+  assert.equal(hub.messages.length,0)
+  page.confirm()
+  assert.equal(page.picker,null)
+  assert.equal(hub.messages.length,0)
   page.feed = element('Other text. Read me now')
   page.mutate()
   page.scans.shift()()
-  await until(()=>hub.messages.length===2)
-  assert.equal(hub.messages[1].text,'now')
+  await until(()=>hub.messages.length===1)
+  assert.equal(hub.messages[0].text,'now')
   assert.doesNotMatch(JSON.stringify(writes),/Other text|Read me|feed/)
-  selection = null
-  assert.equal(bind(),false)
   state.key=''
   assert.equal(bind(),false)
+})
+
+test('old rows, my own recent messages and protected descendants stay silent', async()=>{
+  const {tab,key,writes} = fixture()
+  const hub=tab(true,'https://hub.example',key), page=tab(false)
+  const row=t=>Object.assign(element(t),{localName:'div'})
+  page.feed=element(row('Old.'),row('Visible.'))
+  hub.configure([{...rule,initial:false}])
+  await until(()=>page.mutate)
+  page.sync.remember('My own words!')
+  page.feed=element(row('Visible.'),row('My own words。'),row('Their reply!'),
+    Object.assign(row('protected'),{private:true}))
+  page.mutate()
+  page.scans.shift()()
+  await until(()=>hub.messages.length===1)
+  assert.equal(hub.messages[0].text,'Their reply!')
+  assert.doesNotMatch(JSON.stringify(writes),/My own|Their reply|protected/)
 })
 
 test('panel pause and pick observe the active reading session', async()=>{
@@ -182,12 +227,9 @@ test('panel pause and pick observe the active reading session', async()=>{
   assert.equal(setPaused(false),true)
   assert.equal(paused(),false)
   assert.ok(page.mutate)
-  let tip
-  page.document.createElement = ()=>({style:{},setAttribute(){},remove(){tip=null}})
-  page.document.documentElement = {appendChild(el){tip=el}}
   assert.equal(pick(),true)
-  assert.ok(tip)
+  assert.ok(page.picker)
   hub.configure([],false)
-  await until(()=>!tip)
+  await until(()=>!page.picker)
   assert.equal(pick(),false)
 })

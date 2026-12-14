@@ -147,7 +147,8 @@ try {
       let pillRoot
       Element.prototype.attachShadow=function(options){
         const root=attach.call(this,options)
-        if(this.hasAttribute('data-otoji-panel')) f.panel=root
+        if(this.hasAttribute('data-otoji-reading-picker')) f.picker=root
+        else if(this.hasAttribute('data-otoji-panel')) f.panel=root
         else if(this.ownerDocument===document) pillRoot=root
         return root
       }
@@ -156,6 +157,7 @@ try {
       hub.dispatchEvent(new CustomEvent('tab-dictation:reading-config',{detail:JSON.stringify({enabled:true,rules:[]})}))
       const p = document.createElement('p')
       p.textContent='Sample reading area'
+      f.feed=p
       document.body.append(p)
       const range=document.createRange()
       range.selectNodeContents(p)
@@ -500,9 +502,18 @@ try {
   const coords=await page.evaluate(()=>window.fixture.point('#td-bind-selection'))
   await page.mouse.move(...coords,{steps:8})
   await page.mouse.click(...coords)
-  await wait(()=>window.fixture.read==='Sample reading area')
+  await wait(()=>window.fixture.picker?.querySelector('#td-confirm-reading')?.disabled===false)
+  const confirm=await page.evaluate(()=>{
+    const box=window.fixture.picker.querySelector('#td-confirm-reading').getBoundingClientRect()
+    return [box.x+box.width/2,box.y+box.height/2]
+  })
+  assert.equal(await page.evaluate(()=>window.fixture.read),undefined)
+  await page.mouse.click(...confirm)
+  await wait(()=>!document.querySelector('[data-otoji-reading-picker]'))
   assert.equal(await page.evaluate(()=>getSelection().toString()),'Sample reading area')
-  console.log('Selection-only pill bound a reading region and retained the selected text')
+  await page.evaluate(()=>window.fixture.feed.append(' Only new sentences.'))
+  await wait(()=>window.fixture.read==='Only new sentences.')
+  console.log('Explicit confirmation preserved the selection and spoke only new messages')
   for(const [side,x] of [['left',1],['right',999]]){
     const p=await page.evaluate(()=>window.fixture.point('#td-pill'))
     await page.mouse.move(...p)

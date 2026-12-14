@@ -163,7 +163,7 @@ test('picker requires confirmation and automatic messages match the exact site a
   h.get('origin').value = origin
   submit()
   const [rule]=h.config.rules
-  assert.equal(rule.initial,true)
+  assert.equal(rule.initial,false)
   const data={origin,id:rule.id,text:'private words'}
   h.emit('read',{...data,origin:origin+'.invalid'})
   h.emit('read',{...data,id:'nope'})

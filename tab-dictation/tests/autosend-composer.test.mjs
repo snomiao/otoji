@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm'
 
 const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
 const sensitive = client.match(/^[ \t]*const sensitive = .+$/m)?.[0]
-const resolver = client.match(/^([ \t]*)function sendControl\(el,routed = false\) \{[\s\S]*?^\1\}/m)?.[0]
+const resolver = client.match(/^([ \t]*)function sendControl\(el,routed = false,inspect = false\) \{[\s\S]*?^\1\}/m)?.[0]
 assert.ok(sensitive && resolver, 'client.user.js must define sensitive and sendControl(el)')
 
 function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send'} = {}) {

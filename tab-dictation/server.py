@@ -114,6 +114,8 @@ class Resources:
 ORIGIN = f"http://{HOST}:{PORT}"
 PUBLIC = {
     "/": ("index.html", "text/html"),
+    "/latency.js": ("latency.js", "text/javascript"),
+    "/locations.js": ("locations.js", "text/javascript"),
     "/identity.js": ("identity.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/meter.js": ("meter.js", "text/javascript"),

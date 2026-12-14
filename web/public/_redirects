@@ -1,8 +1,7 @@
-# SPA fallback: serve the app for room paths like /kru-dfmq-atg.
-# Real static assets are served first; /signal/* is a Workers route (takes
-# precedence over Pages), so it is unaffected.
-# The Patchbay editor lives at /editor/ (copied in by vite.config.ts); its files load
-# relative to that folder, so the bare path gets its slash.
-/editor  /editor/  301
-/dictation  /dictation/  301
-/*  /index.html  200
+# Static assets take precedence over rewrites. /signal/* belongs to the Worker.
+/editor      /editor/           301
+/dictation   /dictation/        301
+/graph       /graph/            301
+/graph/*     /graph/index.html  200
+# Old top-level room links are canonicalized by graph/legacy.js on first load.
+/*           /index.html        200

@@ -1,4 +1,4 @@
-﻿import {test} from 'node:test'
+import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
@@ -17,7 +17,7 @@ function editor(store = new Map()) {
     if (!fields.has(name)) fields.set(name,element('input'))
     return fields.get(name)
   }
-  runInNewContext(source, {document:{createElement:element},location:{pathname:'/dictation/'},
+  runInNewContext(source, {inBrowser:false,document:{createElement:element},location:{pathname:'/dictation/'},
     localStorage:{getItem:key=>store.get(key),setItem:(key,val)=>store.set(key,val)},
     $,listen:(el,name,fn)=>{el[name]=fn},URL,TextEncoder,Event})
   const field = id => $('adapter-'+id)

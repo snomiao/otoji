@@ -42,6 +42,7 @@ test("development dashboard uses a raw bridge and a loopback-only loader", async
   const redirect = await get("/dictation?test=1");
   assert.equal(redirect.statusCode, 301);
   assert.equal(redirect.headers.Location, "/dictation/?test=1");
+  assert.ok((await get("/")).body.includes('<base href="/dictation/">'));
   const { body } = await get("/dictation/");
   for (const marker of ['data-browser="true"', 'data-dev="true"', 'src="./dictation.hot.js"']) {
     assert.ok(body.includes(marker));
@@ -133,12 +134,19 @@ test("production emits only the static allowlist, with no development grants or 
   await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
   assert.deepEqual(Object.keys(assets).sort(), [
     "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
-    "dictation/identity.js", "dictation/index.html", "dictation/install.js", "dictation/manifest.webmanifest", "dictation/meter.js",
+    "dictation/identity.js", "dictation/index.html", "dictation/install.js", "dictation/latency.js", "dictation/locations.js", "dictation/manifest.webmanifest", "dictation/meter.js",
     "dictation/ort-wasm-simd-threaded.mjs", "dictation/ort-wasm-simd-threaded.wasm",
-    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/speaker-worker.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/speaker-api.js", "dictation/speaker-worker.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "index.html",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
+  assert.ok(assets["index.html"].includes('<base href="/dictation/">'));
+  assert.ok(assets["index.html"].includes('href="/graph/"'));
+  assert.ok(assets["index.html"].includes('src="/graph/legacy.js"'));
+  assert.ok(assets["index.html"].includes('data-browser="true"'));
+  assert.match(page, /id="speaker-model"[\s\S]*?id="speaker-record"[\s\S]*?aria-controls="speaker-dialog"/);
+  assert.match(page, /id="provider-consent" autocomplete="off">/);
   const stages = ["wake-filter","asr-enabled","speaker-filter","polish-enabled","polish-range","auto-input","local-polish"];
   let previous = -1;
   for (const id of stages) {

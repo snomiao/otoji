@@ -1,6 +1,6 @@
 // Human-memorizable, word-based room codes: three lowercase words, e.g.
 // "swift-otter-falcon". Embedded directly in the shareable path URL
-// (otoji.org/<code>). The regex also accepts the older Meet-style letter codes.
+// (otoji.org/graph/<code>). The regex also accepts the older Meet-style letter codes.
 
 import { ADJECTIVES, ANIMALS, pickWord } from "./words";
 
@@ -26,7 +26,13 @@ export function isRoomCode(s: string): boolean {
   return ROOM_CODE_RE.test(s);
 }
 
-/** Shareable join URL for a room code, e.g. https://otoji.org/kru-dfmq-atg */
+/** Shareable join URL for a room code, e.g. https://otoji.org/graph/kru-dfmq-atg */
 export function joinUrl(code: string, origin: string): string {
-  return `${origin}/${code}`;
+  return `${origin}/graph/${code}`;
+}
+
+/** Keep the route prefix out of signaling keys and terminal bridge commands. */
+export function roomFromPath(path: string): string {
+  const room = path.replace(/^\/graph(?:\/|$)/, "").replace(/^\/+|\/+$/g, "");
+  return isRoomCode(room) ? room : "";
 }

@@ -1,5 +1,5 @@
 // Browser-only backend for the same 20 ms capture and focus protocol as server.py.
-// All session state lives in this document. Audio is transferred only to its worker.
+// Sessions stay in this document. Only explicit API mode uploads eligible final audio.
 (() => {
   'use strict'
   const RATE = 16000
@@ -112,6 +112,7 @@
       this.start = this.at = start
       this.cursor = cursor
       this.limit = Infinity
+      this.privateUntil = 0
       this.released = this.closed = false
       this.version = this.jobs = 0
       this.results = []
@@ -166,6 +167,8 @@
       let energy = 0
       for (const v of samples) energy += v * v
       const voiced = energy > .012 ** 2 * samples.length
+      if (!this.length) this.sampleStart = left
+      this.sampleEnd = left + samples.length
       this.chunks.push(samples)
       this.length += samples.length
       // Frame offsets are epoch sample positions, including a clipped first
@@ -175,7 +178,11 @@
         this.speechEnd = Math.round((left + samples.length) / PER_MS)
       }
       if (!this.live) {
-        while (this.length > RATE * .30) this.length -= this.chunks.shift().length
+        while (this.length > RATE * .30) {
+          const removed = this.chunks.shift().length
+          this.length -= removed
+          this.sampleStart += removed
+        }
         this.voiced = voiced ? this.voiced + samples.length : 0
         if (this.voiced < RATE * .04) return
         this.live = true
@@ -185,7 +192,7 @@
       this.silent = voiced ? 0 : this.silent + samples.length
       if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
         this.finish(queue)
-      } else if (!queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
+      } else if (!queue.remote && !queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
         this.nextDraft = this.length + RATE * .6
         queue.push(this, false)
       }
@@ -252,6 +259,8 @@
   class Queue {
     constructor(worker, speaker, emit) {
       this.worker = worker
+      this.remoteSpeaker = speaker?.remote === true
+      this.remote = worker.remote === true || this.remoteSpeaker
       this.speaker = speaker
       this.emit = emit
       this.endpointSamples = 200 * PER_MS
@@ -271,6 +280,11 @@
     }
 
     dispose() {
+      if (this.remote) {
+        clearTimeout(this.hold)
+        this.busy = null
+        this.waiting.length = 0
+      }
       if (!this.speaker) return
       clearTimeout(this.timeout)
       this.speaker.removeEventListener('message',this.onVerification)
@@ -281,7 +295,9 @@
     }
 
     push(target, final) {
-      if (this.waiting.length >= 8) throw new Error('本地识别队列已满，请重新开启麦克风。')
+      if (this.remote && (!final || target.orphan || target.blocked ||
+          !target.meta.field || !target.meta.tab || !target.meta.page)) return
+      if (this.waiting.length >= 8) throw new Error('识别队列已满，请重新开启麦克风。')
       // Keep the full target buffer intact for final correction. Copy from
       // the tail, including only the needed suffix of the boundary frame.
       const length = final ? target.length : Math.min(target.length, PREVIEW_SAMPLES)
@@ -298,35 +314,70 @@
       // Freeze the voiced range with its PCM so a delayed result cannot
       // acquire timing from the following sentence on the same target.
       const speech = {start:target.speechStart, end:target.speechEnd}
-      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words })
+      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words, start:target.sampleStart, end:target.sampleEnd })
       this.next()
     }
 
     next() {
       if (this.busy || !this.waiting.length) return
       this.busy = this.waiting.shift()
-      const { samples, final } = this.busy
-      if (this.speaker) {
-        // Clone before transferring the ASR buffer. Both workers receive the
-        // same complete utterance, never a preview or a later focus interval.
-        const id = this.busy.verification = ++verificationId
-        const copy = samples.slice()
-        this.timeout = setTimeout(() => this.decide(id,false),8000)
-        try { this.speaker.postMessage({type:'verify',id,samples:copy},[copy.buffer]) }
-        catch { this.decide(id,false) }
-        if (!this.busy) return
+      if (this.speaker && !this.remoteSpeaker) {
+        this.verify()
+        if (this.remote || !this.busy) return
+      }
+      this.decode()
+    }
+
+    verify() {
+      // Both workers receive the same final utterance. Keep the original
+      // available for ASR until the verifier has approved this exact job.
+      const id = this.busy.verification = ++verificationId
+      const copy = this.busy.samples.slice()
+      this.timeout = setTimeout(() => this.decide(id,false),8000)
+      try { this.speaker.postMessage({type:'verify',id,samples:copy},[copy.buffer]) }
+      catch { this.decide(id,false) }
+    }
+
+    decode() {
+      const job = this.busy
+      const {samples,final,target,end} = job
+      if (this.remote) {
+        // A delayed focus change can shorten a previously confirmed interval.
+        // Wait through the same grace period used for local gap recovery and
+        // reject the whole job if its trailing samples lost assignment.
+        const wait = Math.ceil(end / PER_MS) + RECLAIM - Date.now()
+        if (wait > 0) {
+          this.hold = setTimeout(() => { if (this.busy === job) this.decode() },wait)
+          return
+        }
+        if (target.discarded || target.blocked || ['cancelled','edited'].includes(target.reason) ||
+            job.start < target.privateUntil || end > Math.min(target.at,target.limit) * PER_MS) {
+          samples.fill(0)
+          target.jobs--
+          this.busy = null
+          return this.next()
+        }
+        // A remote verifier is itself an upload, even with local ASR. On
+        // approval recheck masks against the same absolute deadline.
+        if (this.remoteSpeaker && job.allowed !== true) return this.verify()
       }
       this.worker.postMessage({ type:'decode', id:++this.id, samples, final }, [samples.buffer])
     }
 
     decide(id,ok) {
       const job = this.busy
-      if (!job || id !== job.verification || job.allowed !== undefined) return
+      if (!job || job.verification === undefined || id !== job.verification || job.allowed !== undefined) return
       clearTimeout(this.timeout)
       job.allowed = ok
       if (!ok) delete job.text
       this.emit({type:'speaker',ok})
-      if (this.busy === job && job.decoded) this.complete()
+      if (this.busy !== job) return
+      if (this.remote) {
+        if (ok) return this.decode()
+        job.samples.fill(0)
+        return this.complete()
+      }
+      if (job.decoded) this.complete()
     }
 
     result({ id, text }) {
@@ -425,6 +476,15 @@
           start > at || at > now + 60) return { status:410 }
       this.expire(now)
       let target = this.targets.get(key)
+      if (this.queue.remote && (mode || target?.blocked)) {
+        // A protected release may overtake a regular target or arrive after
+        // both adjacent destinations. Check the entire PCM, including pre-roll.
+        for (const old of this.targets.values()) {
+          if (old.blocked) continue
+          if (old.start <= start) old.limit = Math.min(old.limit,start)
+          else if (old.start < at) old.privateUntil = Math.max(old.privateUntil || 0,at * PER_MS)
+        }
+      }
       if (!target) {
         // A release can outrun the first heartbeat on the other mailbox. A
         // late protected interval still masks the pending log, never the new
@@ -588,6 +648,7 @@
     }
 
     logOnly(frame, left, right) {
+      if (this.queue.remote) return
       if (this.orphan && this.orphan.cursor !== left) this.closeOrphan()
       const t = this.orphan ??= new Target(Math.floor(left / PER_MS), left,
         'no-target-' + ++this.orphanId, this.emit)
@@ -663,11 +724,82 @@
     return startWorker(progress, signal, 'lite')
   }
 
-  function startWorker(progress, signal, mode) {
+  function wave(samples) {
+    const bytes = new ArrayBuffer(44 + samples.length * 2)
+    const view = new DataView(bytes)
+    const tag = (offset,text) => {
+      for (let i = 0; i < text.length; i++) view.setUint8(offset+i,text.charCodeAt(i))
+    }
+    tag(0,'RIFF')
+    view.setUint32(4,bytes.byteLength-8,true)
+    tag(8,'WAVEfmt ')
+    view.setUint32(16,16,true)
+    view.setUint16(20,1,true) // PCM
+    view.setUint16(22,1,true)
+    view.setUint32(24,RATE,true)
+    view.setUint32(28,RATE*2,true)
+    view.setUint16(32,2,true)
+    view.setUint16(34,16,true)
+    tag(36,'data')
+    view.setUint32(40,samples.length*2,true)
+    // These samples came from signed 16-bit capture packets.
+    for (let i=0; i<samples.length; i++) view.setInt16(44+i*2,samples[i]*32768,true)
+    return new Blob([bytes],{type:'audio/wav'})
+  }
+
+  // Adapts only the decoder protocol. Credentials stay in this document.
+  // No request is made during preparation, including provider discovery.
+  async function prepareApi({endpoint,token,model} = {}, signal) {
+    let url
+    try { url = new URL(endpoint) } catch { /* report a fixed message below */ }
+    if (typeof endpoint !== 'string' || !/^https:\/\/[^/?#@]+(?:\/[^?#]*)?$/i.test(endpoint) ||
+        /[\s\\\u0000-\u001f]/u.test(endpoint) || url?.protocol !== 'https:' || url.username ||
+        url.password || !url.pathname.endsWith('/audio/transcriptions') ||
+        typeof token !== 'string' || !/^[!-~]{1,4096}$/.test(token) ||
+        typeof model !== 'string' || !/^[!-~]{1,256}$/.test(model))
+      throw new Error('请检查 HTTPS 转写地址、模型名称和密钥。')
+    const controller = new AbortController()
+    const api = {
+      remote:true,
+      terminate() {
+        token = ''
+        controller.abort()
+      },
+      async postMessage({type,id,samples,final}) {
+        if (controller.signal.aborted) return
+        if (type === 'prepare') return this.onmessage({data:{type:'ready'}})
+        if (type !== 'decode' || !final) return
+        try {
+          const form = new FormData()
+          form.append('model',model)
+          form.append('file',wave(samples),'audio.wav')
+          samples.fill(0)
+          const response = await fetch(url.href,{
+            method:'POST', body:form, headers:{Authorization:'Bearer '+token},
+            mode:'cors', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+            cache:'no-store', signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])
+          })
+          if (!response.ok || response.redirected) throw new Error()
+          const result = await response.json()
+          if (typeof result?.text !== 'string' || result.text.length > 8192) throw new Error()
+          if (!controller.signal.aborted)
+            this.onmessage?.({data:{type:'result',id,text:result.text.trim()}})
+        } catch {
+          // A failed upload may still have been processed or billed. No retry
+          // and no provider body, URL, thrown error or credential in diagnostics.
+          if (!controller.signal.aborted)
+            this.onmessage?.({data:{type:'error',message:'语音转写 API 请求失败，请检查授权、网络和跨域设置。'}})
+        }
+      }
+    }
+    return startWorker(()=>{},signal,'api',api)
+  }
+
+  function startWorker(progress, signal, mode, api) {
     return new Promise((resolve, reject) => {
       const aborted = () => new DOMException('录音已取消', 'AbortError')
       if (signal?.aborted) return reject(aborted())
-      const worker = new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
+      const worker = api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
       let ready = false, stopped = false, socket, timeline, lastStatus = 0
 
       // Report pressure changes without interrupting an active recording.
@@ -780,5 +912,5 @@
     })
   }
 
-  globalThis.TabDictationBrowser = { prepare }
+  globalThis.TabDictationBrowser = { prepare, prepareApi }
 })()
