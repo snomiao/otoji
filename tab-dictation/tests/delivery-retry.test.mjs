@@ -304,7 +304,7 @@ function withInputSwitch() {
   const e = f.env
   Object.assign(e, {
     validUntil:e.now()+15000, sendDelay:1500, level:1, autoSend:false,
-    remoteNonce:'', syncWake:null, syncReading:null, refreshFocus(){}, scope:'site', topK:128,
+    remoteNonce:'', syncWake:null, syncReading:null, refreshFocus(){}, scope:'site', topK:128, wordWeights:'320210110', defaultWeights:'320210110',
     document:{hidden:false,hasFocus:()=>true}, delayMs:()=>1500,
     suppression:el=>el?.private ? 'sensitive' : ''
   })

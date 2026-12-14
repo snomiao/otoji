@@ -419,6 +419,7 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const wordWeights = Array.from('320210110', Number)
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
     const micKey='otoji.mic.reload.v1:'+location.pathname
@@ -1202,7 +1203,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
-          autoInput:writing() || !!wake?.checked, focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
+          autoInput:writing() || !!wake?.checked, focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
@@ -1244,6 +1245,29 @@
       return fast || (local.length===1 ? local[0].mode : 'auto')
     }
 
+    const matrix = $('word-matrix')
+    function renderWeights() {
+      if (!matrix) return
+      matrix.hidden = !$('context').checked || $('scope').value !== 'site'
+      const sharing = wordWeights.some((weight,i)=>i%3===2 && weight)
+      $('word-privacy').dataset.sharing = String(sharing)
+      wordWeights.forEach((weight,i)=>{
+        const button = $('word-weight-'+i)
+        const row = ['激活','可见','后台'][Math.floor(i/3)]
+        const column = ['同页','同源','跨域'][i%3]
+        const label = ['关','弱','中','强'][weight]
+        button.textContent = label
+        button.dataset.strength = String(weight)
+        button.setAttribute('aria-label',row+' · '+column+' · '+label+' ×'+[0,1,2,4][weight])
+      })
+    }
+    if (matrix) wordWeights.forEach((_,i)=>{
+      listen($('word-weight-'+i),'click',()=>{
+        wordWeights[i] = (wordWeights[i]+1)%4
+        renderWeights()
+        if (current?.key) announce(current.key)
+      })
+    })
     const wordsRule = $('words-rule')
     if (wordsRule) listen(wordsRule,'change',()=>{
       $('context').checked = wordsRule.value !== 'manual'
@@ -1251,6 +1275,7 @@
       preferences()
     })
     function preferences() {
+      renderWeights()
       if (wordsRule) wordsRule.value = $('context').checked ? $('scope').value : 'manual'
       const list = $('words').value.split(inputs).map(v => v.trim()).filter(Boolean)
       const manual = []
@@ -1266,7 +1291,7 @@
       $('scope-info').textContent = {
         viewport:'只统计当前屏幕内可见的文字与控件标签，滚动时自动更新。',
         page:'统计激活页，包括屏幕外的文字。跳过隐藏内容和输入值。',
-        site:'激活页优先，再按词频从本次听写用过的同源页面补足 Top K。切换页面时自动更新，不主动抓取其他页面。'
+        site:'默认只用同源热词。仅从脚本可访问的已打开页面和本次听写的同源记录中提取。'
       }[$('scope').value]
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual}))
@@ -1283,7 +1308,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.12', latestLoader = '1.4.2'
+    const latestClient = '1.19.13', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1367,6 +1392,8 @@
       const s = current
       if (!s) return
       current = null
+      for (const i of [2,5,8]) wordWeights[i] = 0
+      renderWeights()
       showActivePage()
       if ($('resume-audio')) $('resume-audio').hidden=true
       latency?.stop()

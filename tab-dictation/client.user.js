@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.12
+// @version      1.19.13
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -223,6 +223,8 @@
   // Session-only snapshots. Never include URL paths, editor contents or the
   // manual dictionary in cross-tab reports. Only the hub renders the table.
   const REPORT = 'tab-dictation.word-report.v1'
+  const defaultWeights = '320210110'
+  let wordWeights = defaultWeights
   const EXCLUDED = 'tab-dictation.word-exclusions.v1'
   const catalog = (local && hot?.data?.catalog) || {origins:new Map(), removed:new Map()}
   let redrawWords, wordsSession, pendingRemoval = Promise.resolve()
@@ -277,14 +279,15 @@
   }
   GM_addValueChangeListener(EXCLUDED, () => {
     if (local || !active || active.mode || active.group.terminal) return
+    active.wordRound = null
     active.wordsAt = 0
     active.observed = active.visible = active.hints = active.ranked = active.frequency = undefined
     active.terms = active.publicTerms = btoa('[]')
     active.sentTerms = active.sentPublic = undefined
   })
-  async function reportWords(slice, terms) {
+  async function reportWords(slice, terms, origin = location.origin) {
     if (local || location.origin === 'null' || !crypto.subtle) return
-    const box = await seal(await keyFor(slice.key), REPORT, {origin:location.origin, terms:terms.slice(0,1536)})
+    const box = await seal(await keyFor(slice.key), REPORT, {origin, terms:terms.slice(0,1536)})
     if (session === slice.key && active === slice && useContext && !hot?.signal.aborted && document.hasFocus() && !document.hidden)
       GM_setValue(REPORT, box)
   }
@@ -495,12 +498,15 @@
         }
       }
     }
-    const previous = [useContext, scope, topK].join()
+    const previous = [useContext, scope, topK, wordWeights].join()
     useContext = !!(key && value.context)
     scope = ['viewport', 'page', 'site'].includes(value?.scope) ? value.scope : 'site'
     topK = Math.min(128, Math.max(1, Number.parseInt(value?.topK, 10) || 128))
-    const changed = previous !== [useContext, scope, topK].join()
+    wordWeights = typeof value?.wordWeights === 'string' && /^[0-3]{9}$/.test(value.wordWeights)
+      ? value.wordWeights : defaultWeights
+    const changed = previous !== [useContext, scope, topK, wordWeights].join()
     if (changed && active && !active.mode) {
+      active.wordRound = null
       active.terms = active.sentTerms = active.frequency = undefined
       active.observed = active.visible = active.hints = active.ranked = undefined
       active.publicTerms = active.sentPublic = undefined
@@ -635,14 +641,14 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay),
+        scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay),
         focusTime:status.focusTime !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
       if (!next.autoInput && next.key && GM_getValue(LOCK,null)?.tag === next.key.slice(0,12)) GM_deleteValue(LOCK)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.12'
+      document.documentElement.dataset.tabDictationVersion = '1.19.13'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1076,8 +1082,8 @@
   const ariaAttrs = ['aria-label','aria-labelledby','aria-description','aria-describedby','aria-roledescription']
   const scopeName = () => ({viewport:'可见区域', page:'激活页', site:'同源网站'})[scope]
 
-  function pageWords(viewport = scope === 'viewport', cloud = false) {
-    if (!useContext || !document.body || local || !document.hasFocus() || document.hidden) return []
+  function pageWords(viewport = scope === 'viewport', cloud = false, peer = false) {
+    if (!useContext || !document.body || local || ((!peer || cloud) && (!document.hasFocus() || document.hidden))) return []
     const words = new Map()
     const hidden = privateRegions + ',[hidden],[inert],[aria-hidden="true" i],script,style,noscript,code,pre'
     // TreeWalker does not apply its filter to the root itself.
@@ -1168,19 +1174,76 @@
 
   function rankPages(pages) {
     const totals = new Map()
-    for (const {terms} of pages) {
+    for (const {terms, factor = 1} of pages) {
+      if (!factor) continue
       for (const [word, count] of terms) {
         const key = word.toLowerCase()
         const prior = totals.get(key)
-        if (prior) prior[1] += count
-        else totals.set(key, [word, count])
+        if (prior) prior[1] += count * factor
+        else totals.set(key, [word, count * factor])
       }
     }
-    // First snapshot is the active document. Rank by combined frequency
-    // within each tier, retaining the current page's spelling on duplicates.
-    const current = new Set((pages[0]?.terms || []).map(([word])=>word.toLowerCase()))
-    return [...totals.values()].sort((a,b) =>
-      Number(current.has(b[0].toLowerCase())) - Number(current.has(a[0].toLowerCase())) || b[1]-a[1])
+    return [...totals.values()].sort((a,b) => b[1]-a[1])
+  }
+
+  const queryWords = 'tab-dictation.words-query.v1'
+  const replyWords = 'tab-dictation.words-reply.v1'
+  const factorAt = (row,col) => [0,1,2,4][wordWeights[row*3+col]]
+  const visibilityRow = () => document.hidden ? 2 : document.hasFocus() ? 0 : 1
+  const sharing = token => token && token === session && !blocked && !suspended && !hot?.signal.aborted &&
+    useContext && scope === 'site' && validUntil >= now() && /^https?:\/\//.test(location.origin)
+
+  // Query only already-open documents. Tickets expire even if a background
+  // tab's event loop was frozen. No URLs or vocabulary in plaintext storage.
+  async function collectWords(slice) {
+    const round = slice.wordRound
+    if (!round || !sharing(slice.key) || visibilityRow() !== 0) return
+    const ticket = round.ticket = pack(crypto.getRandomValues(new Uint8Array(16)))
+    round.at = now()
+    const box = await seal(await keyFor(slice.key),queryWords,{
+      ticket,at:round.at,slot:round.slot,page:round.page,weights:wordWeights
+    })
+    if (active === slice && round === slice.wordRound && sharing(slice.key)) GM_setValue(queryWords,box)
+  }
+
+  if (!local && typeof window !== 'undefined' && window === window.top) {
+    GM_addValueChangeListener(queryWords,async (_,old,box,remote) => {
+      const token = session
+      if (!remote || !box || !sharing(token)) return
+      try {
+        const key = await keyFor(token)
+        const q = await openBox(key,queryWords,box)
+        if (active?.wordRound?.ticket === q.ticket || q.weights !== wordWeights || Math.abs(now()-q.at)>4000) return
+        const {origin,pathname,search='',hash=''} = location
+        const slot = await wordDigest(token,origin)
+        const page = await wordDigest(token,origin+pathname+search+hash)
+        const col = slot !== q.slot ? 2 : page === q.page ? 0 : 1
+        const row = visibilityRow()
+        if ((!factorAt(row,col) && (col !== 1 || !factorAt(2,1))) || !sharing(token) || q.weights !== wordWeights) return
+        const skip = await readExclusions(token)
+        const terms = !factorAt(row,col) ? [] : pageWords(row===1,false,true).filter(([word])=>!skip.has(word.toLowerCase()))
+        const reply = await seal(key,replyWords,{ticket:q.ticket,origin,page,row,terms})
+        if (sharing(token) && wordWeights === q.weights && visibilityRow() === row && now()-q.at<=4000)
+          GM_setValue(replyWords,reply)
+      } catch { /* unrelated or expired session */ }
+    })
+    GM_addValueChangeListener(replyWords,async (_,old,box) => {
+      const slice = active, round = slice?.wordRound
+      if (!round?.ticket || !box || !sharing(slice.key) || visibilityRow() !== 0) return
+      try {
+        const {ticket,origin,page,row,terms} = await openBox(await keyFor(slice.key),replyWords,box)
+        if (active !== slice || round !== slice.wordRound || ticket !== round.ticket || now()-round.at>4000 ||
+            !sharing(slice.key) || visibilityRow() !== 0 || ![0,1,2].includes(row) || terms.length>128) return
+        const col = origin !== location.origin ? 2 : page === round.page ? 0 : 1
+        const factor = factorAt(row,col)
+        const prior = round.pages.get(page)
+        if ((!factor && (!prior || col !== 1)) || (prior?.live && prior.factor >= factor) || (!prior && round.pages.size>=64)) return
+        round.pages.set(page,{terms,factor,live:true})
+        slice.frequency = new Map(rankPages(round.pages.values()).filter(round.allowed))
+        prioritize(slice)
+        void reportWords(slice,terms,origin).catch(()=>{})
+      } catch { /* unrelated or expired session */ }
+    })
   }
 
   // Each path contributes its latest snapshot. Mutation frequency and
@@ -1203,7 +1266,11 @@
       const kept = Object.entries(latest).slice(-11)
       GM_setValue(SITES, {...Object.fromEntries(kept), [slot]:sealed})
     }
-    return rankPages(next)
+    const snapshots = new Map(next.map((item,i)=>[item.page,{
+      terms:item.terms, factor:i ? factorAt(2,1) : factorAt(visibilityRow(),0), live:!i
+    }]))
+    slice.wordRound = {slot,page,pages:snapshots}
+    return rankPages(snapshots.values())
   }
 
   // Count each serialized item once, including quotes and separators.
@@ -1297,11 +1364,12 @@ SOFTWARE.
       }).catch(()=>{})
     }
     const at = slice.wordsAt = now()
-    const config = [scope, topK].join()
+    const config = [scope, topK, wordWeights].join()
     try {
       const excluded = !local && crypto.subtle ? await readExclusions(slice.key) : new Set()
       const allowed = ([word]) => !excluded.has(word.toLowerCase())
-      let terms = pageWords().filter(allowed)
+      slice.wordRound = null
+      let terms = scope === 'site' && !factorAt(visibilityRow(),0) ? [] : pageWords().filter(allowed)
       const observed = terms.map(([word]) => word)
       let visible
       if (slice.polish && !local) {
@@ -1314,13 +1382,17 @@ SOFTWARE.
       if (scope === 'site' && !local) {
         try { terms = await siteWords(slice, terms) } catch { /* use the current page alone */ }
       }
-      if (active !== slice || !useContext || config !== [scope, topK].join() || slice.wordsAt !== at) return
+      if (active !== slice || !useContext || config !== [scope, topK, wordWeights].join() || slice.wordsAt !== at) return
       terms = terms.filter(allowed)
       void reportWords(slice,terms).catch(() => {})
       slice.observed = observed
       slice.visible = visible
       slice.frequency = new Map(terms)
       prioritize(slice)
+      if (slice.wordRound && typeof window !== 'undefined') {
+        slice.wordRound.allowed = allowed
+        void collectWords(slice).catch(()=>{})
+      }
     } finally { slice.scanning = false }
   }
 
