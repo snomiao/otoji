@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -147,6 +149,17 @@ async function worker(entry: string) {
     format: "esm",
     target: "es2022",
     conditions: ["onnxruntime-web-use-extern-wasm"],
+    // Only dictation uses the local CPU runtime. Leave graph providers unchanged.
+    plugins: [{
+      name: "dictation-offline-ort",
+      setup(builder) {
+        builder.onLoad({filter:/[\\/]stt[\\/]sensevoice\.ts$/}, ({path}) => {
+          const cpu = readFileSync(path,"utf8").replaceAll('import("onnxruntime-web")','import("onnxruntime-web/wasm")');
+          return {loader:"ts",contents:inject(cpu,/ort\.env\.wasm\.wasmPaths = [^;]+;/,
+            'ort.env.wasm.wasmPaths = new URL("./", self.location.href).href;')};
+        });
+      },
+    }],
     minify: true,
     write: false,
   });
@@ -155,6 +168,14 @@ async function worker(entry: string) {
 
 // Production and preview share this allowlist. Only the loopback development
 // middleware can add the hot module and privileged development installer.
+// The WebGPU runtime exceeds the Pages per-file limit uncompressed.
+const runtimeFiles = {
+  "ort-wasm-simd-threaded.mjs": () => readFileSync(join(web,"node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs"),"utf8"),
+  "ort-wasm-simd-threaded.wasm": () => readFileSync(join(web,"node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm")),
+  "ort-wasm-simd-threaded.asyncify.mjs": () => readFileSync(join(web,"node_modules/ort-qwen/dist/ort-wasm-simd-threaded.asyncify.mjs"),"utf8"),
+  "qwen-runtime.bin": () => gzipSync(readFileSync(join(web,"node_modules/ort-qwen/dist/ort-wasm-simd-threaded.asyncify.wasm")),{level:3}),
+};
+
 const assets: Record<string, (hub: string) => string | Buffer | Promise<string>> = {
   "index.html": dashboard,
   "manifest.webmanifest": () => source("public/manifest.webmanifest"),
@@ -176,15 +197,27 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "worker.js": () => worker("browser/worker.js"),
   "speaker-api.js": () => source("public/speaker-api.js"),
   "speaker-worker.js": () => worker("browser/speaker-worker.ts"),
-  // The single-threaded WASM backend uses the installed runtime's own module.
-  // This plugin emits it after the main app drops its oversized GPU backend.
-  "ort-wasm-simd-threaded.mjs": () => readFileSync(join(web, "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs"), "utf8"),
-  "ort-wasm-simd-threaded.wasm": () => readFileSync(join(web, "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm")),
+  "offline-model.js": () => source("public/offline-model.js"),
+  ...runtimeFiles,
   "tab-dictation.user.js": installer,
 };
 
+// Run from web/ when publishing an updated private Rust dashboard. Emit
+// only fixed, non-personal assets. Publish the revision marker last.
+export async function buildPrivateOffline(destination: string) {
+  mkdirSync(destination,{recursive:true});
+  for (const name of ["offline-model.js","engine.js","worker.js","speaker-worker.js","speaker-api.js",...Object.keys(runtimeFiles)]) {
+    writeFileSync(join(destination,name),await assets[name](production));
+  }
+  const html = dashboard().replace("<html ", '<html data-offline-jr="true" ')
+    .replace('<a class="graph-link" href="/graph/">Graph</a>','<span>离线 · 浏览器识别</span>');
+  writeFileSync(join(destination,"offline.html"),html);
+  writeFileSync(join(destination,"dictation-sw.js"),serviceWorker());
+}
+
 export async function buildDictation({ hub = production } = {}) {
   mkdirSync(out, { recursive: true });
+  writeFileSync(join(out,"../dictation-sw.js"),serviceWorker());
   for (const [name, render] of Object.entries(assets)) {
     writeFileSync(join(out, name), await render(hub));
   }
@@ -224,7 +257,7 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
       else if (file === "revisions.json") body = JSON.stringify(dev);
       else if (file === "index.html") body = rootPage ? home(devDashboard(dev)) : devDashboard(dev);
       else body = await assets[file](hub);
-      const mime = file.endsWith(".wasm") ? "application/wasm" : file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
+      const mime = file.endsWith(".bin") ? "application/octet-stream" : file.endsWith(".wasm") ? "application/wasm" : file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
         file.endsWith(".webmanifest") ? "application/manifest+json" :
         file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
       const contentType = typeof body === "string" ? mime + "; charset=utf-8" : mime;
@@ -236,9 +269,18 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
   };
 }
 
+function serviceWorker() {
+  const hash = createHash("sha256");
+  for (const render of Object.values(runtimeFiles)) hash.update(render());
+  return source("public/dictation-sw.js")
+    .replaceAll("__OTOJI_RUNTIME_REVISION__",hash.digest("hex").slice(0,20))
+    .replaceAll("__OTOJI_REVISION__",String(updatedAt));
+}
+
 export const dictationPages: Plugin = {
   name: "dictation-pages",
   async generateBundle() {
+    this.emitFile({ type: "asset", fileName: "dictation-sw.js", source: serviceWorker() });
     this.emitFile({ type: "asset", fileName: "index.html", source: home(dashboard()) });
     for (const [name, render] of Object.entries(assets)) {
       this.emitFile({ type: "asset", fileName: "dictation/" + name, source: await render(production) });

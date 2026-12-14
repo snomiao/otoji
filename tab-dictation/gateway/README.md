@@ -29,3 +29,17 @@ Run the gateway checks with the following commands.
 
     cargo test --locked --manifest-path gateway/Cargo.toml
     cargo clippy --locked --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
+
+## Offline browser assets
+
+After installing the web dependencies, run this from the repository's web
+directory for each private release. Set the destination to the live checkout's
+.run/offline directory if it differs from this example.
+
+    node --import tsx --input-type=module -e "import {buildPrivateOffline} from './dictation.build.ts'; await buildPrivateOffline('../tab-dictation/.run/offline')"
+
+Serve the private entry under /otoji/ over HTTPS. Verify the footer shows 可离线
+and use the recognition settings to download SenseVoice while online. The
+private fallback recognizes speech locally in the current tab and leaves
+cross-tab delivery disabled. Its worker permits the model download only from
+the public model host and its content delivery domains. Inference is local.

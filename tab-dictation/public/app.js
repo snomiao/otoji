@@ -5,6 +5,7 @@
   // element. The running dashboard stays mounted through loading and parsing.
   const register = Symbol.for('tab-dictation:mount')
   const base = new URL('./', document.baseURI || location.href)
+  const offlineJR = document.documentElement.dataset.offlineJr === 'true'
   const inBrowser = document.documentElement.dataset.browser === 'true'
   const dev = () => document.documentElement.dataset.dev === 'true' ||
     document.documentElement.dataset.tabDictationDev === '1'
@@ -530,7 +531,7 @@
     const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
     const wsUrl = new URL('live', base)
     wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const scriptReady = () => document.documentElement.dataset.tabDictation === '1' &&
+    const scriptReady = () => !offlineJR && document.documentElement.dataset.tabDictation === '1' &&
       document.documentElement.dataset.tabDictationProtocol === '2'
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
@@ -565,6 +566,49 @@
         if (!inBrowser || !s || s.gated || s.actual!==id || s.catching || !s.ready) return false
         return !!(await s.gate?.unload())
       }
+    }
+    const pack=$('offline-pack')
+    if (pack && navigator.serviceWorker && (inBrowser || location.pathname==='/otoji/')) {
+      const button=$('prepare-offline'), line=$('offline-progress')
+      let job
+      async function checkPack(){
+        if(job)return
+        try {
+          const files=await caches.has('otoji-models-v1') ? await (await caches.open('otoji-models-v1')).keys() : []
+          const urls=new Set(files.map(r=>r.url))
+          const base='https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
+          const stored=['model.int8.onnx','tokens.txt'].every(n=>urls.has(base+n))
+          if (job || ui.signal.aborted) return
+          pack.hidden=false
+          button.hidden=stored
+          button.disabled=offlineJR || navigator.onLine===false
+          line.textContent=stored?'SenseVoice 已下载 · 浏览器离线可用':button.disabled?'请联网后下载离线模型':''
+        } catch {pack.hidden=true}
+      }
+      listen($('words-config'),'click',checkPack)
+      listen(window,'online',checkPack)
+      listen(window,'offline',checkPack)
+      listen(button,'click',e=>{
+        if (!e.isTrusted || job || button.disabled)return
+        button.disabled=true
+        line.textContent='正在准备下载…'
+        function finish(ok){
+          job?.terminate()
+          job=null
+          button.disabled=false
+          if(ok)void checkPack()
+          else line.textContent='下载未完成，请检查网络和存储空间后重试。'
+        }
+        try {
+          job=new Worker(asset('offline-model.js'))
+          job.onmessage=({data})=>{
+            if (data.done || data.failed)finish(!!data.done)
+            else line.textContent='正在下载 '+data.percent+'%'
+          }
+          job.onerror=()=>finish(false)
+        }catch{finish(false)}
+      })
+      ui.signal.addEventListener('abort',()=>job?.terminate())
     }
     const wordWeights = Array.from('320210110', Number)
     // A real reload consumes a single tab-local intent. No microphone preference
@@ -631,7 +675,7 @@
     for(const [key,el] of connectors) el.checked=!el.disabled && selected.includes(key)
     const useScript = () => $('capability-script')?.checked!==false
     const standalone = () => current ? current.standalone : !useScript() || !scriptReady()
-    const journalTip = () => !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
+    const journalTip = () => offlineJR ? '离线 · 浏览器识别，仅在本页记录。联网后可手动更新。' : !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
     const readyTip = () => standalone() ? journalTip() : '开启后，切到目标输入框。'
     function openEnrollment() {
       if (!dialog || current || dialog.open) return
@@ -1900,13 +1944,19 @@
             await ctx.resume()
             if (s !== current) return
             let prepared
+            if ((offlineJR || navigator.onLine===false) && engine.modelStatus) {
+              const models=await engine.modelStatus()
+              if (s!==current)return
+              if (s.choice==='auto')s.choice=models.qwen.downloaded && !models.lite.downloaded ? 'qwen' : 'lite'
+              if (!models[s.choice]?.downloaded) return fail('离线模型不可用。请联网后在语音识别配置中下载，或选择已下载的模型。')
+            }
             while (current===s && !prepared) {
               try {
                 prepared = s.choice==='byok'
                   ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
                   : await engine.prepare(progress, s.abort.signal, s.choice)
               } catch (error) {
-                if (!buffered || current!==s) throw error
+                if (!buffered || current!==s || offlineJR || navigator.onLine===false) throw error
                 progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
                 await new Promise(resolve=>{
                   const done = () => {
@@ -2190,7 +2240,7 @@
     if (inBrowser) {
       if (picker) $('asr-picker').hidden = false
       updatePicker()
-      $('intro').textContent = '保持此页打开。录音留在浏览器。'
+      $('intro').textContent = offlineJR ? '离线 · 浏览器识别，仅在本页记录。' : '保持此页打开。录音留在浏览器。'
       $('vocabulary').hidden = false
       $('budget').textContent = '自定义词优先，最多 128 词、1024 字符。点听写标记查看候选词。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
@@ -2225,7 +2275,7 @@
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
-    else restoreMic()
+    else if (!offlineJR) restoreMic()
   }
 
   // Only fixed, same-origin assets can be loaded. A revision is an opaque

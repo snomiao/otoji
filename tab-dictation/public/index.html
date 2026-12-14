@@ -36,7 +36,7 @@
     <h2 id="install-title">安装 OTOJI</h2>
     <p>在 Chrome 或 Edge 的浏览器菜单中，选择“安装应用”或“将网页安装为应用”。</p>
     <p>在 iPhone 或 iPad 上，用 Safari 打开此页，轻点“分享”，再选择“添加到主屏幕”。</p>
-    <p>安装后仍需连接服务。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
+    <p>联网打开一次，看到「可离线」后可离线打开页面。离线听写需先在语音识别配置里下载浏览器模型。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
     <form method="dialog"><button type="submit" autofocus>知道了</button></form>
   </dialog>
   <dialog id="provider-dialog" aria-labelledby="provider-title" data-no-dictation data-no-reading>
@@ -129,6 +129,10 @@
       <button type="button" id="words-close" autofocus>关闭</button>
     </div>
     <p id="asr-note"></p>
+    <div class="line" id="offline-pack" hidden>
+      <button type="button" id="prepare-offline">下载离线模型 · SenseVoice 240 MB</button>
+      <span id="offline-progress" role="status"></span>
+    </div>
     <div class="pipeline"><div class="step">
           <label for="words-rule">热词规则</label>
           <select id="words-rule">

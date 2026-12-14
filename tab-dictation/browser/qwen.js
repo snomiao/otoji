@@ -97,7 +97,13 @@ export async function prepareQwen(progress) {
   if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') throw Error('WebGPU FP16 unavailable')
   const ort = await import('ort-qwen/webgpu')
   ort.env.wasm.numThreads = 1
-  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/'
+  const runtime = new URL('./',self.location.href)
+  ort.env.wasm.wasmPaths = runtime.href
+  const archive = await fetch(new URL('qwen-runtime.bin',runtime))
+  if (!archive.ok || !archive.body) throw Error('WebGPU runtime unavailable')
+  ort.env.wasm.wasmBinary = await new Response(
+    archive.body.pipeThrough(new DecompressionStream('gzip'))
+  ).arrayBuffer()
   const session = (graph, options = {}) => ort.InferenceSession.create(new Uint8Array(graph), {
     executionProviders:['webgpu'], ...options
   })
@@ -105,6 +111,7 @@ export async function prepareQwen(progress) {
   progress('Qwen3-ASR · 1/3 · 编码器')
   const filters = (await json('mel_filters.json')).data
   const encoder = await session(await asset('encoder.int4f16.onnx'))
+  delete ort.env.wasm.wasmBinary
   progress('Qwen3-ASR · 2/3 · 解码器')
   const path = 'decoder_weights.q4f16.data'
   const decoder = await session(await asset('decoder.gqa-q4f16.onnx'), {
