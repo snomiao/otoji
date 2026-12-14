@@ -236,6 +236,10 @@
         const floating=entry.reason==='no-target'
         line.ordinal.dataset.route=floating?'floating':'targeted'
         set(line.ordinal,floating?'悬浮':'已定向')
+        if(index===entry.sentences.length-1 && entry.routeHint){
+          line.hint??=add(line.row,'div','dispatch')
+          set(line.hint,'预判 · '+entry.routeHint)
+        }else if(line.hint){line.hint.remove();line.hint=null}
         set(line.text, sentence)
         line.copy.disabled = !sentence
         const dispatch = entry.dispatch?.get(index)
@@ -264,7 +268,7 @@
       const reason = Object.hasOwn(statuses, msg.reason) ? msg.reason :
         previous?.reason ?? (msg.delivered ? 'written' : msg.tab ? 'waiting' : 'no-target')
       const entry = {
-        key, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
+        key, routeHint:msg.routeHint, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
         session:history.session, version:msg.version, sentences, through:offset + sentences.length,
         timing: ['focusStart','focusEnd','speechStart','speechEnd','recognizedAt']
           .map((k,i)=>msg[k] ?? previous?.timing?.[i] ?? null),
@@ -844,7 +848,7 @@
       const ctx = current?.ctx
       if (!current?.key || !sound?.checked || !ctx?.createOscillator || ctx.state === 'closed') return
       try {
-        const notes = kind === 'command' ? [660,990] : kind === 'named' ? [880,554] :
+        const notes = kind === 'disconnect' ? [659,494,330] : kind === 'command' ? [660,990] : kind === 'named' ? [880,554] :
           kind === 'send' ? [784,1047,1319] : [kind === 'write' ? 1175 : kind === 'leave' ? 370 : 740]
         const when = Math.max(ctx.currentTime, Math.min(current.cueEnd || 0,ctx.currentTime+.35))
         current.cueEnd = when + notes.length*.085
@@ -863,7 +867,7 @@
       } catch { /* unavailable output must never stop capture */ }
     }
     listen(document,'tab-dictation:cue',event=>{
-      if (event.detail === 'send' || (event.detail === 'write' && !wake?.checked) ||
+      if (event.detail === 'disconnect' || event.detail === 'send' || (event.detail === 'write' && !wake?.checked) ||
           (wake?.checked && ['command','named','route'].includes(event.detail))) cue(event.detail)
     })
     const nickname = $('wake-name')
@@ -1138,7 +1142,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.3', latestLoader = '1.4.2'
+    const latestClient = '1.19.4', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1497,11 +1501,28 @@
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
-            if(s.key && !s.standalone && writing() && msg.reason==='no-target' &&
+            const draft=msg.sentences?.at(-1)
+            if(s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
+               !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
+              const pending=msg.sentences.length>msg.finalized
+              if(pending){
+                const accept=e=>{if(typeof e.detail==='string')msg.routeHint=e.detail.slice(0,48)}
+                document.addEventListener('tab-dictation:prefix-result',accept)
+                try {
+                  document.dispatchEvent(new CustomEvent('tab-dictation:prefix',{detail:JSON.stringify({
+                    text:draft.slice(0,2048),start:msg.start,target:msg.target
+                  })}))
+                } finally {document.removeEventListener('tab-dictation:prefix-result',accept)}
+              }
+              if(/^[a-f0-9]{32}$/.test(msg.target))document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+                detail:JSON.stringify({target:msg.target,text:msg.routeHint||'',start:msg.start})
+              }))
+            }
+            if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
                /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
               const text=msg.sentences?.at(-1)||msg.text
               if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
-                detail:JSON.stringify({text:text.slice(-240),start:msg.speechStart??msg.start})
+                detail:JSON.stringify({text:(msg.routeHint?msg.routeHint+' › ':'')+text.slice(-184),start:msg.speechStart??msg.start})
               }))
             }
             if (s.key) latency?.log(msg)

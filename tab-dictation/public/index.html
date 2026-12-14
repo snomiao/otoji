@@ -233,7 +233,7 @@
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和锁定发送</label>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" disabled>双呼发送 · 仅本次开启</label>
-      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。关闭唤醒后清空绑定。</p>
+      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
       <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
@@ -293,7 +293,7 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="identity">OTOJI.org v1.19.3</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.4</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

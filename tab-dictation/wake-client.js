@@ -49,7 +49,39 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   function draw() {
     if (!local || !node('bindings')) return
-    node('bindings').textContent = bindings.size ? [...bindings.keys()].join('、') : '暂无绑定'
+    const list=node('bindings')
+    list.textContent = bindings.size ? [...bindings.keys()].join('、') : '暂无绑定'
+    if(!bindings.size||!list.replaceChildren)return
+    list.replaceChildren()
+    for(const [name,dest] of bindings){
+      const remove=document.createElement('button')
+      remove.type='button'
+      remove.textContent=name+' ×'
+      remove.setAttribute('aria-label','解绑 '+name)
+      remove.addEventListener('click',event=>{
+        if(!event.isTrusted||!valid(epoch)||bindings.get(name)!==dest)return
+        lost([name])
+        forget(dest)
+      })
+      list.append(remove)
+    }
+  }
+  // A document can disappear before an asynchronous encryption finishes.
+  // The synchronous revocation contains only random, single-binding handles.
+  const revokeBus=bus+'.revoke'
+  function detach(refs){
+    const removed=refs.filter(ref=>fields.delete(ref))
+    if(!removed.length)return
+    GM_setValue(revokeBus,{refs:removed,at:now()})
+    badges?.refresh?.()
+  }
+  function lost(names){
+    if(!names.length)return
+    for(const name of names)bindings.delete(name)
+    if(names.includes(composing?.name))composing=null
+    draw()
+    tone('disconnect')
+    status('已断开 · '+names.join('、'))
   }
   const badges = !local && typeof requestAnimationFrame === 'function' &&
     wakeBadges(fields,dest=>unchanged(dest),(...args)=>sync.manage(...args))
@@ -82,7 +114,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   function sync() {
     const next = current()
-    if (key === next) return
+    if (key === next) {
+      if(!local && key && fields.size)detach([...fields.keys()].filter(ref=>!unchanged(fields.get(ref))))
+      return
+    }
+    if(local && key && !next && bindings.size && owner()===session())tone('disconnect')
     reset()
     key = next
     if (local) status(key ? '唤醒词模式已开启。单叫只写草稿。' : '唤醒词模式已关闭')
@@ -200,7 +236,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         }
         forget(old)
         if (rename) bindings.delete(previous)
-        if (action === 'unbind') bindings.delete(name)
+        if (action === 'unbind') lost([name])
         else bindings.set(name,dest)
         draw()
         return reply()
@@ -350,15 +386,20 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       try { ok = msg.action === 'script' ? await runPage(msg,n) : await apply(msg,n) } catch { /* instructions never retry a write */ }
       if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
+    if(window.addEventListener)on(window,'pagehide',()=>detach([...fields.keys()]),true)
     on(document,'input',event => {
       for (const [ref,dest] of fields) {
         if (dest.el !== writing && event.composedPath().includes(dest.el)) {
           if (dest.clicked && !value(dest.el)) dest.previous = ''
-          else dropField(ref)
+          else detach([ref])
         }
       }
     },true)
   } else {
+    GM_addValueChangeListener(revokeBus,(_name,_old,notice)=>{
+      if(!valid(epoch)||!Array.isArray(notice?.refs)||Math.abs(now()-notice.at)>5000)return
+      lost([...bindings].filter(([,dest])=>notice.refs.includes(dest.ref)).map(([name])=>name))
+    })
     listen(ack,msg => {
       if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (['off','sent','draft','uncertain'].includes(msg.ok) ? msg.ok : msg.ok === true))
     })
@@ -384,7 +425,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   // Only accept a closed command from a single focus interval. Never pass
   // command fragments (even malformed ones) to a pending dictation.
   const shortcutHead = /^小音小[输輸]入框/u
-  function commandHead(word,line,mayInterrupt,msg) {
+  function commandHead(word,line,mayInterrupt,msg,draft) {
     // 4a owns the entire double wake phrase, even if ASR finalized it
     // alongside or across fragments of an unfinished 4b message. A custom
     // English name adds an alias. The built-in Otoji stays reserved.
@@ -392,12 +433,12 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const head = double.exec(line)
     if (head && (head.index === 0 || mayInterrupt))
       return {english:/^[a-z]/i.test(head[0]),body:line.slice(head.index+head[0].length)}
-    const previous = composing?.last || ''
+    const previous = draft?.last || ''
     if (previous) {
       const joined = previous + ' ' + line
       const split = double.exec(joined)
       if (split && split.index < previous.length && split.index + split[0].length > previous.length) {
-        if (composing.target !== msg.target || composing.start !== msg.start) return {stale:true}
+        if (draft.target !== msg.target || draft.start !== msg.start) return {stale:true}
         return {english:/^[a-z]/i.test(split[0]),body:joined.slice(split.index+split[0].length)}
       }
     }
@@ -409,18 +450,35 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     clearTimeout(frame?.timer)
     frame = null
   }
+  // Read-only: partial ASR can change its mind on every revision.
+  function prefix(line,msg,draft) {
+    const nickname=node('name')?.value?.trim() || ''
+    const word=/^[a-z]{2,16}$/i.test(nickname)?nickname:'Otoji'
+    const name=!draft && [...bindings.keys()].sort((a,b)=>b.length-a.length)
+      .find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
+    return {word,name,head:commandHead(word,line,!!(draft||name),msg,draft)}
+  }
+  sync.preview=msg=>{
+    if(!local||!valid(epoch)||typeof msg?.text!=='string')return ''
+    const line=trim(msg.text)
+    if(!line)return ''
+    const draft=composing && now()-composing.at<=30000 ? composing : null
+    const {name,head}=prefix(line,msg,draft)
+    const continuing=frame && frame.target===msg.target && frame.start===msg.start
+    if(head?.stale)return ''
+    if(head||continuing||command.test(line)||/^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞]/u.test(line))
+      return commandsOn()?'语音指令':''
+    const dest=name||draft?.name
+    return namedOn() && dest ? '指名投送 · '+dest : ''
+  }
   async function route(raw,msg,n) {
     if (!valid(n)) return
     const line = trim(raw)
     if (!line) return
     const end = trim(node('end')?.value || '') || '完毕'
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
-    const nickname = node('name')?.value?.trim() || ''
-    const word = /^[a-z]{2,16}$/i.test(nickname) ? nickname : 'Otoji'
     if (composing && now()-composing.at > 30000) composing = null
-    const name = !composing && [...bindings.keys()].sort((a,b)=>b.length-a.length)
-      .find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
-    const head = commandHead(word,line,!!(composing || name),msg)
+    const {name,head,word}=prefix(line,msg,composing)
     let op = command.exec(line)
     // Turning off command execution must not turn the same reserved phrase
     // into the rest of a named draft. Consume it and abandon both buffers.
@@ -513,7 +571,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (/^(解|unbind)/i.test(op[1])) {
         const dest = bindings.get(name)
         if (!dest) return status('未找到此唤醒词')
-        bindings.delete(name)
+        lost([name])
         forget(dest)
         draw()
         return status('已解绑 ' + name)
@@ -581,7 +639,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     }
     if (ok === 'draft') return status('找不到唯一可用的发送按钮，已保留草稿')
     if (!ok || ok === 'uncertain') {
-      bindings.delete(task.name)
+      if(bindings.get(task.name)===dest)lost([task.name])
       forget(dest)
       draw()
     }
@@ -619,6 +677,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (event.target !== node('clear') || !valid(epoch)) return
       const all = [...bindings.values()]
       reset(true)
+      if(all.length)tone('disconnect')
       all.forEach(forget)
       status('已清除全部唤醒词')
     },true)

@@ -363,3 +363,7 @@ footer > span:last-child { margin-inline-start:auto; }
 .td-screen .log-row:has(.log-ordinal[data-route]) { grid-template-columns:3.25em minmax(0,1fr) auto; }
 .td-screen .log-row > .log-ordinal[data-route] { visibility:visible; padding:2px 0; font:500 11px/1.55 system-ui; text-align:center; color:#246448; background:#e4f3e9; border-radius:5px; margin-top:3px; }
 .td-screen .log-row > .log-ordinal[data-route=floating] { color:#556776; background:#e9eef2; }
+
+#wake-bindings { display:flex; flex-wrap:wrap; gap:5px; }
+#wake-bindings button { padding:4px 9px; border-radius:14px; background:#eff6ef; border:1px solid #bed2c6; color:#174b39; font:inherit; cursor:pointer; }
+#wake-bindings button:hover { color:#88351a; background:#fff4ec; }

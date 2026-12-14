@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.3
+// @version      1.19.4
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -637,7 +637,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.3'
+      document.documentElement.dataset.tabDictationVersion = '1.19.4'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1370,15 +1370,16 @@ SOFTWARE.
     toast.style.bottom = debug.lock.hidden ? '41px' : (debug.lock.offsetHeight+48)+'px'
     toast.style.opacity = text ? '1' : '0'
   }
-  function previewSpeech(slice,text) {
-    if (active !== slice || slice.until || slice.preview === text) return
+  function previewSpeech(slice,text,refresh=false) {
+    if (active !== slice || slice.until || (!refresh && slice.preview === text)) return
     slice.preview = text
     const visible = text.slice(-240).replace(/^[\uDC00-\uDFFF]/,'')
     const base = (slice.transcript?.length ?? text.length)-visible.length
     const spans = (slice.hotwordSpans || []).filter(pair => Array.isArray(pair) &&
       pair.length === 2 && pair.every(Number.isSafeInteger) && pair[1] > base)
       .map(([start,end]) => [Math.max(0,start-base),end-base])
-    streamToast(visible,spans)
+    const hint=visible&&wakeMode&&slice.routeHint ? slice.routeHint+' › ' : ''
+    streamToast(hint+visible,hint?spans.map(([a,b])=>[a+hint.length,b+hint.length]):spans)
     const l = slice.group.lock
     if (!l || l.focusOnly) return
     const version = l.preview = (l.preview || 0)+1
@@ -1559,14 +1560,21 @@ SOFTWARE.
         GM_setValue(VOICE,{tag:session.slice(0,12),start,at:now()})
       else if(GM_getValue(VOICE,null)?.tag===session.slice(0,12))GM_deleteValue(VOICE)
     })
+    on(document,'tab-dictation:prefix',event=>{
+      if(!wakeMode||!session||micOwner!==session||!inputAllowed())return
+      let msg
+      try{msg=JSON.parse(event.detail)}catch{return}
+      const hint=syncWake?.preview?.(msg)
+      if(hint)document.dispatchEvent(new CustomEvent('tab-dictation:prefix-result',{detail:hint}))
+    })
     on(document,'tab-dictation:floating',async event=>{
       const token=session
       if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed())return
       try{
-        const {text,start}=JSON.parse(event.detail)
-        if(!Number.isFinite(start)||!text||typeof text!=='string')return
+        const {text,start,target}=JSON.parse(event.detail)
+        if(!Number.isFinite(start)||typeof text!=='string'||(!target&&!text))return
         const n=++published
-        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),start,at:now()})
+        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now()})
         if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed())return
         GM_setValue(FLOAT,box)
         setTimeout(()=>{if(GM_getValue(FLOAT,null)?.iv===box.iv)GM_deleteValue(FLOAT)},3200)
@@ -1574,10 +1582,18 @@ SOFTWARE.
     })
   }else{
     GM_addValueChangeListener(FLOAT,async (_key,_old,box)=>{
-      if(!box||!idleSince||!crypto.subtle||!floatingPage()||!inputAllowed())return
+      if(!box||!crypto.subtle||!inputAllowed()||(!idleSince&&!(wakeMode&&active&&!active.mode)))return
       const n=++received, token=session
       try{
-        const {start,text,at}=await openBox(await keyFor(token),FLOAT,box)
+        const {start,text,at,target}=await openBox(await keyFor(token),FLOAT,box)
+        if(target){
+          if(token===session&&n===received&&Math.abs(now()-at)<3000&&wakeMode&&
+             active?.id===target&&!active.mode&&inputAllowed()&&foreground()){
+            active.routeHint=text
+            if(active.preview)previewSpeech(active,active.preview,true)
+          }
+          return
+        }
         if(token!==session||n!==received||!idleSince||start<idleSince||Math.abs(now()-at)>3000||
            !floatingPage()||!debug?.selectionOnly||!inputAllowed())return
         streamToast(text)
