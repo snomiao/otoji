@@ -31,6 +31,34 @@ SILENT = bytes(WINDOW * 2)
 
 
 class Endpoint(unittest.IsolatedAsyncioTestCase):
+    async def test_unfocused_audio_uses_current_names_and_drops_revoked_names(self):
+        model = Audio()
+        model.precise = True
+        session = Session(model)
+
+        async def packets():
+            yield json.dumps({"type": "vocabulary", "manual": ["竹猫星桥"], "context": False})
+            session.timeline._gap_audio(16000, 16000 + WINDOW, SILENT)
+            engine = session.timeline.gap.engine
+            self.assertEqual(engine.hotwords, ("竹猫星桥",))
+            yield json.dumps({"type": "vocabulary", "manual": ["Maple Tiger Bell"]})
+            self.assertEqual(engine.hotwords, ("Maple Tiger Bell",))
+            yield json.dumps({"type": "vocabulary", "manual": []})
+            self.assertEqual(engine.hotwords, ())
+            yield "stop"
+
+        class Socket:
+            def __aiter__(self):
+                return packets()
+
+            async def close(self):
+                pass
+
+            async def send(self, data):
+                pass
+
+        await session.run(Socket())
+
     async def test_preference_changes_next_segment_only(self):
         model = Audio()
         session, other = Session(model), Session(model)

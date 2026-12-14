@@ -318,7 +318,7 @@
       // Freeze the voiced range with its PCM so a delayed result cannot
       // acquire timing from the following sentence on the same target.
       const speech = {start:target.speechStart, end:target.speechEnd}
-      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words, start:target.sampleStart, end:target.sampleEnd })
+      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words, names:target.names, start:target.sampleStart, end:target.sampleEnd })
       this.next()
     }
 
@@ -365,7 +365,9 @@
         // approval recheck masks against the same absolute deadline.
         if (this.remoteSpeaker && job.allowed !== true) return this.verify()
       }
-      this.worker.postMessage({ type:'decode', id:++this.id, samples, final }, [samples.buffer])
+      const packet={type:'decode',id:++this.id,samples,final}
+      if(!this.remote && job.names?.length)packet.names=job.names
+      this.worker.postMessage(packet,[samples.buffer])
     }
 
     decide(id,ok) {
@@ -433,6 +435,7 @@
       this.lateMasks = new Map()
       this.lastFrame = this.lastStart = 0
       this.manual = []
+      this.names = []
       this.context = false
     }
 
@@ -448,8 +451,13 @@
       }
     }
 
-    configure({ manual, context }) {
+    configure({ manual, context, bindingCount }) {
       this.manual = vocabulary(manual)
+      // Bound the name prefix before vocabulary filtering so a dropped name
+      // cannot promote a custom term into the decoder prompt.
+      this.names = Array.isArray(manual) && Number.isSafeInteger(bindingCount) && bindingCount>0
+        ? vocabulary(manual.slice(0,Math.min(bindingCount,128))) : []
+      if(this.orphan)this.applyNames(this.orphan)
       this.context = context === true
       for (const t of this.targets.values()) {
         if (t.blocked) continue
@@ -463,6 +471,7 @@
           }
         }
         if (!t.released && !t.closed) {
+          t.names = this.names
           t.words = vocabulary([...this.manual, ...t.page])
           t.manual = this.manual.length
         }
@@ -560,6 +569,7 @@
         // decode keeps the exact spelling rules it started with.
         if (!target.configured || (this.context && raw)) {
           if (this.context && raw) target.page = vocabulary(readList(raw, 2400))
+          target.names = this.names
           target.words = vocabulary([...this.manual, ...target.page])
           target.manual = this.manual.length
           target.configured = true
@@ -651,11 +661,20 @@
       }
     }
 
+    applyNames(t) {
+      // No focus tick ever arrives for an unassigned voice command.
+      // Page terms from a previous destination must not follow it.
+      t.names=this.names
+      t.words=this.manual
+      t.manual=this.manual.length
+    }
+
     logOnly(frame, left, right) {
       if (this.queue.remote) return
       if (this.orphan && this.orphan.cursor !== left) this.closeOrphan()
       const t = this.orphan ??= new Target(Math.floor(left / PER_MS), left,
         'no-target-' + ++this.orphanId, this.emit)
+      if(!t.names)this.applyNames(t)
       t.feed(frame.samples.subarray(left - frame.lo, right - frame.lo), this.queue, left)
       t.cursor = right
       if (!t.live && !t.results.length) t.start = Math.floor((right - t.length) / PER_MS)

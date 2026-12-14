@@ -403,6 +403,9 @@ class Session:
 
             def create_engine():
                 engine = Recognizer(self.models)
+                # Log-only intervals have no /tick to install session hints.
+                if self.models.precise and self.manual:
+                    self.set_hints(engine)
                 if self.speaker_required:
                     engine.verify_speaker = verify
                 engine.endpoint = lambda: self.endpoint_ms
@@ -457,6 +460,8 @@ class Session:
                             self.manual = vocabulary(prefs.get("manual"))
                             self.context = prefs.get("context") is True
                             private = {word.casefold() for word in self.manual}
+                            if self.models.precise and self.timeline.gap:
+                                self.set_hints(self.timeline.gap.engine)
                             for target in self.timeline.targets.values():
                                 if not target.mode:
                                     if not self.context:

@@ -397,7 +397,11 @@
           <p>跨 App（含其他浏览器配置）需安装并连接 Otoji App。跨端（如手机）还需开启设备同步，暂未开放。</p>
         </div>
       </div>
-      <p class="hint" id="budget">无需手填。自定义词优先，合计最多 128 个词、1024 个字符。</p>
+      <details id="binding-hints" hidden><summary id="binding-count"></summary>
+        <p id="binding-list" class="hint" data-no-dictation></p>
+        <p class="hint">按可见性排序。浏览器 Qwen 最多提示前 16 个名字（96 个词元），服务端 Qwen 按提示长度截取。SenseVoice 仅做识别后匹配。</p>
+      </details>
+      <p class="hint" id="budget">无需手填。输入框名优先，其次自定义词，合计最多 128 个词、1024 个字符。</p>
     </section>
     </div>
     <section id="polish-settings" data-no-dictation></section>
@@ -536,7 +540,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.27</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.28</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

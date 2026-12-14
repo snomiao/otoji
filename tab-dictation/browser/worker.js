@@ -31,7 +31,7 @@ self.onmessage = async ({ data }) => {
       const pad = data.final ? 2560 : 0
       const samples = new Float32Array(data.samples.length + 2 * pad)
       samples.set(data.samples, pad)
-      const { text, event } = qwen ? {text:await qwen(samples)} : await sttRecognize(samples)
+      const { text, event } = qwen ? {text:await qwen(samples,data.names)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
       self.postMessage({ type:'result', id:data.id, text:speech ? text.trim() : '' })
     }
