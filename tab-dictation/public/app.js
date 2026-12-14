@@ -212,7 +212,9 @@
       set(view.status, statuses[entry.reason])
       const phase = entry.done ? '已定稿' : entry.stopped ? '已停止' : '识别中'
       set(view.version, phase + (entry.version > 1 ? ' · 第 ' + entry.version + ' 版' : ''))
-      view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段'].filter(Boolean).join(' · ')
+      const times = (entry.timing || []).map((v,i)=>Number.isFinite(v)
+        ? ['聚焦','失焦','开始说话','停止说话','识别完成'][i]+' '+new Date(v).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}) : '')
+      view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段', ...times].filter(Boolean).join(' · ')
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
       count += entry.sentences.length - view.rows.length
@@ -261,6 +263,8 @@
       const entry = {
         key, target:msg.target, number:previous?.number ?? ++history.sequence, start:msg.start,
         session:history.session, version:msg.version, sentences, through:offset + sentences.length,
+        timing: ['focusStart','focusEnd','speechStart','speechEnd','recognizedAt']
+          .map((k,i)=>msg[k] ?? previous?.timing?.[i] ?? null),
         tab:msg.tab ?? previous?.tab, page:msg.page ?? previous?.page, title:previous?.title,
         destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
         dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0,
@@ -379,6 +383,14 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const place = $('asr-location')
+    if (place) {
+      const host = location.hostname || ''
+      const remote = host.endsWith('.ts.net') ? host.split('.')[0] : host
+      place.textContent = inBrowser ? '浏览器' : document.documentElement.dataset.remote
+        ? '远端 ' + remote + ' ' : '本机'
+      if (!inBrowser) place.title = host
+    }
     const picker = $('asr-model')
     const pref = inBrowser ? 'otoji.asr.browser' : 'otoji.asr.native'
     let choice = history.asrChoice || 'auto'
@@ -420,6 +432,22 @@
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
     })
+    const recent = new Map()
+    listen(document,'tab-dictation:delivered',e=>{
+      let row
+      try { row=JSON.parse(e.detail) } catch { return }
+      if (!current?.key || !row?.origin) return
+      if (row.clear) { recent.delete(row.origin); return }
+      if (!polish?.isLocal?.() || typeof row.text !== 'string' || !$('polish-context')?.checked) return
+      if (recent.size >= 64 && !recent.has(row.origin)) recent.delete(recent.keys().next().value)
+      const words = Array.isArray(row.visible) ? row.visible.filter(w=>typeof w==='string' &&
+        /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w) && localPolish(w)).slice(0,32) : []
+      const entries = (recent.get(row.origin)||[]).filter(item=>item.target!==row.target)
+      entries.push({target:row.target,text:localPolish(row.text) ? row.text.slice(0,256) : '',words})
+      recent.set(row.origin,entries.slice(-6))
+    })
+    listen(document,'change',event=>{ if (event.target?.id==='polish-context') recent.clear() })
+    listen($('log-clear'),'click',()=>recent.clear())
     let nextSuggestion = 0
     const suggestions = new Map()
     function localRequest(body,signal) {
@@ -428,11 +456,17 @@
         if (!s?.key || s.ws?.readyState !== WebSocket.OPEN || signal.aborted)
           return reject(new Error('Microphone unavailable'))
         const id = ++nextSuggestion
-        const packet = {type:'local-polish',id,body:{...body,history:body.history.slice()}}
+        const {origin,includeContext=true,...payload}=body
+        const rows=includeContext && origin ? recent.get(origin)||[] : []
+        const texts=rows.map(r=>r.text).filter(t=>t && !t.includes(body.text)).slice(-4)
+        const context=includeContext ? [...new Set([...body.context,...(rows.at(-1)?.words||[])])].slice(0,32) : []
+        const packet={type:'local-polish',id,body:{...payload,context,recent:texts,history:includeContext ? body.history.slice(-2) : []}}
         const bytes = new TextEncoder()
         // Keep control messages within the same 4096-byte ceiling as audio.
         while (packet.body.history.length && bytes.encode(JSON.stringify(packet)).length > 4096)
           packet.body.history.shift()
+        for (const list of [packet.body.recent,packet.body.context])
+          while (list.length && bytes.encode(JSON.stringify(packet)).length > 4096) list.shift()
         const raw = JSON.stringify(packet)
         if (bytes.encode(raw).length > 4096) return reject(new Error('Suggestion too large'))
         const cancel = ()=>finish(null)
@@ -451,6 +485,11 @@
     }
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
+      localModels:inBrowser ? undefined : async ()=>{
+        const response=await fetch(asset('local-models'),{signal:ui.signal,cache:'no-store',headers:{'X-TD-Dashboard':'1'}})
+        if (!response.ok) return []
+        return (await response.json()).models || []
+      },
       state:history.polish, localRequest:inBrowser ? undefined : localRequest,
       onPolish(message) {
         if (current?.key && sendMode() === 'cloud') deliveryCandidate(message,'cloud')
@@ -459,7 +498,10 @@
         if (!current?.key || current.ws?.readyState !== WebSocket.OPEN) return false
         try {
           current.ws.send(JSON.stringify(payload))
-          if (payload.type === 'polish') announce(current.key)
+          if (payload.type === 'polish') {
+            if (!payload.enabled) recent.clear()
+            announce(current.key)
+          }
           return true
         } catch { return false }
       }
@@ -600,12 +642,70 @@
         next[editing < 0 ? next.length : editing] = {origin,alias,task}
         apply(next,task.enabled === false ? '已保存，脚本尚未启用。' : '已保存。')
       })
+      // Only the microphone page owns the persistent adapter store.
+      listen(document,'tab-dictation:edit-adapter',event=>{
+        let msg
+        try { msg=JSON.parse(event.detail) } catch { return }
+        const {origin,action,value}=msg || {}
+        if (!validOrigin(origin)) return
+        const alias = action==='script' ? value?.alias : value
+        if (typeof alias !== 'string') return
+        const index=rows.findIndex(r=>r.origin===origin && r.alias===alias)
+        if (index>=0 && labels.has(rows[index].task)) return
+        const next=rows.slice()
+        if (action==='deleteScript' && index>=0) next.splice(index,1)
+        else if (action==='script') {
+          const task={code:value.code,enabled:value.enabled}
+          if (!valid(alias,task)) return
+          next[index<0 ? next.length : index]={origin,alias,task}
+        } else return
+        if (new TextEncoder().encode(serialize(next)).length > 65536) return
+        // An edit from another tab must not clear an unsaved editor draft.
+        if (editing>=0 && editing===index) return
+        if (action==='deleteScript' && editing>index) editing--
+        rows=next
+        output.value=serialize(rows)
+        try { localStorage.setItem(storageKey,output.value) } catch {}
+        draw()
+      })
       output.value = serialize(rows)
       reset()
       draw()
     }
     mountAdapters()
     const wake = $('wake-enabled')
+    const focusTime = $('focus-time'), endpointMs = $('endpoint-ms')
+    const normalizeMs = value => value && Number.isFinite(Number(value))
+      ? Math.max(100,Math.min(1500,Math.round(Number(value) / 20) * 20)) : 200
+    if (history.focusTime === undefined || history.endpointMs === undefined) {
+      try {
+        history.focusTime ??= localStorage.getItem('otoji.focusTime') !== 'off'
+        history.endpointMs ??= normalizeMs(localStorage.getItem('otoji.endpointMs'))
+      } catch { /* Retain changes in memory when storage is unavailable. */ }
+    }
+    history.focusTime ??= true
+    history.endpointMs ??= 200
+    function sendEndpoint() {
+      if (current?.key && current.ws.readyState === WebSocket.OPEN)
+        current.ws.send(JSON.stringify({type:'endpoint',ms:history.endpointMs}))
+    }
+    if (focusTime) {
+      focusTime.checked = history.focusTime
+      listen(focusTime,'change',() => {
+        history.focusTime = focusTime.checked
+        try { localStorage.setItem('otoji.focusTime',history.focusTime ? 'on' : 'off') } catch {}
+        if (current?.key) announce(current.key)
+      })
+    }
+    if (endpointMs) {
+      endpointMs.value = String(history.endpointMs)
+      listen(endpointMs,'change',() => {
+        history.endpointMs = normalizeMs(endpointMs.value)
+        endpointMs.value = String(history.endpointMs)
+        try { localStorage.setItem('otoji.endpointMs',endpointMs.value) } catch {}
+        sendEndpoint()
+      })
+    }
     const sound = $('route-sound')
     if (sound) {
       try { sound.checked = localStorage.getItem('otoji.cues') !== 'off' } catch { sound.checked = true }
@@ -618,7 +718,7 @@
       const ctx = current?.ctx
       if (!current?.key || !sound?.checked || !ctx?.createOscillator || ctx.state === 'closed') return
       try {
-        const notes = kind === 'command' ? [660,990] : [kind === 'leave' ? 370 : 740]
+        const notes = kind === 'command' ? [660,990] : [kind === 'write' ? 1175 : kind === 'leave' ? 370 : 740]
         notes.forEach((hz,i)=>{
           const start = ctx.currentTime + i*.085
           const osc = ctx.createOscillator(), gain = ctx.createGain()
@@ -634,7 +734,7 @@
       } catch { /* unavailable output must never stop capture */ }
     }
     listen(document,'tab-dictation:cue',event=>{
-      if (wake?.checked && ['command','route'].includes(event.detail)) cue(event.detail)
+      if (event.detail === 'write' || (wake?.checked && ['command','route'].includes(event.detail))) cue(event.detail)
     })
     const nickname = $('wake-name')
     if (nickname) {
@@ -661,6 +761,16 @@
           wakeSend.disabled = !wake.checked
           wakeSend.checked = false
         }
+        if (current?.key) announce(current.key)
+      })
+    }
+    const delay = $('send-delay')
+    const sendDelay = () => Math.max(500,Math.min(5000,Math.round((Number(delay?.value)||1.5)*1000)))
+    if (delay) {
+      try { delay.value = localStorage.getItem('otoji.sendDelaySeconds') || '1.5' } catch { delay.value='1.5' }
+      listen(delay,'change',()=>{
+        delay.value=String(sendDelay()/1000)
+        try { localStorage.setItem('otoji.sendDelaySeconds',delay.value) } catch {}
         if (current?.key) announce(current.key)
       })
     }
@@ -708,8 +818,8 @@
     function announce(key, old = '') {
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
-          echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          wake:!!(key && wake?.checked), wakeSend:!!(key && wake?.checked && wakeSend?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && !polish?.isLocal?.() && rule() && local?.checked),
+          focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
+          wake:!!(key && wake?.checked), sendDelay:sendDelay(), wakeSend:!!(key && wake?.checked && wakeSend?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && !polish?.isLocal?.() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -746,7 +856,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.15.0', latestLoader = '1.4.1'
+    const latestClient = '1.16.0', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -787,7 +897,24 @@
         $('detail').textContent = '开启后，切到目标输入框。'
     }
 
+    const refresh = $('refresh-app')
+    function showRefresh() {
+      if (!refresh) return
+      refresh.hidden = false
+      refresh.disabled = !!current
+      refresh.textContent = current ? '有更新 · 请先关麦' : '刷新以更新'
+      refresh.title = '刷新会清空本页听写记录，请先复制需要保留的内容。'
+    }
+    if (refresh) {
+      listen(document,'tab-dictation:refresh-required',showRefresh)
+      listen(refresh,'click',event=>{
+        if (event.isTrusted && !current && !refresh.hidden &&
+            window.confirm('刷新将清空本页听写记录，确定更新？') && !current) location.reload()
+      })
+      if (history.refreshRequired) showRefresh()
+    }
     function setMode(mode, title, tip) {
+      if (refresh && !refresh.hidden) showRefresh()
       document.body.dataset.mode = mode
       $('state').textContent = title
       $('detail').textContent = tip
@@ -800,6 +927,7 @@
       const s = current
       if (!s) return
       current = null
+      recent.clear()
       showPressure(null)
       document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
       const track = s.stream?.getAudioTracks()[0]
@@ -1016,13 +1144,14 @@
             s.target = msg.target
             s.speech = msg.speech
             if (!msg.target) setMode('waiting', '正在等待输入框', '切换到其他网页并点入输入框，或在下方试写。')
-            else if (msg.speech) setMode('speaking', '正在听写', '文字只写入说话时选中的输入框。')
+            else if (msg.speech) setMode('speaking', '正在听写', history.focusTime ? '文字只写入说话时选中的输入框。' : '已关闭按说话时的焦点写回。')
             else setMode('listening', '输入框已连接', '开始说话，文字会在光标处出现。')
             return
           }
           if (msg.type !== 'ready' || s.key) return
           clearTimeout(s.timeout)
           s.key = msg.key
+          sendEndpoint()
           if (msg.resources) showPressure(msg.resources)
           journal?.begin()
           polish?.ready?.()
@@ -1122,7 +1251,7 @@
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }
 
-    listen(document, 'tab-dictation:update', updates(revision, ui.signal, history, () => {
+    listen(document, 'tab-dictation:update', updates(revision, ui.signal, history, () => !!current, () => {
       const next = stop('', true)
       ui.abort()
       bars.forEach(el => el.remove())
@@ -1219,7 +1348,11 @@
     }
   }
 
-  function updates(revision, signal, history, dispose) {
+  function updates(revision, signal, history, recording, dispose) {
+    function deferUpdate() {
+      history.refreshRequired = true
+      document.dispatchEvent(new Event('tab-dictation:refresh-required'))
+    }
     const known = new Set(['public/reading.css','public/reading.js','public/screen.css','public/screen.js','public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
@@ -1230,13 +1363,19 @@
         const files = new Set(pending)
         const next = latest
         pending.clear()
+        // A remount would close the live WebSocket or dispose a running worker.
+        // Recheck after asynchronous staging in case capture started meanwhile.
+        const remount = [...files].some(file => !file.endsWith('.css'))
+        if (remount && (recording() || history.refreshRequired)) {
+          deferUpdate()
+          continue
+        }
         const previousEngine = globalThis.TabDictationBrowser
         const previousPolish = window.TabDictationPolish
         try {
           for (const ext of ['css','js']) if (files.has('public/reading.'+ext)) await stage('reading.'+ext,next,signal)
           for (const ext of ['css','js']) if (files.has('public/screen.'+ext)) await stage('screen.'+ext,next,signal)
           if (files.has('public/style.css')) await stage('style.css', next, signal)
-          const remount = [...files].some(file => !file.endsWith('.css'))
           if (remount) {
             const body = files.has('public/index.html') ? await markup(next, signal) : null
             const factory = files.has('public/app.js') ? await stage('app.js', next, signal) : mount
@@ -1255,6 +1394,12 @@
             if (!dev() || signal.aborted) return
             if (pending.size) {
               for (const file of files) pending.add(file)
+              continue
+            }
+            if (recording() || history.refreshRequired) {
+              if (inBrowser) globalThis.TabDictationBrowser = previousEngine
+              window.TabDictationPolish = previousPolish
+              deferUpdate()
               continue
             }
             const carry = dispose()
@@ -1279,7 +1424,7 @@
         } catch {
           if (inBrowser) globalThis.TabDictationBrowser = previousEngine
           window.TabDictationPolish = previousPolish
-          if (!signal.aborted) $('detail').textContent = '更新暂时不可用，已保留当前版本。'
+          if (!signal.aborted) document.dispatchEvent(new Event('tab-dictation:refresh-required'))
         }
       }
       busy = false
@@ -1290,6 +1435,7 @@
       try { update = JSON.parse(event.detail) } catch { return }
       if (typeof update?.revision !== 'string' || !update.revision || update.revision.length > 128 ||
           update.revision === revision || !Array.isArray(update.files)) return
+      if (update.files.some(name=>['public/identity.js','public/install.js'].includes(name))) return deferUpdate()
       const files = update.files.filter(name => known.has(name))
       if (!files.length) return
       latest = update.revision

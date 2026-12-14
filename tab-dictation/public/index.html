@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./reading.css">
   <script defer src="./reading.js"></script>
   <link rel="stylesheet" href="./screen.css">
+  <script defer src="./identity.js"></script>
   <script defer src="./screen.js"></script>
   <script defer src="./app.js"></script>
 </head>
@@ -21,8 +22,12 @@
   <header>
     <h1 class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#153731"/><path d="M8 16v4m6-11v18m7-15v12m7-8v4" stroke="#bdf5c6" stroke-width="3" stroke-linecap="round"/></svg>随页听写</h1>
     <span class="local">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
-      仅在本机识别
+      <span class="signal-path" aria-label="听写路径">
+        浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
+        → <span id="polish-path">未开启润稿</span>
+        <br>→ 其他标签页的输入框
+      </span>
+      <button type="button" id="refresh-app" hidden>刷新以更新</button>
       <button type="button" id="install-app" hidden>安装应用</button>
     </span>
   </header>
@@ -45,9 +50,26 @@
         </select>
         <span id="asr-note" aria-live="polite"></span>
       </div>
+      <div id="polish-picker" data-no-dictation data-no-reading hidden>
+        <label for="polish-model">润稿模型</label>
+        <select id="polish-model" aria-describedby="polish-model-info">
+          <option value="auto">自动 · 本机 Qwen</option>
+        </select>
+        <button id="polish-refresh" type="button" aria-label="刷新本机模型列表">刷新</button>
+        <span id="polish-model-info" role="status">自动模式按可用内存选择已安装的模型。</span>
+        <label class="switch"><input type="checkbox" id="polish-context" autocomplete="off" checked>仅在本机参考同源最近发送的内容与页面词汇</label>
+        <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
+      </div>
+      <label class="switch route-sound" data-no-dictation>
+        <input type="checkbox" id="focus-time" autocomplete="off" checked>按说话时的焦点写回
+      </label>
+      <div class="route-sound" data-no-dictation>
+        <label>停顿断句 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off"> 毫秒</label>
+        <small>越短越快定稿</small>
+      </div>
       <p id="resource-note" role="status" hidden></p>
       <label class="switch route-sound" data-no-dictation>
-        <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令）
+        <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令、写入文字）
       </label>
     </div>
     <div class="layout">
@@ -125,6 +147,7 @@
         </select>
       </label>
       <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">自动发送已定稿的消息</label>
+      <label class="line">停止输入后等待 <input id="send-delay" type="number" min="0.5" max="5" step="0.1" value="1.5" style="width:6em" autocomplete="off"> 秒再发送</label>
       <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。启用 DeepSeek 后发送润稿结果。</p>
       <p class="hint" id="lock-note"></p>
     </section>
@@ -192,6 +215,6 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="model">正在连接本机服务</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.16.0</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
 </body>
 </html>

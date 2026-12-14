@@ -219,6 +219,9 @@ footer { padding: 22px 3px 30px; line-height: 1.55; }
   margin-top: 14px; font-size: 14px; color: #21483b;
 }
 #asr-picker label { font-weight: 600; }
+.model-status { margin-top: 6px; color: #52695e; font-size: 13px; overflow-wrap: anywhere; }
+#model { font-weight: 600; color: #244b3f; }
+#identity { color: #325647; font-weight: 600; font-variant-numeric: tabular-nums; }
 #asr-model {
   max-width: 100%; min-width: 0; border: 1px solid #c5d5cb; border-radius: 10px;
   padding: 8px 10px; background: #fff; color: #153d32; font: inherit;

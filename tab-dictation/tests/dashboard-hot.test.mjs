@@ -51,7 +51,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -155,7 +155,7 @@ function fixture({multiSession = false, dev = true, loader = false, browser = fa
   }
   const cancel = id => state.timers.delete(id)
   const context = createContext({
-    document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
+    localStorage:storage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
     Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
     navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
@@ -228,17 +228,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.15\.0/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.16\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.15\.0 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.16\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.15.0'
+  data.tabDictationVersion = '1.16.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.16.0'
+  data.tabDictationVersion = '1.17.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -253,7 +253,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.15.0'
+  data.tabDictationVersion = '1.16.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -313,35 +313,23 @@ test('stylesheet swaps without detaching the current track or accepting other fi
   h.emit('stop')
 })
 
-test('hot code switch transfers one live track and lockstep cleanup leaves a single listener', async () => {
+test('a code update never disconnects a live session or forces a reload', async () => {
   const h = fixture()
   await h.start()
-  h.update('next', 'public/app.js','public/meter.js')
+  h.update('next','public/app.js','public/meter.js','public/index.html')
   await flush()
-  assert.equal(h.ready, 2)
-  assert.equal(h.requests.length, 1)
-  assert.equal(h.requests[0].enabled, false)
-  assert.equal(h.contexts[0].closed, true)
-  assert.equal(h.contexts[1].module.searchParams.get('v'), 'next')
-  assert.equal(h.nodes[0].port.closed, true)
-  assert.equal(h.nodes[0].port.onmessage, null)
-  assert.equal(h.sockets[0].readyState, 3)
-  assert.equal(h.sockets[0].onmessage, null)
-  assert.equal(h.sockets[0].sent.at(-1), 'stop')
-  assert.equal(h.field('toggle').clicks.size, 1)
-  assert.equal(h.field('wave').childNodes.length, 34)
-  h.sockets[1].message('ready')
-  assert.equal(h.requests[0].enabled, true)
-  assert.deepEqual([...h.timers.values()], [5000])
-  h.permission.state = 'denied'
-  h.permission.dispatchEvent(new Event('change'))
-  assert.equal(h.requests[0].readyState, 'ended')
-  assert.equal(h.sockets[1].readyState, 3)
-  h.update('again', 'public/app.js')
-  await flush()
-  assert.equal(h.requests.length, 1)
-  assert.equal(h.sockets.length, 2)
-  assert.equal(h.timers.size, 0)
+  assert.equal(h.ready,1)
+  assert.equal(h.requests.length,1)
+  assert.equal(h.requests[0].enabled,true)
+  assert.equal(h.sockets.length,1)
+  assert.equal(h.sockets[0].readyState,1)
+  assert.equal(h.field('refresh-app').hidden,false)
+  assert.equal(h.field('refresh-app').disabled,true)
+  h.emit('stop')
+  assert.equal(h.field('refresh-app').disabled,false)
+  assert.equal(h.requests[0].readyState,'ended')
+  for (const fn of h.field('refresh-app').clicks) fn({isTrusted:false})
+  assert.equal(h.ready,1)
 })
 
 test('markup rebuild preserves textarea, range, focus, hotwords and settings', async () => {
@@ -369,33 +357,29 @@ test('markup rebuild preserves textarea, range, focus, hotwords and settings', a
   assert.equal(h.requests.length, 0)
 })
 
-test('failed replacement keeps the old app running, manual stop during reload never revives it', async () => {
+test('failed replacement offers a manual update and can be retried while idle', async () => {
   const h = fixture()
-  await h.start()
   h.failLoad = true
   h.update('bad','public/app.js')
   await flush()
   assert.equal(h.ready, 1)
-  assert.equal(h.requests[0].enabled, true)
-  assert.equal(h.sockets[0].readyState, 1)
+  assert.equal(h.field('refresh-app').hidden,false)
   h.failLoad = false
   h.deferLoad = true
   h.update('later', 'public/app.js')
-  h.field('toggle').click()
   h.resolveLoad()
   await flush()
   assert.equal(h.ready, 2)
-  assert.equal(h.requests.length, 1)
-  assert.equal(h.requests[0].readyState, 'ended')
-  assert.equal(h.sockets.length, 1)
+  assert.equal(h.requests.length,0)
+  assert.equal(h.sockets.length,0)
   assert.equal(h.timers.size, 0)
 })
 
 test('a detached replacement that executes after timeout cannot install a second app', async () => {
   const h = fixture()
-  await h.start()
   h.deferLoad = true
   h.update('slow', 'public/app.js')
+  await h.start()
   h.expireAsset()
   await flush()
   h.resolveLoad()
@@ -411,7 +395,9 @@ test('a detached replacement that executes after timeout cannot install a second
 test('late permission grant after a cancelled start only stops the late media stream', async () => {
   const h = fixture({deferMedia:true})
   h.field('toggle').click()
+  await flush()
   h.update('during-start', 'public/app.js')
+  h.emit('stop')
   await flush()
   h.resolveMedia()
   await flush()
@@ -421,15 +407,14 @@ test('late permission grant after a cancelled start only stops the late media st
   assert.equal(h.timers.size, 0)
 })
 
-test('browser worker reload closes the old engine and preserves one microphone', async () => {
+test('browser worker changes leave the live engine untouched', async () => {
   const h = fixture({browser:true})
   await h.start()
   h.update('web', 'browser/worker.js', 'browser/engine.js')
   await flush()
-  assert.equal(h.workerClosed, true)
-  assert.equal(h.workerAborted, true)
-  assert.equal(h.sockets.length, 2)
-  h.sockets[1].message('ready')
+  assert.ok(!h.workerClosed && !h.workerAborted)
+  assert.equal(h.field('refresh-app').disabled,true)
+  assert.equal(h.sockets.length, 1)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].enabled, true)
   h.emit('stop')
@@ -635,6 +620,7 @@ test('log history and polish state survive hot updates with distinct keys after 
   h.sockets[0].log({target:'A', reason:'waiting', text:'First recording'})
   const first = before.updates[0]
   assert.equal(first.section, h.field('log-list').childNodes[0])
+  h.emit('stop')
   h.update('next', 'public/index.html','public/app.js','public/polish.js')
   await flush()
   const after = h.polishes[1]
@@ -645,7 +631,7 @@ test('log history and polish state survive hot updates with distinct keys after 
   assert.equal(after.restored[0].target, 'A')
   assert.equal(after.restored[0].section, h.field('log-list').childNodes[0])
   assert.equal(after.updates.length, 0)
-  h.sockets[1].message('ready')
+  await h.start()
   h.sockets[1].log({target:'A', text:'Second recording', done:true})
   assert.notEqual(after.updates[0].key, first.key)
   const list = h.field('log-list')
@@ -777,6 +763,34 @@ test('failed handoff leaves the previous page available and a cancelled wait can
   await flush()
   assert.equal(next.requests.length,1)
   assert.ok(!old.closed)
+})
+
+test('focus timing and endpoint apply live and persist across native and browser sessions', async () => {
+  const map = new Map()
+  const storage = {getItem:key=>map.get(key) ?? null,setItem:(key,value)=>map.set(key,value)}
+  for (const browser of [false,true]) {
+    const h = fixture({browser,storage}), states = []
+    h.document.addEventListener('tab-dictation:state',event=>states.push(JSON.parse(event.detail)))
+    const focus = h.field('focus-time'), endpoint = h.field('endpoint-ms')
+    assert.equal(focus.checked,!browser)
+    assert.equal(endpoint.value,browser ? '380' : '200')
+    await h.start()
+    const socket = h.sockets[0]
+    assert.equal(states.at(-1).focusTime,!browser)
+    assert.deepEqual(JSON.parse(socket.sent[0]),{type:'endpoint',ms:browser ? 380 : 200})
+    focus.checked = browser
+    focus.dispatchEvent(new Event('change'))
+    assert.equal(states.at(-1).focusTime,browser)
+    for (const [value,ms] of [['90',100],['9999',1500],['',200],['374',380]]) {
+      endpoint.value = value
+      endpoint.dispatchEvent(new Event('change'))
+      assert.equal(endpoint.value,String(ms))
+      assert.deepEqual(JSON.parse(socket.sent.at(-1)),{type:'endpoint',ms})
+    }
+    assert.equal(h.requests.length,1)
+    assert.equal(h.sockets.length,1)
+    h.emit('stop')
+  }
 })
 
 test('auto send is off by default, follows page levels, and resets on stop', async () => {
