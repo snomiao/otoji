@@ -190,7 +190,7 @@
       for(const [id,controls] of inventory){
         const model=status?.[id]
         if(!model)continue
-        const {info,release,remove,size,spinner}=controls
+        const {info,action,size,spinner}=controls
         const disk=model.downloaded===true?'已下载':model.partial?'部分下载':model.downloaded===false?'未下载':'缓存未知'
         const ram=model.loading?'加载中':'未加载'
         size.textContent=model.mb+' MB'
@@ -198,9 +198,12 @@
         controls.model=model
         info.textContent=model.loaded?'':model.shared?'服务端管理':disk+' · '+ram
         if(info.parentElement)info.parentElement.hidden=!!(model.shared && model.loaded)
-        release.hidden=remove.hidden=!!model.shared
-        release.disabled=!model.loaded || model.loading
-        remove.disabled=!!model.loading || (!model.downloaded&&!model.partial)
+        action.hidden=!!model.shared || (!model.loaded && !model.downloaded && !model.partial)
+        action.disabled=!!model.loading
+        action.textContent=model.loaded?'释放':'删除'
+        action.title=model.loaded?'释放内存，保留下载和勾选。下次需要时自动加载。':
+          '删除此模型的浏览器缓存，保留勾选。下次需要时自动重新下载。'
+        action.setAttribute('aria-description',action.title)
       }
       activity()
       position()
@@ -221,37 +224,47 @@
         icon(spinner,'saved','已安装')
       }
       else if(['qwen','lite','campp','browser-lite'].includes(id)){
-        const release=make('button','','释放'), remove=make('button','','删除')
-        release.type=remove.type='button'
-        release.disabled=remove.disabled=true
-        release.title='释放内存，保留下载和勾选。下次需要时自动加载。'
-        remove.title='删除此模型的浏览器缓存，保留勾选。下次需要时自动重新下载。'
+        const action=make('button','model-action')
+        action.type='button'
+        action.hidden=true
         const hint=make('span','model-action-hint')
-        for(const btn of [release,remove]){
-          btn.setAttribute('aria-description',btn.title)
-          for(const type of ['pointerenter','focus']) btn.addEventListener(type,()=>{hint.textContent=btn.title;position()})
-          for(const type of ['pointerleave','blur']) btn.addEventListener(type,()=>{hint.textContent=''})
-          btn.addEventListener('click',async e=>{
-            if(!e.isTrusted || btn.disabled)return
-            if(btn===remove && !window.confirm('删除 '+o.textContent+' 的浏览器缓存？勾选保持不变，下次使用将重新下载。'))return
-            btn.disabled=true
-            try {
-              const model=(await window.TabDictationLocations.inventory())[id]
-              if(model.loaded && !await window.TabDictationLocations.unload(id)){
-                hint.textContent='请在静音 3 秒后重试。使用声纹时请先关麦。'
-                return
-              }
-              if(btn===remove && !await window.TabDictationBrowser.deleteModel(id==='browser-lite'?'lite':id)){
+        const reveal=()=>row.classList.add('show-action')
+        size.addEventListener('pointerenter',reveal)
+        row.addEventListener('pointerleave',()=>row.classList.remove('show-action'))
+        size.addEventListener('click',e=>{
+          if(action.hidden)return
+          e.stopPropagation()
+          action.focus()
+        })
+        for(const type of ['pointerenter','focus']) action.addEventListener(type,()=>{hint.textContent=action.title;position()})
+        for(const type of ['pointerleave','blur']) action.addEventListener(type,()=>{hint.textContent=''})
+        let busy=false
+        action.addEventListener('click',async e=>{
+          if(!e.isTrusted || action.disabled || action.hidden || busy)return
+          const remove=!inventory.get(id)?.model?.loaded
+          if(remove && !window.confirm('删除 '+o.textContent+' 的浏览器缓存？勾选保持不变，下次使用将重新下载。'))return
+          busy=true
+          try {
+            const model=(await window.TabDictationLocations.inventory())[id]
+            if(!model || model.shared || model.loading || !!model.loaded===remove){
+              hint.textContent='模型状态已变化，请重试。'
+              return
+            }
+            if(remove){
+              if(!await window.TabDictationBrowser.deleteModel(id==='browser-lite'?'lite':id)){
                 hint.textContent='模型正在使用或缓存不可访问。'
                 return
               }
-              hint.textContent=btn===remove?'缓存已删除，勾选不变。':'内存已释放，勾选不变。'
-            } catch { hint.textContent='操作失败，请稍后重试。' }
-            finally { void refreshModels() }
-          })
-        }
-        bar.append(release,remove,hint)
-        inventory.set(id,{info,release,remove,size,spinner})
+            }else if(!await window.TabDictationLocations.unload(id)){
+              hint.textContent='请在静音 3 秒后重试。使用声纹时请先关麦。'
+              return
+            }
+            hint.textContent=remove?'缓存已删除，勾选不变。':'内存已释放，勾选不变。'
+          } catch { hint.textContent='操作失败，请稍后重试。' }
+          finally { await refreshModels(); busy=false }
+        })
+        bar.append(action,hint)
+        inventory.set(id,{info,action,size,spinner})
       }else return
       row.append(bar)
     }

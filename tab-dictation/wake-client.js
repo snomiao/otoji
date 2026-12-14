@@ -148,7 +148,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   // The synchronous revocation contains only random, single-binding handles.
   const revokeBus=bus+'.revoke'
   function detach(refs){
+    // A framework may reuse a control after moving it or changing its label.
+    // Only invalidation permits rediscovery. Explicit removal uses dropField.
+    const retry=refs.map(ref=>fields.get(ref)?.el).filter(Boolean)
     const removed=refs.filter(ref=>fields.delete(ref))
+    for(const el of retry)if(![...fields.values()].some(dest=>dest.el===el))assigned.delete(el)
     if(!removed.length)return
     GM_setValue(revokeBus,{refs:removed,at:now()})
     refreshNames()
@@ -220,7 +224,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     reset()
     key = next
     if(automatic()) void Promise.resolve().then(discover)
-    if (local) status(key ? '唤醒词模式已开启。单叫只写草稿。' : '唤醒词模式已关闭')
+    if (local) status(key ? '唤醒词模式已开启。指名发送由 4b2 控制。' : '唤醒词模式已关闭')
   }
   const valid = n => !!key && epoch === n && current() === key
   async function publish(channel,msg,n) {
@@ -507,7 +511,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (source && fields.get(source)!==existing) return false
       if (dest) {
         if (!unchanged(dest) || value(dest.el) !== dest.previous) return false
-        remember(msg,dest)
+        remember(msg,{...dest,automatic:managing.auto})
       }
       return true
     }
@@ -667,8 +671,21 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     let discoveryTimer
     const scheduleDiscovery = ()=>{
       if (!automatic() || discoveryTimer) return
-      discoveryTimer=setTimeout(()=>{discoveryTimer=null;void discover()},80)
+      discoveryTimer=setTimeout(()=>{discoveryTimer=null;sync()},80)
     }
+    // Hydration can replace the mobile textarea with a rich editor without focusin.
+    if(typeof MutationObserver==='function'){
+      const selector='textarea,input,[contenteditable]'
+      const observer=new MutationObserver(records=>{
+        if(!automatic() || document.hidden || discoveryTimer)return
+        if(records.some(r=>r.type==='attributes' ? r.target.matches(selector) :
+          [...r.addedNodes].some(el=>el.matches?.(selector)||el.querySelector?.(selector))))scheduleDiscovery()
+      })
+      observer.observe(document,{childList:true,subtree:true,attributes:true,
+        attributeFilter:['contenteditable','aria-label','readonly','disabled','hidden']})
+      hot?.dispose(()=>{observer.disconnect();clearTimeout(discoveryTimer)})
+    }
+    on(document,'visibilitychange',scheduleDiscovery)
     on(document,'focusin',scheduleDiscovery,true)
     on(document,'toggle',scheduleDiscovery,true)
     on(window,'focus',scheduleDiscovery)
@@ -678,7 +695,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         if (dest.el !== writing && event.composedPath().includes(dest.el)) {
           if (ownInput?.(dest.el)) dest.previous=value(dest.el)
           else if (dest.clicked && !value(dest.el)) dest.previous = ''
-          else detach([ref])
+          // Keep an automatic label while typing. A changed draft still fails
+          // the value check in apply; only clearing it restores an empty target.
+          else if(dest.automatic && unchanged(dest)){
+            if(!value(dest.el))dest.previous=''
+          }else detach([ref])
         }
       }
     },true)
