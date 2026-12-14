@@ -17,7 +17,7 @@ try {
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
   const fake = `
     window.TabDictationBrowser = {
-      async modelStatus(){return {qwen:{mb:624,loaded:true,downloaded:true},lite:{mb:228,downloaded:!window.removed,loaded:false}}},
+      async modelStatus(){return {qwen:{mb:624,loaded:!window.released,downloaded:true},lite:{mb:228,downloaded:!window.removed,loaded:false}}},
       async deleteModel(id){window.removed=id;return true},
       async prepare() {
         return {
@@ -185,6 +185,18 @@ try {
       name.getBoundingClientRect().right<=after.left
   }))
   await page.setViewportSize({width:1100,height:840})
+  {
+  const qwen=page.locator('.model-option:has(input[value="qwen"])')
+  await page.mouse.move(0,0)
+  await page.evaluate(()=>{document.activeElement.blur();window.TabDictationLocations.unload=async()=>window.released=true})
+  assert.equal(await qwen.locator('.model-action').isVisible(),false)
+  await qwen.locator('.model-size').hover()
+  await qwen.getByRole('button',{name:'释放'}).click()
+  await qwen.getByRole('button',{name:'删除'}).waitFor()
+  assert.equal(await qwen.locator('.model-action').count(),1)
+  assert.equal(await page.evaluate(()=>!!window.removed),false)
+  }
+  await option.locator('input').focus()
   const remove=option.getByRole('button',{name:'删除'})
   await remove.hover()
   assert.match(await option.innerText(),/保留勾选.*自动重新下载/)

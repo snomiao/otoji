@@ -550,3 +550,7 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
 
 #delivery-settings #send-phrase {width:7.5em;min-width:0;flex-shrink:1;font:inherit;padding:3px 7px;border:1px solid #cddad2;border-radius:7px}
 .pipeline #delivery-settings #send-phrase-note {width:auto;white-space:normal;font:12px/1.35 system-ui;color:#4c695c}
+
+.model-option:not(.show-action):not(:focus-within) .model-action { visibility:hidden; }
+.model-option .model-action[hidden] { display:none; }
+.model-option:has(.model-action:not([hidden])) .model-size { cursor:pointer; }
