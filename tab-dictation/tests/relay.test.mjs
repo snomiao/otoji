@@ -95,6 +95,20 @@ test('different pages under one origin share frequencies, rescan replaces rather
   await scan(slice)
   assert.deepEqual(JSON.parse(Buffer.from(slice.terms,'base64').toString()), ['小茉藍','GalaxyFjord'])
   assert.deepEqual(plain(await site(slice,[])),a)
+  for(let i=0;i<15;i++){
+    location.pathname='/more/'+i
+    await site(slice,[['Frequent',5]])
+  }
+  location.pathname='/current'
+  state.pageWords=()=>[['Fresh',1]]
+  await scan(slice)
+  assert.deepEqual(JSON.parse(Buffer.from(slice.terms,'base64').toString()),['Fresh','Frequent'])
+  assert.equal(slice.frequency.get('GalaxyFjord'),2)
+  assert.equal(slice.frequency.get('Frequent'),75)
+  state.pageWords=()=>[['Replacement',1]]
+  await scan(slice)
+  assert.ok(!slice.frequency.has('Fresh'))
+  assert.deepEqual(slice.ranked.join(','),'Replacement,Frequent')
   for (const origin of ['http://first.example', 'https://first.example:444', 'https://second.example']) {
     location.origin = origin
     assert.deepEqual(plain(await site(slice,b)),[['小茉藍',5],['GalaxyFjord',1],['NimbusZebra',1]])

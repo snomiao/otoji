@@ -59,6 +59,7 @@
       })
       restore.push(closePanel)
     }
+    bindDialog('words')
     bindDialog('wake')
     bindDialog('adapter')
     const nav = document.createElement('nav')
@@ -67,8 +68,8 @@
     main.before(nav)
     body.classList.add('td-screen')
     const items = [
-      ['模型','.intro'], ['连接','.guide'], ['热词','#vocabulary'],
-      ['词库','#td-catalog'], ['润稿','#polish-settings'], ['发送','.send-settings'],
+      ['模型','.intro'], ['连接','.guide'], ['热词','#words-rule'],
+      ['润稿','#polish-settings'], ['发送','.send-settings'],
       ['朗读','#reading-settings'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
     ].map(([label,selector]) => {
       const btn = document.createElement('button')
@@ -77,6 +78,7 @@
       nav.appendChild(btn)
       const item = {btn,selector}
       on(btn,'click',() => {
+        if (selector==='#words-rule') return main.querySelector('#words-config')?.click()
         const panel = item.panel
         if (!panel || panel.hidden) return
         if (!panel.hasAttribute('tabindex')) panel.tabIndex = -1
