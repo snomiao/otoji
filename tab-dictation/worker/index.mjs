@@ -137,7 +137,8 @@ export default {
     })
     const reject = status => Response.json({ error: status }, { status, headers })
     const url = new URL(request.url)
-    if (url.pathname !== '/polish' || url.search || !validOrigin(url.origin)) return reject(404)
+    const health = url.pathname === '/health' && request.method === 'GET'
+    if ((!health && url.pathname !== '/polish') || url.search || !validOrigin(url.origin)) return reject(404)
 
     const allowed = typeof env.ALLOWED_ORIGINS === 'string' &&
       env.ALLOWED_ORIGINS.split(',').map(value => value.trim())
@@ -149,6 +150,7 @@ export default {
     const origin = request.headers.get('Origin')
     if (!allowed.includes(origin)) return reject(403)
     headers.set('Access-Control-Allow-Origin', origin)
+    if (health) return Response.json({ok:true},{headers})
     if (request.method === 'OPTIONS') {
       const requested = (request.headers.get('Access-Control-Request-Headers') || '')
         .toLowerCase().split(',').map(name => name.trim()).sort()

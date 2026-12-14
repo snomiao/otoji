@@ -281,3 +281,14 @@ test('model failures, truncation, tool calls, reasoning and malformed outputs ar
     await rejected(await fetch(), 502)
   }
 })
+
+test('health checks validate service bindings and origin without inference',async()=>{
+  const {fetch,calls,keys}=service()
+  const probe={method:'GET',url:'https://worker.example/health'}
+  const response=await fetch(probe)
+  assert.deepEqual(await response.json(),{ok:true})
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'),ORIGIN)
+  await rejected(await fetch({...probe,headers:{Origin:'https://other.example'}}),403)
+  await rejected(await service({AI:null}).fetch(probe),503)
+  assert.deepEqual([calls,keys],[[],[]])
+})
