@@ -200,6 +200,41 @@
     }
   }
 
+  const PREVIEW_SAMPLES = RATE * 4
+
+  // A rolling window can open mid-word and revise the last few words of the
+  // previous preview. Match whole words or individual CJK characters, retaining
+  // the original punctuation and spelling outside the overlapping region.
+  function previewTokens(text) {
+    const tokens = []
+    const parts = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{M}\p{N}])+/gu
+    for (const part of text.matchAll(parts))
+      tokens.push({key:part[0].normalize('NFKC').toLowerCase(), index:part.index})
+    return tokens
+  }
+
+  function mergePreview(previous, tail) {
+    if (!previous) return tail
+    const left = previewTokens(previous).slice(-96)
+    const right = previewTokens(tail).slice(0,96)
+    let best = 0, merged = previous
+    // Prefer the longest anchor and then the one nearest the old suffix.
+    // Ignore up to two clipped tokens at the start of a moving window.
+    for (let j = 0; j < Math.min(3,right.length); j++) {
+      for (let i = left.length - 1; i >= 0; i--) {
+        let n = 0
+        while (i+n < left.length && j+n < right.length && left[i+n].key === right[j+n].key) n++
+        if (n <= best || left.length - i - n > 2) continue
+        if (n === 1 && (j || i + 1 !== left.length)) continue
+        best = n
+        merged = previous.slice(0,left[i].index) + tail.slice(right[j].index)
+      }
+    }
+    // A weak alignment must not append a duplicate phrase or drop the prefix.
+    // The authoritative job will still decode every sample of this utterance.
+    return merged
+  }
+
   // Only a single decoding job is in flight. Final jobs survive a tab switch,
   // and interim jobs are skipped whenever the worker is already busy.
   class Queue {
@@ -212,14 +247,20 @@
 
     push(target, final) {
       if (this.waiting.length >= 8) throw new Error('本地识别队列已满，请重新开启麦克风。')
-      const samples = new Float32Array(target.length)
-      let offset = 0
-      for (const chunk of target.chunks) {
-        samples.set(chunk, offset)
-        offset += chunk.length
+      // Keep the full target buffer intact for final correction. Copy from
+      // the tail, including only the needed suffix of the boundary frame.
+      const length = final ? target.length : Math.min(target.length, PREVIEW_SAMPLES)
+      const rolling = length < target.length
+      const samples = new Float32Array(length)
+      let remaining = length
+      for (let i = target.chunks.length - 1; remaining > 0; i--) {
+        const chunk = target.chunks[i]
+        const count = Math.min(chunk.length,remaining)
+        remaining -= count
+        samples.set(count === chunk.length ? chunk : chunk.subarray(-count),remaining)
       }
       target.jobs++
-      this.waiting.push({ target, index:target.results.length - 1, samples, final, words:target.words })
+      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, words:target.words })
       this.next()
     }
 
@@ -232,11 +273,14 @@
 
     result({ id, text }) {
       if (!this.busy || id !== this.id) return
-      const { target, index, words, final } = this.busy
+      const { target, index, words, final, rolling } = this.busy
       this.busy = null
       target.jobs--
-      if (text && !target.discarded) {
-        const next = restore(text, words)
+      if ((text || final) && !target.discarded) {
+        // Even an empty final supersedes the preview. Never promote draft
+        // words rejected by the full decode into an automatic send.
+        const recognized = restore(text || '', words)
+        const next = rolling ? mergePreview(target.results[index], recognized) : recognized
         if (next !== target.results[index]) {
           target.results[index] = next
           target.version++
@@ -511,9 +555,30 @@
     }
   }
 
+  // deviceMemory is a rounded capacity hint, not free RAM. Measured browser
+  // working set peaked above 2 GiB for Qwen. Leave room for the OS and tabs
+  // on smaller devices. Chromium's optional JS heap counters don't include
+  // all worker/GPU allocations, so only treat near exhaustion as pressure.
+  function memoryConstrained() {
+    try {
+      const capacity = globalThis.navigator?.deviceMemory
+      if (Number.isFinite(capacity) && capacity > 0 && capacity <= 4) return true
+    } catch { /* device hints unavailable */ }
+    try {
+      const heap = globalThis.performance?.memory
+      const limit = heap?.jsHeapSizeLimit, used = heap?.usedJSHeapSize
+      return Number.isFinite(limit) && limit > 0 && Number.isFinite(used) &&
+        used >= limit * .85 && limit - used < 512 * 1024 * 1024
+    } catch { return false }
+  }
+
   async function prepare(progress = () => {}, signal, model = 'auto') {
     if (model === 'qwen' || model === 'lite') return startWorker(progress, signal, model)
     if (model === 'auto') {
+      if (memoryConstrained()) {
+        progress('可用内存可能不足，自动选择 SenseVoice 轻量模型…')
+        return startWorker(progress, signal, 'lite')
+      }
       try {
         return await startWorker(progress, signal, 'qwen')
       } catch (error) {
@@ -533,9 +598,36 @@
       const worker = new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
       let ready = false, stopped = false, socket, timeline, lastStatus = 0
 
+      // Report pressure changes without interrupting an active recording.
+      // Do not infer CPU load from core count, timer delays or ASR latency.
+      let pressure, highCpu = false, lowMemory, nextCheck = 0
+      function resources(now, force = false) {
+        if (stopped || (!force && now < nextCheck)) return
+        nextCheck = now + 5000
+        const constrained = memoryConstrained()
+        if (!force && constrained === lowMemory) return
+        lowMemory = constrained
+        emit({type:'resources', model:mode, lowMemory, highCpu})
+      }
+      function observeCpu() {
+        try {
+          if (!globalThis.PressureObserver) return
+          pressure = new PressureObserver(records => {
+            if (stopped || !records.length) return
+            const state = records[records.length - 1].state
+            const high = state === 'serious' || state === 'critical'
+            if (high === highCpu) return
+            highCpu = high
+            resources(Date.now(), true)
+          })
+          pressure.observe('cpu', {sampleInterval:1000}).catch(() => pressure.disconnect())
+        } catch { /* unsupported or denied by browser policy */ }
+      }
+
       function close(error) {
         if (stopped) return
         stopped = true
+        pressure?.disconnect()
         document.removeEventListener('tab-dictation:request', request)
         signal?.removeEventListener('abort', abort)
         worker.onmessage = worker.onerror = worker.onmessageerror = null
@@ -577,6 +669,7 @@
           timeline.frame(packet, now)
           if (now - lastStatus >= 200) {
             lastStatus = now
+            resources(now)
             emit(timeline.status(now))
           }
         } catch (error) { close(error) }
@@ -588,7 +681,10 @@
         socket = { readyState:1, bufferedAmount:0, send, close:abort }
         document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
-          if (!stopped) emit({ type:'ready', key:randomKey(), vocabulary:true })
+          if (stopped) return
+          emit({ type:'ready', key:randomKey(), vocabulary:true })
+          resources(Date.now())
+          if (!stopped) observeCpu()
         })
         return socket
       }
@@ -601,7 +697,7 @@
         if (data.type === 'progress') progress(data.message)
         if (data.type === 'ready' && !ready) {
           ready = true
-          resolve({ connect, close:abort, model:mode })
+          resolve({ connect, close:abort, model:mode, lowMemory:memoryConstrained() })
         }
         if (data.type === 'result') timeline?.queue.result(data)
       }

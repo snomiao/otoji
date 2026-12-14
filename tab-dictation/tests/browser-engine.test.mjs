@@ -11,7 +11,7 @@ const engine = source('engine.js')
 const a = 'a'.repeat(32), b = 'b'.repeat(32)
 const words = terms => Buffer.from(JSON.stringify(terms)).toString('base64')
 
-function harness(mode = 'auto') {
+function harness(mode = 'auto', hints = {}) {
   const document = new EventTarget()
   document.baseURI = 'https://example.test/dictation/'
   const controller = new AbortController()
@@ -34,7 +34,7 @@ function harness(mode = 'auto') {
     terminate() { this.terminated = true }
     emit(data) { this.onmessage?.({ data }) }
   }
-  const context = { document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
+  const context = { ...hints, document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
   const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
@@ -457,6 +457,69 @@ test('overlapping new target cannot consume already confirmed protected samples'
   assert.equal(h.tasks.length, 1)
 })
 
+test('rolling previews use only the last four seconds and preserve the complete final audio', async () => {
+  const h = harness()
+  await h.start()
+  h.query(a,1000,1000)
+  const script = [
+    ['Start with a Quick, brown fo', 'Start with a Quick, brown fo'],
+    ['quick brown fox jumps', 'Start with a quick brown fox jumps'],
+    ['own fox jumps today', 'Start with a quick brown fox jumps today'],
+    ['unrelated noisy preview', 'Start with a quick brown fox jumps today']
+  ]
+  let queued = 0
+  for (let i = 0; i < 30; i++) {
+    const at = 1000 + 200 * i
+    h.audio(at,10,time => time < 1500 ? -.25 : .25)
+    h.query(a,1000,at+200)
+    if (h.tasks.length === queued) continue
+    const job = h.tasks[queued]
+    assert.equal(job.final,false)
+    assert.ok(job.samples.length <= 4 * 16000)
+    if (i >= 20) {
+      assert.equal(job.samples.length,4 * 16000)
+      assert.ok(job.samples.every(value => value === .25))
+    }
+    const [text,expected] = script[i < 20 ? 0 : i < 23 ? 1 : i < 26 ? 2 : 3]
+    h.finish(queued++,text)
+    assert.equal(h.logs.at(-1).text,expected)
+    assert.equal(h.logs.at(-1).finalized,0)
+    assert.equal(h.query(a,1000,at+200).body.finalLength,0)
+  }
+  assert.ok(queued >= 10)
+  h.query(a,1000,7000,true)
+  const full = h.tasks[queued]
+  assert.equal(full.final,true)
+  assert.equal(full.samples.length,6 * 16000)
+  assert.ok(full.samples.subarray(0,8000).every(x => x === -.25))
+  assert.ok(full.samples.subarray(8000).every(x => x === .25))
+  h.finish(queued,'An authoritative correction.')
+  assert.deepEqual(h.logs.at(-1).sentences,['An authoritative correction.'])
+  assert.equal(h.logs.at(-1).finalized,1)
+})
+
+test('rolling CJK previews join across punctuation and never finalize rejected words', async () => {
+  const h = harness()
+  await h.start()
+  h.query(a,1000,1000)
+  let jobs = 0
+  for (let i = 0; i < 24; i++) {
+    const at = 1000 + 200 * i
+    h.audio(at,10)
+    h.query(a,1000,at+200)
+    if (h.tasks.length > jobs)
+      h.finish(jobs++, i < 20 ? '明天去東京，大學' : '東京大學圖書館')
+  }
+  assert.equal(h.logs.at(-1).text,'明天去東京大學圖書館')
+  assert.equal(h.logs.at(-1).finalized,0)
+  h.query(a,1000,5800,true)
+  h.finish(jobs,'')
+  assert.deepEqual(h.logs.at(-1).sentences,[])
+  assert.equal(h.logs.at(-1).text,'')
+  assert.equal(h.logs.at(-1).finalized,0)
+  assert.equal(h.query(a,1000,5800,true).body.finalLength,0)
+})
+
 test('uninterrupted speech finalizes after twelve seconds with coalesced drafts', async () => {
   const h = harness()
   await h.start()
@@ -511,6 +574,72 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   assert.ok(seen.subarray(0, 2560).every(x => x === 0))
   assert.ok(seen.subarray(-2560).every(x => x === 0))
   assert.ok(seen.subarray(2560, -2560).every(x => x === .25))
+})
+
+test('Auto chooses lightweight before any Qwen load on small devices or near-exhausted heaps', async () => {
+  const MiB = 1024 * 1024
+  for (const hints of [
+    {navigator:{deviceMemory:4}},
+    {navigator:{deviceMemory:8}, performance:{memory:{jsHeapSizeLimit:4096*MiB, usedJSHeapSize:3900*MiB}}}
+  ]) {
+    const h = harness('auto', hints)
+    assert.deepEqual(h.modes,['lite'])
+    const ready = await h.start()
+    assert.equal(ready.lowMemory,true)
+    assert.equal(ready.model,'lite')
+    assert.match(h.progress[0], /SenseVoice/)
+    assert.deepEqual(h.events[1], {type:'resources', model:'lite', lowMemory:true, highCpu:false})
+    ready.close()
+  }
+})
+
+test('explicit choice wins and inaccessible memory hints do not force fallback', async () => {
+  const selected = harness('qwen', {navigator:{deviceMemory:2}})
+  const ready = await selected.start()
+  assert.equal(ready.model,'qwen')
+  assert.equal(ready.lowMemory,true)
+  ready.close()
+  const unknown = harness('auto', {
+    navigator:{get deviceMemory() { throw Error('denied') }},
+    performance:{get memory() { throw Error('denied') }},
+    PressureObserver:class { constructor() { throw Error('unsupported') } }
+  })
+  const normal = await unknown.start()
+  assert.equal(normal.model,'qwen')
+  assert.equal(normal.lowMemory,false)
+  normal.close()
+})
+
+test('CPU and heap pressure report changes without reloading the worker or switching during capture', async () => {
+  let notify, disconnected = false, observing
+  class PressureObserver {
+    constructor(callback) { notify = callback }
+    async observe(source) { observing = source }
+    disconnect() { disconnected = true }
+  }
+  const memory = {jsHeapSizeLimit:2**31,usedJSHeapSize:2**28}
+  const h = harness('auto',{PressureObserver,performance:{memory}})
+  const ready = await h.start()
+  assert.equal(observing,'cpu')
+  const reports = () => h.events.filter(event => event.type === 'resources')
+  notify([{state:'serious'}])
+  notify([{state:'critical'}])
+  assert.equal(reports().length,2)
+  assert.equal(reports().at(-1).highCpu,true)
+  memory.usedJSHeapSize = 2**31 - 100
+  h.audio(1000,260,() => 0)
+  assert.deepEqual(reports().at(-1),{type:'resources',model:'qwen',lowMemory:true,highCpu:true})
+  memory.usedJSHeapSize = 2**28
+  notify([{state:'critical'},{state:'nominal'}])
+  assert.deepEqual(reports().at(-1),{type:'resources',model:'qwen',lowMemory:false,highCpu:false})
+  assert.deepEqual(h.modes,['qwen'])
+  assert.equal(h.worker.terminated,false)
+  assert.equal(h.socket.readyState,1)
+  ready.close()
+  assert.equal(disconnected,true)
+  const count = reports().length
+  notify([{state:'critical'}])
+  assert.equal(reports().length,count)
 })
 
 test('a failed WebGPU worker is terminated before using the lightweight recognizer', async () => {
