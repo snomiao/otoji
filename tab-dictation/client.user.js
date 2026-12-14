@@ -11,6 +11,8 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM_removeValueChangeListener
+// @grant        GM_unregisterMenuCommand
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
@@ -21,6 +23,14 @@
 
 (() => {
   'use strict'
+  /*__edition__*/
+  if (typeof __tdHot !== 'undefined') {
+    run(__tdHot, GM_addValueChangeListener, GM_registerMenuCommand, setTimeout, clearTimeout,
+      typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : undefined,
+      typeof GM_removeValueChangeListener === 'function' ? GM_removeValueChangeListener : undefined)
+  } else dictationEdition('prod', () => mountProduction(run))
+  function run(__tdHot, GM_addValueChangeListener, GM_registerMenuCommand,
+    setTimeout, clearTimeout, GM_xmlhttpRequest, GM_removeValueChangeListener) {
   const HUB = 'http://127.0.0.1:17860'
   const STATE = 'tab-dictation.live.v1'
   const STOP = 'tab-dictation.stop.v1'
@@ -445,7 +455,7 @@
     // An already recording pre-handoff dashboard would restart its socket if
     // the upgrade remounted it. Defer that update until capture has stopped.
     let deferred
-    if (hot && !document.documentElement?.dataset.tabDictationHandoff) {
+    if (hot && !hot.production && !document.documentElement?.dataset.tabDictationHandoff) {
       on(document,'tab-dictation:update',event => {
         if (!owner || document.documentElement?.dataset.tabDictationHandoff) return
         let update
@@ -2308,4 +2318,5 @@ SOFTWARE.
   syncReading = installReading({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner})
   state(GM_getValue(STATE, null))
+  }
 })()

@@ -56,7 +56,7 @@ def atomic_write(path, data):
 
 def build():
     template = ROOT / "client.user.js"
-    modules = ["reading-client", "wake-client"]
+    modules = ["reading-client", "edition", "wake-client"]
     output = ROOT / "public" / "tab-dictation.user.js"
     if not CACHE.is_file() or CACHE.stat().st_size != BITS // 8:
         atomic_write(CACHE, make_filter())
