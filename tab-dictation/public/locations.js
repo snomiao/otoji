@@ -109,7 +109,81 @@
       paint()
     }
     const inventory = new Map()
-    let revision = 0, timer
+    const probes=new WeakMap()
+    let revision = 0, timer, poll
+    // One fixed slot. Only a positive probe on this exact configuration earns a checkmark.
+    function icon(slot,state,label) {
+      if(slot.dataset.state===state && slot.title===label)return
+      slot.dataset.state=state
+      slot.title=label
+      slot.parentElement?.setAttribute('aria-description',label)
+      slot.replaceChildren()
+      const shapes={
+        saved:'M4 3h12l5 5v13H3V3z M7 3v6h9V3 M7 21v-8h10v8',
+        ready:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12l3 3 7-7',
+        running:'M12 2a10 10 0 1 1-10 10',
+        error:'M12 3v11 M12 19v1'
+      }
+      if(!shapes[state])return
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+      svg.setAttribute('viewBox','0 0 24 24')
+      const path=document.createElementNS(svg.namespaceURI,'path')
+      path.setAttribute('d',shapes[state])
+      svg.append(path)
+      slot.append(svg)
+    }
+    function activity(){
+      for(const [id,c] of inventory){
+        const m=c.model
+        if(!m)continue
+        const running=m.loaded && (m.running || window.TabDictationLocations.running?.(id))
+        if(m.loading || running)icon(c.spinner,'running',m.loading?'加载中':'运行中')
+        else if(m.loaded)icon(c.spinner,'ready','已加载')
+        else if(m.downloaded)icon(c.spinner,'saved','已下载')
+        else icon(c.spinner,'idle',c.info.textContent)
+      }
+    }
+    function apiRow(id,bar,info,slot){
+      const action=make('button','api-check')
+      action.type='button'
+      bar.append(action)
+      const config=()=>stage==='polish'?window.TabDictationLocations.polishProvider?.(id):entry.config
+      function sync(){
+        const provider=config()
+        const check=provider && probes.get(provider)
+        const state=provider && check && Date.now()-check.at<60000 ? check.state : ''
+        const pending=state==='running'
+        action.disabled=pending
+        action.textContent=!provider?'配置':pending?'测试中':state?'重测':'测试'
+        action.title=provider?'仅检查服务 /health，不发送密钥、语音或文字':'打开 API 配置'
+        info.textContent=!provider?'未配置':pending?'检查中':state==='ready'?'服务正常':state==='error'?'未通过':'未测试'
+        icon(slot,state||'idle',info.textContent)
+      }
+      sync()
+      action.addEventListener('click',async event=>{
+        if(!event.isTrusted)return
+        const provider=config()
+        if(!provider){
+          panel.hidePopover()
+          if(stage==='polish')window.TabDictationLocations.configurePolish?.(id)
+          else configure(entry,false,()=>apply([id]))
+          return
+        }
+        const check={at:Date.now(),state:'running'}
+        probes.set(provider,check)
+        sync()
+        try {
+          const url=new URL('/health',provider.endpoint)
+          const response=await fetch(url,{method:'GET',credentials:'omit',redirect:'error',
+            referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(4000)])})
+          if(!response.ok || response.redirected)throw new Error()
+          const data=await response.json()
+          check.state=data?.ok===true || ['ok','healthy','up'].includes(data?.status)?'ready':'error'
+        }catch{check.state='error'}
+        check.at=Date.now()
+        if(!signal.aborted && open())render()
+      })
+    }
     async function refreshModels(){
       if (!inventory.size || signal.aborted || !open()) return
       const generation=++revision
@@ -118,25 +192,35 @@
       for(const [id,controls] of inventory){
         const model=status?.[id]
         if(!model)continue
-        const {info,release,remove}=controls
+        const {info,release,remove,size,spinner}=controls
         const disk=model.downloaded===true?'已下载':model.partial?'部分下载':model.downloaded===false?'未下载':'缓存未知'
         const ram=model.loading?'加载中':model.loaded?'已加载':'未加载'
-        info.textContent='约 '+model.mb+' MB · '+(model.shared?(model.loaded?'此会话已加载':'服务端管理'):disk+' · '+ram)
+        size.textContent=model.mb+' MB'
+        size.title='预计下载大小'
+        controls.model=model
+        info.textContent=model.shared?(model.loaded?'已加载':'服务端管理'):disk+' · '+ram
         release.hidden=remove.hidden=!!model.shared
         release.disabled=!model.loaded || model.loading
         remove.disabled=!!model.loading || (!model.downloaded&&!model.partial)
       }
+      activity()
       position()
     }
-    function inventoryRow(row,o){
+    function inventoryRow(row,o,size,spinner){
       if (o.disabled)return
       const id=o.value
       const bar=make('div','model-resources')
       const info=make('span','','')
       bar.append(info)
-      if(cloud(id)) info.textContent='API · 无需本地下载'
-      else if(stage==='wake') info.textContent='复用语音识别 · 额外 0 MB'
-      else if(stage==='polish') info.textContent='已安装 · 由本机服务管理'
+      if(cloud(id)) apiRow(id,bar,info,spinner)
+      else if(stage==='wake') {
+        info.textContent='复用语音识别'
+        size.textContent='0 MB'
+      }
+      else if(stage==='polish') {
+        info.textContent='已安装 · 本机管理'
+        icon(spinner,'saved','已安装')
+      }
       else if(['qwen','lite','campp'].includes(id)){
         const release=make('button','','释放'), remove=make('button','','删除')
         release.type=remove.type='button'
@@ -168,7 +252,7 @@
           })
         }
         bar.append(release,remove,hint)
-        inventory.set(id,{info,release,remove})
+        inventory.set(id,{info,release,remove,size,spinner})
       }else return
       row.append(bar)
     }
@@ -178,6 +262,19 @@
       const focused=list.contains(active)?active:null
       list.replaceChildren()
       for(const o of options()){
+        if(o.value==='app'){
+          const row=make('div','model-app-row')
+          const connect=make('button','model-connect','连接')
+          connect.type='button'
+          connect.addEventListener('click',e=>{
+            if(!e.isTrusted)return
+            panel.hidePopover()
+            window.TabDictationScreen?.connect('app')
+          })
+          row.append(make('span','','本机 Otoji App'),connect)
+          list.append(row)
+          continue
+        }
         if(link(o.value)){
           const go=make('button','model-link',o.textContent)
           go.type='button'
@@ -189,11 +286,17 @@
         }
         const row=make('div','model-option')
         const label=make('label','model-check')
-        const only=make('button','model-only',o.textContent)
+        const only=make('button','model-only')
+        const spinner=make('span','model-icon')
+        spinner.setAttribute('aria-hidden','true')
+        const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
+        const name=make('span','model-name',mb?o.textContent.slice(0,-mb[0].length):o.textContent)
+        const size=make('span','model-size',mb?mb[1]:'')
+        only.append(spinner,name,size)
         only.type='button'
         only.value=o.value
         only.disabled=o.disabled || select.disabled
-        only.title='只选此项'
+        only.title=o.textContent+' · 只选此项'
         only.setAttribute('aria-label','只选 '+o.textContent)
         const input=document.createElement('input')
         input.type='checkbox'
@@ -202,7 +305,7 @@
         input.setAttribute('aria-label','多选 '+o.textContent)
         label.append(input)
         row.append(label,only)
-        inventoryRow(row,o)
+        inventoryRow(row,o,size,spinner)
         list.append(row)
         only.addEventListener('click',e=>choose(e,true))
         input.addEventListener('change',e=>choose(e,false))
@@ -244,9 +347,11 @@
     on(document,'change',e=>{
       if(e.target===gate||e.target===select)queueMicrotask(paint)
     })
-    signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
+    signal.addEventListener('abort',()=>{clearInterval(timer);clearInterval(poll)},{once:true})
     on(panel,'toggle',()=>{
       clearInterval(timer)
+      clearInterval(poll)
+      if(open() && ['asr','speaker'].includes(stage))poll=setInterval(activity,200)
       if(open() && ['asr','speaker'].includes(stage)) timer=setInterval(refreshModels,1800)
       button.setAttribute('aria-expanded',String(open()))
       if(open()){

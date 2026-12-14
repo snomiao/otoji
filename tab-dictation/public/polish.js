@@ -378,7 +378,7 @@
           const {name,size} = item || {}
           if (typeof name !== 'string' || !/^qwen[\w.:-]{1,90}$/i.test(name) ||
               !Number.isSafeInteger(size) || size <= 0) continue
-          installed.set(name,name + ' · ' + (size / 1073741824).toFixed(1) + ' GiB')
+          installed.set(name,name + ' · ' + Math.ceil(size / 1000000) + ' MB')
         }
         inventory = installed.size ? '' : '本机模型不可用，请先安装 Qwen。'
         options()
@@ -497,7 +497,7 @@
     const notice = build('p',form,'polish-info')
     notice.id = 'polish-notice'
     notice.setAttribute('role','status')
-    let agent, endpoint, token, requestedModel, ready = false
+    let provider, popup, agent, endpoint, token, requestedModel, ready = false
     const clearPending = () => {
       agent?.close()
       agent = null
@@ -638,6 +638,7 @@
     }
 
     function disable() {
+      provider=undefined
       clearPending()
       offline = false
       rewrite.checked = false
@@ -670,12 +671,38 @@
     }
     offlineToggle?.addEventListener('click',toggleLocal,{signal:lifetime.signal})
     function disclose() {
+      if (!popup && document.body && typeof HTMLDialogElement!=='undefined') {
+        popup=build('dialog',document.body,'polish-config')
+        popup.id='polish-config'
+        popup.setAttribute('data-no-dictation','')
+        popup.setAttribute('data-no-reading','')
+        popup.setAttribute('aria-label','润稿 API 配置')
+        const close=build('button',popup,'','关闭')
+        close.type='button'
+        close.addEventListener('click',()=>popup.close())
+        popup.addEventListener('close',()=>{
+          if (popup.open) return
+          form.open=false
+          header.hidden=false
+          root.appendChild(form)
+          if(!agent){secret.value=chatKey.value='';revoke()}
+        })
+      }
+      if(popup && !popup.open){
+        header.hidden=true
+        popup.appendChild(form)
+        popup.showModal()
+      }
       form.open = true
       const first = byok() ? chatUrl : url
-      first.focus?.()
-      form.scrollIntoView?.({block:'nearest'})
+      first.focus?.({preventScroll:true})
       notice.textContent = byok() ? '请确认接口地址及发送范围，再手动开启。' : '请确认发送范围，填写 Worker 地址和口令后点开启。'
     }
+    header.addEventListener('click',event=>{
+      if (!event.isTrusted || !useApi()) return
+      event.preventDefault()
+      disclose()
+    },{signal:lifetime.signal})
     enabledCheck?.addEventListener('change',event=>{
       if (!event.isTrusted || enabledCheck.checked === !!agent) return reflect()
       if (agent) return disable()
@@ -743,9 +770,11 @@
         token = secret.value
         secret.value = ''
       }
+      provider={endpoint,id:byok()?'byok':'api'}
       agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
       reflect()
+      popup?.close()
     },{signal:lifetime.signal})
     reflect()
 
@@ -755,6 +784,13 @@
         if (!trace) return
         trace.delivery = message
         refresh()
+      },
+      provider(id) { return agent && !offline && provider?.id===id ? provider : null },
+      configure(id) {
+        if (!model || !['byok','api'].includes(id))return
+        if (selected===id) return disclose()
+        model.value=id
+        model.dispatchEvent(new Event('change',{bubbles:true}))
       },
       isEnabled() { return !!agent },
       activeModel() {
@@ -788,6 +824,7 @@
         ready = false
         disable()
         lifetime.abort()
+        popup?.remove()
         marker.remove()
         offlineToggle?.remove()
         slots.clear()

@@ -1,6 +1,24 @@
 // Keep the microphone and log visible while navigating the settings.
 (() => {
   let dispose
+  function connect(key) {
+    const entries=document.getElementById('capability-list')
+    if (!entries) return
+    const entry=[...entries.querySelectorAll('[data-connect]')].find(node=>node.dataset.connect===key)
+    const dialog=document.getElementById('connector-guide')
+    if (!entry || !dialog) return
+    if (entries.contains(document.activeElement)) document.getElementById('capability-trigger').focus({preventScroll:true})
+    if (dialog.open) dialog.close()
+    if (key==='script') {
+      document.getElementById('connection-status').click()
+      return
+    }
+    if (!entries.hidden) document.getElementById('capability-trigger').click()
+    document.getElementById('connector-title').textContent=entry.getAttribute('aria-label')
+    for (const section of dialog.querySelectorAll('[data-guide]')) section.hidden=section.dataset.guide!==key
+    dialog.showModal()
+    dialog.scrollTop=0
+  }
   function mount({signal}) {
     dispose?.()
     const body = document.body
@@ -10,6 +28,34 @@
     if (!mic || !log || signal.aborted) return
     const lifetime = new AbortController()
     const on = (node,type,fn) => node?.addEventListener(type,fn,{signal:lifetime.signal})
+    const guide=document.getElementById('connector-guide')
+    for (const button of main.querySelectorAll('#capability-list [data-connect]')) {
+      on(button,'click',()=>connect(button.dataset.connect))
+    }
+    on(document.getElementById('connector-close'),'click',()=>guide.close())
+    on(document.getElementById('connector-script'),'click',()=>connect('script'))
+    on(guide,'click',event=>{
+      if (event.target!==guide) return
+      const rect=guide.getBoundingClientRect()
+      if (event.clientX<rect.left || event.clientX>rect.right ||
+          event.clientY<rect.top || event.clientY>rect.bottom) guide.close()
+    })
+    const localURL=document.getElementById('connector-url')
+    const error=document.getElementById('connector-error')
+    on(localURL,'input',()=>{error.textContent=''})
+    on(document.getElementById('connector-local'),'submit',event=>{
+      event.preventDefault()
+      let url
+      try { url=new URL(localURL.value) } catch {}
+      if (!url || !['http:','https:'].includes(url.protocol) ||
+          !['localhost','127.0.0.1','[::1]'].includes(url.hostname) ||
+          url.username || url.password || url.search || url.hash) {
+        error.textContent='请输入本机 HTTP 或 HTTPS 地址，仅支持 localhost、127.0.0.1 和 [::1]，不含凭据、查询参数或片段。'
+        localURL.focus()
+        return
+      }
+      window.open(url.href,'_blank','noopener,noreferrer')
+    })
     const restore = [mic,log].map(card => {
       const marker = document.createComment('dashboard')
       card.before(marker)
@@ -223,6 +269,7 @@
     refresh()
     dispose = () => {
       lifetime.abort()
+      if (guide?.open) guide.close()
       observer.disconnect()
       nav.remove()
       for (const reset of restore) reset()
@@ -232,7 +279,7 @@
     }
     on(signal,'abort',dispose)
   }
-  window.TabDictationScreen = {mount}
+  window.TabDictationScreen = {mount,connect}
 })()
 
 // Own only the controls. The audio session decides when each transition is safe.
