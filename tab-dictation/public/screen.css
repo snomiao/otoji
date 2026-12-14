@@ -397,6 +397,22 @@ footer > span:last-child { margin-inline-start:auto; }
 #words-dialog { width:min(800px,94vw); box-sizing:border-box; }
 #words-dialog #vocabulary[hidden] { display:block !important; }
 #words-dialog:not(:has(#vocabulary[hidden])) > .hint { display:none; }
+#word-matrix { width:100%; min-width:0; }
+#word-matrix table { width:100%; table-layout:fixed; border-spacing:3px; font-size:13px; }
+#word-matrix th { padding:0; font-weight:600; }
+#word-matrix td { padding:0; }
+#word-matrix button { width:100%; padding:7px 0; border:none; border-radius:6px; cursor:pointer; font:inherit; color:#45594e; background:#edf1ef; }
+#word-matrix button[data-strength="1"] { background:#dff2e7; color:#24543d; }
+#word-matrix button[data-strength="2"] { background:#97dcbb; color:#163c28; }
+#word-matrix button[data-strength="3"] { background:#196044; color:white; }
+#word-matrix button:disabled { background:#f6f6f6; color:#8a928d; cursor:not-allowed; }
+#word-matrix button:enabled:hover { outline:1px solid #196044; }
+#word-matrix p { margin:4px 0 0; }
+#word-privacy[data-sharing="true"] { color:#9b3c13; font-weight:600; }
+@media (max-width:480px) {
+  #words-dialog .choices { margin-left:0; }
+  #word-matrix table { font-size:12px; border-spacing:2px; }
+}
 #words-dialog #td-catalog { padding:10px 0; margin:0; border:none; }
 
 .pipeline #reply-step #reply-mode { grid-column:2; }

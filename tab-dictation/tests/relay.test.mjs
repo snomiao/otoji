@@ -84,11 +84,11 @@ test('different pages under one origin share frequencies, rescan replaces rather
     active:slice, topK:2, local:false, now:Date.now, document:{hidden:false, hasFocus:()=>true}}
   const site = runInNewContext(codec + '\n' + words + '\n;siteWords',state)
   const a = [['GalaxyFjord',2],['小茉藍',1]]
-  assert.deepEqual(plain(await site(slice,a)),a)
-  assert.deepEqual(plain(await site(slice,a)),a)
+  assert.deepEqual(plain(await site(slice,a)),a.map(([w,n])=>[w,n*4]))
+  assert.deepEqual(plain(await site(slice,a)),a.map(([w,n])=>[w,n*4]))
   location.pathname = '/next'
   const b = [['GalaxyFjord',1],['小茉藍',5],['NimbusZebra',1]]
-  const totals = [['小茉藍',6],['GalaxyFjord',3],['NimbusZebra',1]]
+  const totals = [['小茉藍',21],['GalaxyFjord',6],['NimbusZebra',4]]
   assert.deepEqual(plain(await site(slice,b)),totals)
   const scan = runInNewContext('updateWords', state)
   state.pageWords = () => b
@@ -102,16 +102,16 @@ test('different pages under one origin share frequencies, rescan replaces rather
   location.pathname='/current'
   state.pageWords=()=>[['Fresh',1]]
   await scan(slice)
-  assert.deepEqual(JSON.parse(Buffer.from(slice.terms,'base64').toString()),['Fresh','Frequent'])
+  assert.deepEqual(JSON.parse(Buffer.from(slice.terms,'base64').toString()),['Frequent','Fresh'])
   assert.equal(slice.frequency.get('GalaxyFjord'),2)
   assert.equal(slice.frequency.get('Frequent'),75)
   state.pageWords=()=>[['Replacement',1]]
   await scan(slice)
   assert.ok(!slice.frequency.has('Fresh'))
-  assert.deepEqual(slice.ranked.join(','),'Replacement,Frequent')
+  assert.deepEqual(slice.ranked.join(','),'Frequent,Replacement')
   for (const origin of ['http://first.example', 'https://first.example:444', 'https://second.example']) {
     location.origin = origin
-    assert.deepEqual(plain(await site(slice,b)),[['小茉藍',5],['GalaxyFjord',1],['NimbusZebra',1]])
+    assert.deepEqual(plain(await site(slice,b)),[['小茉藍',20],['GalaxyFjord',4],['NimbusZebra',4]])
   }
   assert.doesNotMatch(store.log.join(''),/GalaxyFjord|小茉藍|NimbusZebra|first\.example|second\.example/)
 })
@@ -230,4 +230,35 @@ test('rewrite updates a unique span, preserves subsequent drafts and rejects mov
   assert.equal(apply(),false)
   slice.text += '展示'
   assert.equal(api.displayed(slice),'源码展示')
+})
+
+test('encrypted live page weights add before Top K and never scan disabled origins',async()=>{
+  const store=manager()
+  const slice={key,round:42}
+  let foreignScans=0
+  function tab(origin,path,hidden,active,pageWords) {
+    const window={}
+    window.top=window
+    const state={...env,...store,window,session:key,validUntil:Date.now()+60000,suspended:false,blocked:false,
+      SITES:'sites',location:{origin,pathname:path},useContext:true,scope:'site',active,topK:2,
+      now:Date.now,document:{hidden,hasFocus:()=>!!active},pageWords}
+    return runInNewContext(codec+'\n'+words+'\n;({updateWords,set:w=>wordWeights=w})',state)
+  }
+  const origin='https://one.example'
+  const main=tab(origin,'/a',false,slice,()=>[['Fresh',1],['Shared',1]])
+  const peer=tab(origin,'/b',false,null,()=>[['Shared',2]])
+  const remote=tab('https://two.example','/',true,null,()=>{foreignScans++;return [['Other',8]]})
+  async function scan(expected) {
+    await main.updateWords(slice)
+    for(let i=0;i<100 && slice.ranked.join()!==expected;i++) await new Promise(r=>setTimeout(r,5))
+    assert.equal(slice.ranked.join(),expected)
+  }
+  await scan('Shared,Fresh')
+  assert.equal(slice.frequency.get('Shared'),6)
+  assert.equal(foreignScans,0)
+  for(const t of [main,peer,remote]) t.set('320210111')
+  await scan('Other,Shared')
+  assert.equal(foreignScans,1)
+  assert.equal(slice.round,42)
+  assert.doesNotMatch(store.log.join(''),/Shared|Other|Fresh|one\.example|two\.example/)
 })

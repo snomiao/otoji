@@ -250,7 +250,7 @@
       <div class="choices" id="choices" hidden>
         <label>词表范围
           <select id="scope" data-no-dictation>
-            <option value="site" selected>同源网站</option>
+            <option value="site" selected>自动 · 按权重</option>
             <option id="scope-page-label" value="page">激活页</option>
             <option value="viewport">可见区域</option>
           </select>
@@ -258,6 +258,37 @@
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
         <p id="active-page-title" hidden></p>
         <p id="scope-info"></p>
+        <div id="word-matrix" hidden>
+          <table aria-label="按页面状态和来源调整热词权重">
+            <thead><tr><th scope="col">状态</th><th scope="col">同页</th><th scope="col">同源</th><th scope="col">跨域</th><th scope="col">跨 App</th><th scope="col">跨端</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">激活</th>
+                <td><button type="button" id="word-weight-0"></button></td>
+                <td><button type="button" id="word-weight-1"></button></td>
+                <td><button type="button" id="word-weight-2"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+              <tr><th scope="row">可见</th>
+                <td><button type="button" id="word-weight-3"></button></td>
+                <td><button type="button" id="word-weight-4"></button></td>
+                <td><button type="button" id="word-weight-5"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+              <tr><th scope="row">后台</th>
+                <td><button type="button" id="word-weight-6"></button></td>
+                <td><button type="button" id="word-weight-7"></button></td>
+                <td><button type="button" id="word-weight-8"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>点击切换强度（关 ×0、弱 ×1、中 ×2、强 ×4）。按加权词频总和取前 K 个词。</p>
+          <p id="word-privacy">跨域可能引入其他网站的私密词语，关麦或刷新后重置为关。</p>
+          <p>跨 App（含其他浏览器配置）需安装并连接 Otoji App。跨端（如手机）还需开启设备同步，暂未开放。</p>
+        </div>
       </div>
       <p class="hint" id="budget">无需手填。自定义词优先，合计最多 128 个词、1024 个字符。</p>
     </section>
@@ -357,7 +388,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.12</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.13</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
