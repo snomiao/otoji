@@ -245,23 +245,23 @@ body.td-screen.td-short { --gap: 5px; }
 .pipeline #delivery-settings .timing { grid-column:auto; }
 .pipeline #delivery-settings .timing input { font-variant-numeric:tabular-nums; }
 .pipeline #delivery-focus { margin:4px 0 2px; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) {
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) {
   width:min(560px,94vw); max-height:min(90dvh,780px); overflow:auto; overscroll-behavior:contain;
   padding:0 16px 16px; border:0; border-radius:18px; color:#173b32; background:#fff; font-size:14px;
 }
-:is(#wake-dialog,#adapter-dialog,#words-dialog)::backdrop { background:#0c292577; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) > .line { position:sticky; top:0; padding:12px 0; background:white; border-bottom:1px solid #e3ebe3; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) { margin:0; padding:12px 0 0; border:none; overflow-wrap:anywhere; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) h2 { font-size:15px; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) .line { flex-wrap:wrap; }
-:is(#wake-dialog,#adapter-dialog,#words-dialog) input { max-width:100%; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog)::backdrop { background:#0c292577; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) > .line { position:sticky; top:0; padding:12px 0; background:white; border-bottom:1px solid #e3ebe3; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) { margin:0; padding:12px 0 0; border:none; overflow-wrap:anywhere; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) h2 { font-size:15px; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) :is(#wake-settings,#adapter-settings,#vocabulary) .line { flex-wrap:wrap; }
+:is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) input { max-width:100%; }
 @media (max-width: 430px) {
-  :is(#wake-dialog,#adapter-dialog,#words-dialog) input:not([type=checkbox]) { font-size:16px; }
+  :is(#wake-dialog,#adapter-dialog,#words-dialog,#reply-dialog) input:not([type=checkbox]) { font-size:16px; }
   .td-screen .pipeline :is(#command-settings,#named-settings,#delivery-settings).step { column-gap:6px; }
   .pipeline .step > .delivery-cell { column-gap:5px; }
   .pipeline .delivery-cell :is(#adapter-config,#wake-config) { padding:5px; font-size:12px; }
 }
-#words-config, #words-close, #adapter-config, #adapter-close, #wake-config, #wake-close, #speaker-record, :is(#speaker-dialog,#provider-dialog) button {
+#reply-close, #words-config, #words-close, #adapter-config, #adapter-close, #wake-config, #wake-close, #speaker-record, :is(#speaker-dialog,#provider-dialog) button {
   border:1px solid #bdd5c7; border-radius:8px; color:#17553f; background:#ecf6ef;
   padding:6px 10px; font:600 13px/1.4 system-ui,sans-serif; cursor:pointer;
 }
@@ -377,10 +377,15 @@ body .guide.connect-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 
 
 .pipeline .step #words-rule { grid-column:2; }
-.pipeline .step label[for=words-rule] small { margin-right:21px; }
+.pipeline .step :is(label[for=words-rule],label[for=reply-priority]) small { margin-right:21px; }
 #words-config { white-space:nowrap; }
 .td-screen main > #words-settings { display:none; }
 #words-dialog { width:min(800px,94vw); box-sizing:border-box; }
 #words-dialog #vocabulary[hidden] { display:block !important; }
 #words-dialog:not(:has(#vocabulary[hidden])) > .hint { display:none; }
 #words-dialog #td-catalog { padding:10px 0; margin:0; border:none; }
+
+.pipeline #reply-step #reply-mode { grid-column:2; }
+.td-screen main > #reading-settings { display:none; }
+#reply-dialog { width:min(720px,94vw); box-sizing:border-box; }
+#reply-dialog #reading-settings { padding:10px 0; margin:0; border:none; }

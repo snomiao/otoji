@@ -65,8 +65,8 @@ function fixture() {
     })
     page.sync = api.installReading({...api,local,now:()=>1000,id:()=>key.slice(0,32),
       owner:()=>page.owner,session:()=>state.key,on:(target,...args)=>target.addEventListener(...args)})
-    page.configure = (rules,enabled=true) => document.dispatchEvent(new CustomEvent('tab-dictation:reading-config',
-      {detail:JSON.stringify({enabled,rules})}))
+    page.configure = (rules,enabled=true,auto=false) => document.dispatchEvent(new CustomEvent('tab-dictation:reading-config',
+      {detail:JSON.stringify({enabled,rules,auto})}))
     return page
   }
   return {tab,key,state,writes,cache}
@@ -232,4 +232,45 @@ test('panel pause and pick observe the active reading session', async()=>{
   hub.configure([],false)
   await until(()=>!page.picker)
   assert.equal(pick(),false)
+})
+
+test('automatic replies require a receipt and matching new bubbles, then skip self and private text',async()=>{
+  const {key,tab,writes}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const feed=element()
+  feed.querySelector=()=>null
+  feed.contains=node=>node.parentElement===feed
+  function append(text) {
+    const item=Object.assign(element(text),{parentElement:feed,localName:'div',textContent:text,
+      childElementCount:0,contains:n=>n===item})
+    if(feed.childNodes.length)feed.childNodes.at(-1).nextElementSibling=item
+    feed.childNodes.push(item)
+    return item
+  }
+  append('Historic')
+  hub.configure([],true,true)
+  let confirm
+  await until(()=>{confirm=page.sync.beforeSend('First voice');return !!confirm})
+  const first=append('First voice')
+  page.mutate([{addedNodes:[first]}])
+  confirm()
+  assert.equal(page.sync.monitoring(),false)
+  confirm=page.sync.beforeSend('Second voice')
+  confirm()
+  page.mutate([{addedNodes:[append('Second voice')]}])
+  assert.equal(page.sync.monitoring(),true)
+  assert.equal(hub.messages.length,0)
+  page.sync.beforeSend('Third voice')
+  append('Third voice')
+  append('Sensitive reply').private=true
+  append('New answer')
+  page.mutate()
+  page.scans.shift()()
+  await until(()=>hub.messages.length===1)
+  assert.equal(hub.messages[0].text,'New answer')
+  assert.match(hub.messages[0].id,/^auto-/)
+  assert.doesNotMatch(JSON.stringify(writes),/First voice|New answer|Third voice/)
+  hub.configure([],true,false)
+  await until(()=>!page.sync.monitoring())
+  assert.equal(page.sync.beforeSend('Ignored'),undefined)
 })

@@ -59,6 +59,14 @@
     <small id="speaker-privacy"></small>
     <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
   </dialog>
+  <dialog id="reply-dialog" aria-labelledby="reply-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="reply-title">回信朗读</h2>
+      <button type="button" id="reply-close" autofocus>关闭</button>
+    </div>
+    <p class="hint" id="reply-policy">排队按顺序朗读，最多等待 10 条，超出时丢弃新消息。打断会丢弃未读完的旧消息。插队优先读新消息，再从上一个词或短句继续。你开口时，朗读会暂停。</p>
+    <p class="hint">自动发现会在语音发送后查找相同的消息。普通列表可能需要发送两条才能定位。只读新回复，手动规则优先。</p>
+  </dialog>
   <dialog id="words-dialog" aria-labelledby="words-title" data-no-dictation data-no-reading>
     <div class="line">
       <h2 id="words-title">热词编辑</h2>
@@ -161,7 +169,19 @@
         <hr class="reply-divider">
         <div class="step" id="reply-step">
           <label><small>5a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
-          <button type="button" id="reply-config" aria-controls="reading-settings">配置朗读</button>
+          <select id="reply-mode" aria-label="回信朗读模式">
+            <option value="auto">自动发现</option>
+            <option value="rules">仅手动规则</option>
+          </select>
+          <button type="button" id="reply-config" aria-haspopup="dialog" aria-expanded="false" aria-controls="reply-dialog">配置</button>
+        </div>
+        <div class="step">
+          <label for="reply-priority"><small>5b</small>朗读打断</label>
+          <select id="reply-priority" aria-describedby="reply-policy">
+            <option value="interrupt">打断</option>
+            <option value="queue" selected>排队</option>
+            <option value="insert">插队</option>
+          </select>
         </div>
         <div id="latency"></div>
       </div>
@@ -317,7 +337,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.7</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.8</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
