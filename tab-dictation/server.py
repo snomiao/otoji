@@ -234,6 +234,8 @@ class SenseOnly:
 
     def __init__(self, models):
         self.detector = models.detector
+        if hasattr(models, 'detector_for_endpoint'):
+            self.detector_for_endpoint = models.detector_for_endpoint
         self.decode = models.decode
 
 
@@ -266,6 +268,7 @@ class Session:
         self.manual = ()
         self.context = False
         self.polish = False
+        self.speaker_required = False
         self.endpoint_ms = 200
         self.clock = 0
         self.synced = False
@@ -378,8 +381,28 @@ class Session:
         last_status = 0
         try:
             from recognizer import Recognizer
+            enrollment = bytearray()
+            gate = None
+            verify_lock = asyncio.Lock()
+
+            async def verify(pcm):
+                async def score():
+                    async with verify_lock:
+                        return gate is not None and await asyncio.to_thread(gate.verify, pcm)
+                try:
+                    accepted = await asyncio.wait_for(score(), timeout=8) is True
+                except Exception:
+                    accepted = False
+                if self.socket is not ws:
+                    return False
+                await ws.send(json.dumps({"type": "speaker", "ok": accepted}))
+                return accepted
+
+
             def create_engine():
                 engine = Recognizer(self.models)
+                if self.speaker_required:
+                    engine.verify_speaker = verify
                 engine.endpoint = lambda: self.endpoint_ms
                 engine.clock_ms = lambda: now_ms() + self.clock
                 return engine
@@ -387,6 +410,8 @@ class Session:
             self.timeline = Timeline(create_engine, log_gaps=True)
             ready = {"type": "ready", "key": self.capability,
                      "vocabulary": bool(self.models.precise), "timing": True}
+            if self.speaker_required:
+                ready["speaker"] = True
             reported = None
             if self.resources:
                 reported = ready["resources"] = self.resources()
@@ -445,6 +470,24 @@ class Session:
                 if not isinstance(packet, bytes) or len(packet) != 648:
                     await ws.close(1003, "expected 20ms of 16kHz mono PCM16LE")
                     return
+                if self.speaker_required and gate is None:
+                    # Enrollment frames are consumed only by this session and
+                    # can never become ASR input, a wake command or a draft.
+                    enrollment.extend(packet[8:])
+                    if len(enrollment) == 6 * 16000 * 2:
+                        try:
+                            from speaker_gate import SpeakerGate
+                            gate = await asyncio.wait_for(
+                                asyncio.to_thread(SpeakerGate.enroll, bytes(enrollment)), timeout=110)
+                            if gate is None:
+                                raise ValueError("missing speaker")
+                        except Exception:
+                            await ws.send(json.dumps({"type": "speaker-error"}))
+                            return
+                        finally:
+                            enrollment.clear()
+                        await ws.send(json.dumps({"type": "speaker-ready"}))
+                    continue
                 now = now_ms()
                 stamp = struct.unpack_from("<d", packet)[0]
                 if not self.sync_clock(stamp + 20, now):
@@ -558,7 +601,9 @@ class Hub:
                 return reply(403, {"error": "local microphone page only"})
             if path == "/__hot":
                 return None
-            if self.model_selection and request.path.partition("?")[2] not in ("", "model=lite", "model=qwen"):
+            query = request.path.partition("?")[2]
+            if self.model_selection and query not in ("", "model=lite", "model=qwen", "speaker=1",
+                                                       "model=lite&speaker=1", "model=qwen&speaker=1"):
                 return reply(400, {"error": "unknown model"})
             return None
         if path in PUBLIC:
@@ -678,8 +723,10 @@ class Hub:
         if self.dev and ws.request.path.split("?", 1)[0].endswith("/__hot"):
             return await self.hot_events(ws)
         mode = "auto"
+        query = ws.request.path.partition("?")[2] if self.model_selection or getattr(ws, "request", None) else ""
+        speaker = "speaker=1" in query.split("&")
         if self.model_selection:
-            query = ws.request.path.partition("?")[2]
+            query = query.removesuffix("&speaker=1")
             mode = {"model=lite": "lite", "model=qwen": "qwen"}.get(query, "auto")
         mode = self.effective_mode(mode)
         self.cancel_idle_release()
@@ -712,6 +759,7 @@ class Hub:
                 return {**self.pressure(), "model": "qwen" if models.precise else "lite"}
 
             session = Session(models, resources, self.model_lock)
+            session.speaker_required = speaker
             token = session.capability
             self.sessions[token] = session
             self.loading -= 1

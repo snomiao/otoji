@@ -178,6 +178,7 @@ class Recognizer:
     def __init__(self, models):
         self.models = models
         self.vad = None
+        self.verify_speaker = None
         self.endpoint = lambda: 200
         self.clock_ms = lambda: time.time_ns() // 1_000_000
         self.detector_ms = self.audio_origin = None
@@ -238,7 +239,7 @@ class Recognizer:
         for i in range(0, n, WINDOW):
             self._step(samples[i:i + WINDOW])
         # Coalesce partial decodes. Only the newest audio matters.
-        if self.live and len(self.live) - self.last_decode >= 8 and (
+        if self.verify_speaker is None and self.live and len(self.live) - self.last_decode >= 8 and (
                 not self.partial or self.partial.done()):
             self.last_decode = len(self.live)
             excess = max(0, self.last_decode - PREVIEW_WINDOW)
@@ -289,7 +290,17 @@ class Recognizer:
             self.partial = None
 
     async def _finish_sentence(self, index, audio, hotwords):
-        await self._final(index, audio, hotwords)
+        if self.verify_speaker is None:
+            await self._final(index, audio, hotwords)
+        else:
+            # Neither pass may publish an unverified word, even to a log or
+            # punctuation-based early commit. Keep ASR and verification parallel.
+            pcm = np.clip(audio[len(PAD):-len(PAD)] * 32768., -32768, 32767).astype('<i2').tobytes()
+            proposals = []
+            verified, _ = await asyncio.gather(
+                self.verify_speaker(pcm), self._final(index, audio, hotwords, proposals.append))
+            if verified is True and proposals:
+                self._publish(index, proposals[-1])
         # Decodes can complete out of order. Only expose a contiguous prefix.
         self.recognized_at = self.clock_ms()
         self.completed.add(index)
@@ -310,23 +321,28 @@ class Recognizer:
         if result and preview is self.preview and self.live and index == len(self.results) - 1:
             self._publish(index, preview.update(start, start + len(audio) // WINDOW, result))
 
-    async def _final(self, index, audio, hotwords):
+    async def _final(self, index, audio, hotwords, collect=None):
+        def publish(text):
+            if collect is None:
+                self._publish(index, text)
+            elif text:
+                collect(text)
         provisional = self.models.decode(audio)
         if not self.models.precise:
-            self._publish(index, await provisional)
+            publish(await provisional)
             return
         # First pass and refinement run concurrently. Never publish an old partial
         # over the refinement, even when a short sentence finishes out of order.
         correction = self._spawn(self.models.decode(audio, precise=True, hotwords=hotwords))
         try:
-            self._publish(index, await provisional)
+            publish(await provisional)
         finally:
             result = await correction
             # Suppress a model reciting a run of consecutive prompt terms.
             compact = re.sub(r"[\W_]", "", result).casefold()
             words = [re.sub(r"[\W_]", "", w).casefold() for w in hotwords]
             if not any("".join(words[i:i+5]) in compact for i in range(len(words) - 4)):
-                self._publish(index, result)
+                publish(result)
 
     def end(self):
         if self.closed:
