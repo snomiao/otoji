@@ -1,7 +1,7 @@
 import * as Y from 'yjs'
 
-// One local CRDT per open microphone page. There is no network provider or
-// persistence. A speech revision never replaces a passage touched by hand.
+// Persist visible text only. Session IDs, revision history, destinations,
+// deleted text and microphone data never enter the notebook snapshot.
 export function notebook(doc = new Y.Doc()) {
   const body=doc.getText('notes')
   const edited=doc.getMap('edited')
@@ -72,7 +72,30 @@ function diff(before,after,caret=after.length){
 export function mount(history,listen,signal){
   const field=document.getElementById('notes')
   if(!field)return
+  const key='otoji.notes.v1'
+  const fresh=!history.notebook
   const book=history.notebook??=notebook()
+  const status=document.getElementById('notes-storage')
+  let saved
+  function failed(){
+    if(status)status.textContent='本机保存失败，请复制笔记后再刷新。'
+  }
+  try {
+    saved=localStorage.getItem(key)||''
+    if(fresh && saved){
+      book.body.insert(0,saved)
+      history.notePrefix=saved
+    }
+  }catch{failed()}
+  function save(value){
+    if(saved===value)return
+    try {
+      if(value)localStorage.setItem(key,value)
+      else localStorage.removeItem(key)
+      saved=value
+      if(status)status.textContent='笔记自动保存到此浏览器，清空时删除。'
+    }catch{failed()}
+  }
   const mirror=document.getElementById('notes-mirror')
   const toggle=document.getElementById('notes-mode')
   const panel=field.closest('.log-panel')
@@ -91,6 +114,7 @@ export function mount(history,listen,signal){
     }
     dirty=true
     copy.disabled=!value
+    save(value)
   }
   function input(){
     if(composing)return
@@ -156,7 +180,7 @@ export function mount(history,listen,signal){
     if(composing){waiting=entries;return}
     waiting=null
     const items=[]
-    let previous=''
+    let previous=history.notePrefix||''
     labels.clear()
     for(const entry of entries){
       for(let i=0;i<entry.sentences.length;i++){
@@ -173,6 +197,6 @@ export function mount(history,listen,signal){
   }
   mode()
   paint()
-  return {sync,clear(){waiting=null;book.reset();labels.clear();mirror.replaceChildren();paint()}}
+  return {sync,clear(){waiting=null;history.notePrefix='';book.reset();labels.clear();mirror.replaceChildren();paint()}}
 }
 if(typeof window!=='undefined')window.otojiNotes={mount}

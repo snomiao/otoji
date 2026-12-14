@@ -90,7 +90,7 @@ Optional rewrite only replaces a unique recognized span in the original focused 
 
 The microphone page shows the recognized sentences, time, destination hostname, a short tab ID and the kind of editor. Select **复制** beside any sentence. A correction updates its existing row. If the field accepted a shorter prefix, the journal also shows the text actually written. A late correction waits for its original field. A receipt reports the version and accepted length in UTF-16 code units, never the pre-existing contents of the editor.
 
-While the microphone is active, otherwise unassigned audio is recognized after a short buffer and marked **未投递**. These intervals never enter a tab's response queue. Paused pages and detectable sensitive fields send a time mask without text. A site that cannot run the script cannot mark sensitive fields. Stop the microphone when speaking privately. Closing a session immediately stops recording and discards pending audio, including any unprocessed tail. The journal stays in this page's memory until cleared or the page closes.
+While the microphone is active, otherwise unassigned audio is recognized after a short buffer and marked **未投递**. These intervals never enter a tab's response queue. Paused pages and detectable sensitive fields send a time mask without text. A site that cannot run the script cannot mark sensitive fields. Stop the microphone when speaking privately. Closing a session immediately stops recording and discards pending audio, including any unprocessed tail. The delivery details stay in page memory until cleared or closed. Notebook text persists in this browser's localStorage, shared by pages on this origin. Clear the notebook to remove its saved copy.
 
 ## Optional DeepSeek suggestions
 
@@ -201,7 +201,7 @@ bun install --frozen-lockfile --ignore-scripts
 bun run build
 ```
 
-The microphone page never refreshes itself. During recording it applies styles in place and defers changes that would replace the recognizer or connection. After stopping the microphone, copy any history you want to keep and click **刷新以更新** to apply a deferred update.
+The microphone page never refreshes itself. During recording it applies styles in place and defers changes that would replace the recognizer or connection. Click **立即更新** while recording to reload and resume. The service worker holds pending audio in memory for up to 30 seconds for one reload. Replay is journal-only. The recording gap during navigation cannot be recovered. Speaker enrollment and external API consent must be renewed. The notebook saves visible text to localStorage until cleared.
 
 Run the service with `--dev` and keep `bun run dev` running for Vite updates. Open the microphone page and choose **开发版加载器**. Enable only one edition. Vite and [vite-plugin-monkey](https://vite-plugin-monkey.pages.dev/) build a small installer. The development loader requests the latest client from the configured service when the page is active and dictation is enabled. It also runs on the microphone page for setup. Vite sends a revision when a source file changes. The manager compiles the replacement before disposing the previous client, listeners and UI. Active targets update in place. Background tabs apply pending updates on activation. No target page reload is needed. Reinstall the small loader for changes to its own bootstrap or manager permissions.
 

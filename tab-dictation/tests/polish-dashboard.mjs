@@ -309,6 +309,7 @@ try {
   const notes=page.locator('#notes')
   assert.ok(!(await notes.inputValue()).includes('\n'))
   await notes.fill('手动笔记。')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('otoji.notes.v1')),'手动笔记。')
   await page.locator('#notes-mode').click()
   await page.locator('.polish-text').first().waitFor()
   await log('查看词表','two',{tab:'e'.repeat(16),page:'f'.repeat(32)})
@@ -352,6 +353,7 @@ try {
     }
   }
   await page.locator('#log-clear').click()
+  assert.equal(await page.evaluate(()=>localStorage.getItem('otoji.notes.v1')),null)
   assert.equal(await page.locator('.log-segment').count(),0)
   await log('清空后重新开始','again')
   await page.locator('.polish-text').first().waitFor()
@@ -362,6 +364,9 @@ try {
   assert.equal(await page.locator('.polish-live').isVisible(),false)
   assert.equal(await page.locator('#polish-token').inputValue(),'')
   assert.equal(await page.locator('#polish-toggle').getAttribute('aria-pressed'),'false')
+  const stored=await notes.inputValue()
+  await page.reload()
+  await page.waitForFunction(value=>document.getElementById('notes')?.value===value,stored)
   assert.deepEqual(errors,[])
   assert.deepEqual(site.unexpected,[])
   console.log('Dashboard, mobile layout, explicit consent, cross-tab same-origin history, both copy controls, clear and stop passed')

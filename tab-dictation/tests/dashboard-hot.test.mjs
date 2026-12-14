@@ -55,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({privateBrowser=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({controller,privateBrowser=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://'+host+'/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -160,13 +160,15 @@ function fixture({privateBrowser=false,fresh=false, host='unit.test', locations,
     return timer
   }
   const cancel = id => state.timers.delete(id)
+  location.reload=()=>{state.reloaded=true}
   const context = createContext({
+    MessageChannel, crypto,
     localStorage:{
       getItem:key=>storage?.getItem(key) ?? (!fresh && (key==='otoji.speaker.v1' || key.startsWith('otoji.route.')) ? 'off' : null),
       setItem:(key,value)=>storage?.setItem(key,value)
     }, sessionStorage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
     Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
-    navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
+    navigator:{serviceWorker:{controller},mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
     TabDictationBrowser:browser || privateBrowser ? engine() : undefined,
     Worker:class {
@@ -260,17 +262,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.24/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.25/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.24 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.25 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.24'
+  data.tabDictationVersion = '1.19.25'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.25'
+  data.tabDictationVersion = '1.19.26'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -285,7 +287,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.24'
+  data.tabDictationVersion = '1.19.25'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -356,7 +358,8 @@ test('a code update never disconnects a live session or forces a reload', async 
   assert.equal(h.sockets.length,1)
   assert.equal(h.sockets[0].readyState,1)
   assert.equal(h.field('refresh-app').hidden,false)
-  assert.equal(h.field('refresh-app').disabled,true)
+  assert.equal(h.field('refresh-app').disabled,false)
+  assert.match(h.field('refresh-app').title,/短暂断麦/)
   h.emit('stop')
   assert.equal(h.field('refresh-app').disabled,false)
   assert.equal(h.requests[0].readyState,'ended')
@@ -445,7 +448,8 @@ test('browser worker changes leave the live engine untouched', async () => {
   h.update('web', 'browser/worker.js', 'browser/engine.js')
   await flush()
   assert.ok(!h.workerClosed && !h.workerAborted)
-  assert.equal(h.field('refresh-app').disabled,true)
+  assert.equal(h.field('refresh-app').disabled,false)
+  assert.match(h.field('refresh-app').title,/短暂断麦/)
   assert.equal(h.sockets.length, 1)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].enabled, true)
@@ -1328,4 +1332,34 @@ test('legacy auto-send cannot enable a timer on upgrade',async()=>{
   assert.equal(state.autoSend,false)
   assert.equal(state.sendMode,'local')
   h.emit('stop')
+})
+
+test('explicit live update hands off only queued PCM before new microphone audio',async()=>{
+  const map=new Map()
+  const sessionStorage={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)}
+  let pending
+  const controller={postMessage({frames},[port]){
+    if(frames){pending=frames;port.postMessage(true)}
+    else port.postMessage(pending)
+    port.close()
+  }}
+  const h=fixture({browser:true,sessionStorage,controller})
+  h.waitModel=new Promise(()=>{})
+  h.field('toggle').click()
+  await flush()
+  pcm(h,12)
+  pcm(h,13)
+  h.update('web','browser/worker.js')
+  await flush()
+  for(const fn of h.field('refresh-app').clicks)fn({isTrusted:true})
+  await new Promise(r=>setTimeout(r,20))
+  assert.equal(h.reloaded,true)
+  h.hide()
+  const next=fixture({browser:true,sessionStorage,controller,navigation:'reload'})
+  await new Promise(r=>setTimeout(r,20))
+  assert.equal(next.requests.length,1)
+  pcm(next,14)
+  next.sockets[0].message('ready')
+  assert.deepEqual(packets(next.sockets[0]),[12,13,14])
+  next.emit('stop')
 })

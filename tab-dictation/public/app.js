@@ -610,17 +610,39 @@
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
     const micKey='otoji.mic.reload.v1:'+location.pathname
-    let restore, restoreTimer
+    const audioKey=micKey+'.pending'
+    function exchange(token,frames){
+      const worker=navigator.serviceWorker?.controller
+      if(!worker)return Promise.resolve(null)
+      return new Promise(resolve=>{
+        const channel=new MessageChannel()
+        const finish=value=>{clearTimeout(timer);channel.port1.close();resolve(value)}
+        const timer=setTimeout(()=>finish(null),1800)
+        channel.port1.onmessage=e=>finish(e.data)
+        try{worker.postMessage({type:'otoji:mic-handoff',token,frames},[channel.port2])}
+        catch{finish(null)}
+      })
+    }
+    let restore, restoreTimer, pendingAudio
     if (!revision && !carry) {
       try {
         const prior=sessionStorage.getItem(micKey)
         sessionStorage.removeItem(micKey)
+        const item=sessionStorage.getItem(audioKey)
+        sessionStorage.removeItem(audioKey)
         if (performance.getEntriesByType('navigation')[0]?.type==='reload' &&
-            ['live','journal','speaker','api'].includes(prior)) restore=prior
+            ['live','journal','speaker','api'].includes(prior)) {
+          restore=prior
+          if(item && (prior==='live'||prior==='journal')){
+            const {token,engine,at}=JSON.parse(item)
+            if(Math.abs(Date.now()-at)<30000)pendingAudio={engine,frames:exchange(token)}
+          }
+        }
       } catch { /* storage may be disabled */ }
     }
     function cancelRestore() {
       restore=null
+      pendingAudio=null
       clearTimeout(restoreTimer)
     }
     function restoreMic(waitForScript=true) {
@@ -630,7 +652,7 @@
         restoreTimer=setTimeout(()=>restoreMic(false),1800)
         return
       }
-      const prior=restore
+      const prior=restore, audio=pendingAudio
       cancelRestore()
       if (prior==='speaker' || speaker?.checked) {
         if (speaker) {
@@ -643,7 +665,7 @@
         return setMode('off','请确认识别服务','使用外部语音 API 前，请手动开启麦克风。')
       if (useScript() && scriptReady() && !document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true})))
         return setMode('off','另一标签页正在听写','点击开启麦克风可手动接管。')
-      void start(undefined,true)
+      void start(undefined,true,audio)
     }
     const place = $('asr-location')
     if (place) {
@@ -1672,7 +1694,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.24', latestLoader = '1.4.2'
+    const latestClient = '1.19.25', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1729,15 +1751,39 @@
     function showRefresh() {
       if (!refresh) return
       refresh.hidden = false
-      refresh.disabled = !!current
-      refresh.textContent = current ? '有更新 · 请先关麦' : '立即更新'
-      refresh.title = '刷新会清空本页笔记，请先复制需要保留的内容。'
+      refresh.disabled = !!current?.updating
+      refresh.textContent = '立即更新'
+      refresh.title = !current ? '刷新以应用更新，笔记保留在此浏览器。' :
+        current.gated ? '更新会短暂断麦，刷新后需要重新登记声纹。' :
+        current.externalAudio ? '更新会断麦，刷新后需手动确认外部服务。' :
+        '更新会短暂断麦，刷新后自动续听。未识别的缓存音频仅补记到笔记。'
     }
     if (refresh) {
       listen(document,'tab-dictation:refresh-required',showRefresh)
-      listen(refresh,'click',event=>{
-        if (event.isTrusted && !current && !refresh.hidden &&
-            window.confirm('刷新将清空本页笔记，确定更新？') && !current) location.reload()
+      listen(refresh,'click',async event=>{
+        if (!event.isTrusted || refresh.hidden || refresh.disabled) return
+        const s=current
+        if(!s)return location.reload()
+        try {
+          // Verify that this tab can pass its mic intent before interrupting it.
+          sessionStorage.setItem(audioKey,'')
+          sessionStorage.removeItem(audioKey)
+          s.updating=true
+          showRefresh()
+          const frames=s.pendingFrames?.()
+          if(frames?.length){
+            const token=crypto.randomUUID()
+            if(!await exchange(token,frames))throw Error()
+            if(current!==s)return
+            sessionStorage.setItem(audioKey,JSON.stringify({token,at:Date.now(),engine:s.bufferEngine}))
+          }
+          if(current===s)location.reload()
+        }catch{
+          if(current!==s)return
+          s.updating=false
+          showRefresh()
+          $('detail').textContent='未能安全交接缓存，已继续听写，请稍后重试更新。'
+        }
       })
       if (history.refreshRequired || document.documentElement.dataset.updateAvailable) showRefresh()
     }
@@ -1883,7 +1929,7 @@
       })
     }
 
-    async function start(resume,restoring=false) {
+    async function start(resume,restoring=false,audio) {
       cancelRestore()
       if (current || ui.signal.aborted) {
         releaseStream(resume)
@@ -1989,7 +2035,7 @@
         }
         function drain() {
           const ws = s.ws
-          if (draining || !s.ready || ws?.readyState !== WebSocket.OPEN) return
+          if (s.updating || draining || !s.ready || ws?.readyState !== WebSocket.OPEN) return
           draining = true
           try {
             // Pace replay from audio callbacks, even in background tabs with throttled timers.
@@ -2062,7 +2108,7 @@
           let nextLevel = 0
           if (vadLevel) s.abort.signal.addEventListener('abort',()=>{vadLevel.textContent='—'},{once:true})
           node.port.onmessage = ({ data }) => {
-            if (current !== s) return
+            if (current !== s || s.updating) return
             const ws = s.ws
             // A suspended audio clock must never credit old audio to a new field.
             const now = performance.timeOrigin + performance.now()
@@ -2133,6 +2179,13 @@
           return
         }
         if (buffered) {
+          s.bufferEngine=useBrowser?'browser':'server'
+          s.pendingFrames=()=>Array.from({length:count},(_,i)=>ring[(head+i)%ring.length])
+          if(audio && audio.engine===s.bufferEngine){
+            const frames=await audio.frames
+            if(current!==s)return
+            if(Array.isArray(frames))for(const frame of frames)enqueue(frame)
+          }
           capture()
           if (s !== current) return
           setMode('starting','麦克风已开启','正在准备识别')

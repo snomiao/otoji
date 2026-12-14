@@ -69,7 +69,33 @@ self.addEventListener('activate', event=>event.waitUntil((async()=>{
   }
 })()))
 
+// The old and new documents never share a MediaStream. Hold only unsent
+// frames in RAM, once, for a bounded reload. No CacheStorage or network.
+const handoffs=new Map()
 self.addEventListener('message',event=>{
+  if(event.data?.type==='otoji:mic-handoff'){
+    const port=event.ports[0], {token,frames}=event.data
+    if(!port || !event.source?.url || !/^[a-f0-9-]{36}$/.test(token))return
+    const page=new URL(event.source.url)
+    if(page.origin!==scope.origin || !(privateSite ? /^\/otoji\/(index\.html)?$/ : /^\/(dictation\/)?(index\.html)?$/).test(page.pathname))return
+    const key=page.pathname+token
+    if(frames===undefined){
+      const entry=handoffs.get(key)
+      if(!entry)return port.postMessage(null)
+      entry.close()
+      port.postMessage(entry.frames,entry.frames)
+      return
+    }
+    if(handoffs.size>=3 || handoffs.has(key) || !Array.isArray(frames) || !frames.length ||
+      frames.length>15000 || frames.some(f=>!(f instanceof ArrayBuffer) || f.byteLength!==648))return port.postMessage(false)
+    event.waitUntil(new Promise(resolve=>{
+      const close=()=>{clearTimeout(timer);handoffs.delete(key);resolve()}
+      const timer=setTimeout(close,30000)
+      handoffs.set(key,{frames,close})
+      port.postMessage(true)
+    }))
+    return
+  }
   if (event.data!=='otoji:offline-ready' || !event.ports[0]) return
   event.waitUntil((async()=>{
     const ready = await complete(cacheName,shell) && await complete(runtimeName,runtime)
