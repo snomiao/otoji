@@ -6,9 +6,14 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
   let sequence = Promise.resolve()
-  let frame, answer, managing
+  let frame, answer, managing, reporting = false
+  const option = name => document.getElementById?.(name)?.checked
+  const commandsOn = () => option('command-input') !== false
+  const namedOn = () => option('named-input') !== false
   const tone = kind => document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:kind}))
   function chat(request) {
+    reporting = true
+    if (option('command-echo') === false) return
     const log = node('chat')
     if (!log) return
     const row = document.createElement('div')
@@ -29,6 +34,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (log) log.scrollTop = log.scrollHeight
     }
     if (local && node('status')) node('status').textContent = message
+    // Only complete commands call chat(). Never speak the command, its
+    // arguments, a script's output or the destination name.
+    if (reporting) {
+      reporting = false
+      if (local && commandsOn() && option('command-speak') === true)
+        document.dispatchEvent(new CustomEvent('tab-dictation:command-confirm',{detail:'指令已处理'}))
+    }
   }
   function current() {
     if (disposed || hot?.signal.aborted || !session() || (local && owner() !== session())) return ''
@@ -43,6 +55,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     epoch++
     clearTimeout(frame?.timer)
     frame = answer = null
+    reporting = false
     if (local && !keepCursor) node('chat')?.replaceChildren()
     pending?.finish(false)
     managing?.finish(stale)
@@ -349,7 +362,27 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const command = /^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞][\s，,:：]*([\p{L}\p{N}]{1,24})$/u
   // Only accept a closed command from a single focus interval. Never pass
   // command fragments (even malformed ones) to a pending dictation.
-  const prefix = /^(小音[\s，。！？、,.!?:：；;]*小音|小音小[输輸]入框)/iu
+  const shortcutHead = /^小音小[输輸]入框/u
+  function commandHead(word,line,mayInterrupt,msg) {
+    // 4a owns the entire double wake phrase, even if ASR finalized it
+    // alongside or across fragments of an unfinished 4b message. A custom
+    // English name adds an alias. The built-in Otoji stays reserved.
+    const double = new RegExp('(?<![a-z0-9])(' + word + '|Otoji)[\\s，。！？、,.!?:：；;]*\\1\\b|小音[\\s，。！？、,.!?:：；;]*小音','iu')
+    const head = double.exec(line)
+    if (head && (head.index === 0 || mayInterrupt))
+      return {english:/^[a-z]/i.test(head[0]),body:line.slice(head.index+head[0].length)}
+    const previous = composing?.last || ''
+    if (previous) {
+      const joined = previous + ' ' + line
+      const split = double.exec(joined)
+      if (split && split.index < previous.length && split.index + split[0].length > previous.length) {
+        if (composing.target !== msg.target || composing.start !== msg.start) return {stale:true}
+        return {english:/^[a-z]/i.test(split[0]),body:joined.slice(split.index+split[0].length)}
+      }
+    }
+    const shortcut = shortcutHead.exec(line)
+    if (shortcut) return {shortcut:true,english:false,body:line.slice(shortcut[0].length)}
+  }
   const binding = /^(?:[输輸]入框\s*)?(绑定|綁定|解绑|解綁|bind\b|unbind\b)[\s，,:：]*(?:(?:[输輸]入框|[唤喚]醒[词詞]|input\s*box\b)[\s，,:：]*)?([\p{L}\p{N}]{1,24})$/iu
   function dropFrame() {
     clearTimeout(frame?.timer)
@@ -363,15 +396,25 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
     const nickname = node('name')?.value?.trim() || ''
     const word = /^[a-z]{2,16}$/i.test(nickname) ? nickname : 'Otoji'
-    const english = new RegExp('^' + word + '[\\s，。！？、,.!?:：；;]*' + word + '\\b','i')
-    const head = prefix.exec(line) || english.exec(line)
+    if (composing && now()-composing.at > 30000) composing = null
+    const name = !composing && [...bindings.keys()].sort((a,b)=>b.length-a.length)
+      .find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
+    const head = commandHead(word,line,!!(composing || name),msg)
     let op = command.exec(line)
+    // Turning off command execution must not turn the same reserved phrase
+    // into the rest of a named draft. Consume it and abandon both buffers.
+    if ((head || frame || op) && !commandsOn()) {
+      dropFrame()
+      composing = null
+      return
+    }
     if (head || frame) {
       if (head) {
         dropFrame()
         tone('command')
         composing = null
-        frame = {target:msg.target,start:msg.start,body:'',english:/^[a-z]/i.test(head[0])}
+        if (head.stale) return status('输入目标已变更，已取消命令')
+        frame = {target:msg.target,start:msg.start,body:'',english:head.english}
         frame.timer = setTimeout(()=>{
           if (valid(n) && frame) {
             dropFrame()
@@ -383,13 +426,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         dropFrame()
         return status('输入目标已变更，已取消命令')
       }
-      frame.body = trim(frame.body + ' ' + trim(line.slice(head?.[0].length || 0)))
+      frame.body = trim(frame.body + ' ' + trim(head ? head.body : line))
       const close = frame.english ? /(?:\bover|otoji)$/i : /完[毕畢]$/u
       if (frame.body.length > 96) {
         dropFrame()
         return status('命令过长，已取消')
       }
-      const shortcut = head?.[0].endsWith('入框')
+      const shortcut = head?.shortcut
       if (!close.test(frame.body) && !shortcut)
         return status('命令已激活，请说「' + (frame.english ? 'over' : '完毕') + '」结束')
       let body = trim(frame.body.replace(close,''))
@@ -407,7 +450,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       let site = msg
       if (!msg.origin && Object.values(adapters).some(find))
         site = await call({tab:'selection',action:'identify'},n)
-      if (!valid(n)) return
+      if (!valid(n) || !commandsOn()) { reporting = false; answer = null; return }
       const rules = site?.origin && Object.hasOwn(adapters,site.origin) ? adapters[site.origin] : null
       const alias = find(rules)
       if (alias) {
@@ -434,7 +477,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (/^(取消|cancel)$/i.test(body)) return status('已取消本次听写')
       if (/^(?:[绑綁]定\s*[选選][区區]\s*朗[读讀]|bind selection reading|read selection)$/i.test(body)) {
         const ok = await call({tab:'selection',action:'read'},n)
-        if (valid(n)) status(ok ? '已绑定选区朗读' : '未绑定。请开启网页朗读并在目标页选中文字。')
+        if (valid(n)) status(ok ? '请确认朗读区域' : '未绑定。请开启网页朗读并在目标页选中文字。')
         return
       }
       op = binding.exec(body)
@@ -468,16 +511,19 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       draw()
       return status('已绑定 ' + name)
     }
-    if (composing && now()-composing.at > 30000) composing = null
+    // 4b can receive only text not claimed by a command above.
+    if (!namedOn()) { composing = null; return }
     let body = raw.trim()
     if (!composing) {
-      const name = [...bindings.keys()].sort((a,b)=>b.length-a.length).find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
       if (!name) return
       tone('route')
       composing = {name,at:now(),text:'',end,armed:maySend(),first:true}
       body = body.slice(body.toLowerCase().indexOf(name.toLowerCase())+name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
+    task.last = line
+    task.target = msg.target
+    task.start = msg.start
     if (task.first && trim(body)) {
       task.first = false
       const second = new RegExp('^'+task.name+'(?=$|[\\s，。！？、,.!?:：；;]|[^a-z0-9])','iu')
@@ -501,12 +547,17 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (!dest || !text) return status('没有需要写入的内容')
     if (task.send) {
       const check = new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail:text})
-      if (!task.armed || !maySend() || !node('send')?.checked || document.dispatchEvent(check))
+      if (!task.armed || !maySend() || option('named-send') === false || !node('send')?.checked || document.dispatchEvent(check))
         return status('双呼发送未开启或内容需要核对，未写入或发送')
     }
     const ok = await call({...dest,action:task.send ? 'send' : 'write',text},n)
     if (!valid(n)) return
-    if (ok === 'sent') return status('已发送至 ' + task.name + '（输入框已清空）')
+    // A named write is confirmed separately from the site's send receipt.
+    if (ok === true || ok === 'draft' || ok === 'sent') tone('named')
+    if (ok === 'sent') {
+      tone('send')
+      return status('已发送至 ' + task.name + '（输入框已清空）')
+    }
     if (ok === 'draft') return status('找不到唯一可用的发送按钮，已保留草稿')
     if (!ok || ok === 'uncertain') {
       bindings.delete(task.name)
@@ -518,6 +569,12 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   if (local) {
     on(document,'tab-dictation:ready',() => { sync(); draw() })
+    on(document,'change',event=>{
+      if (event.target?.id === 'command-input' && !commandsOn()) dropFrame()
+      if (event.target?.id === 'named-input' && !namedOn()) composing = null
+      if (event.target?.id === 'named-send' && option('named-send') === false && composing)
+        composing.armed = false
+    })
     on(document,'tab-dictation:wake-log',event => {
       const n = epoch
       if (!valid(n)) return
