@@ -37,7 +37,8 @@ function harness(mode = 'auto', hints = {}) {
   const context = { ...hints, document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
-  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
+  const pending = mode === 'api' ? context.TabDictationBrowser.prepareApi(hints.api,controller.signal) :
+    context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
   return {
     get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
     get socket() { return socket },
@@ -45,8 +46,8 @@ function harness(mode = 'auto', hints = {}) {
     polish(enabled) { socket.send(JSON.stringify({ type:'polish', enabled })) },
     set now(value) { now = value },
     async start(options) {
-      worker.emit({ type:'progress', message:'本地识别' })
-      worker.emit({ type:'ready' })
+      worker?.emit({ type:'progress', message:'本地识别' })
+      worker?.emit({ type:'ready' })
       const ready = await pending
       socket = ready.connect(options)
       socket.onmessage = e => events.push(JSON.parse(e.data))
@@ -81,6 +82,233 @@ function harness(mode = 'auto', hints = {}) {
     vocabulary(manual, context) { socket.send(JSON.stringify({ type:'vocabulary', manual, context })) },
     finish(index, text) { worker.emit({ type:'result', id:tasks[index].id, text }) }
   }
+}
+
+
+const apiSettings = {
+  endpoint:'https://transcriber.example.test/custom/v1/audio/transcriptions',
+  token:'mock-session-secret', model:'whisper-1'
+}
+const settled = () => new Promise(resolve=>setImmediate(resolve))
+
+function apiFixture(config = apiSettings, reply = () => ({ok:true,json:async()=>({text:' decoded '})}), mode = 'api') {
+  const calls = [], timers = new Map()
+  const h = harness(mode,{
+    api:config, FormData, Blob, AbortController, AbortSignal,
+    fetch:async (url,init) => { calls.push({url,init}); return reply() },
+    setTimeout(fn,delay) { timers.set(fn,delay); return fn },
+    clearTimeout(fn) { timers.delete(fn) }
+  })
+  async function flush(now = 3000) {
+    h.now = now
+    for (const [fn,ms] of [...timers]) {
+      if (ms === 8000) continue
+      timers.delete(fn)
+      fn()
+    }
+    await settled()
+  }
+  return {h,calls,timers,flush}
+}
+
+test('API mode validates HTTPS without network discovery or reflecting invalid credentials', async()=>{
+  for (const endpoint of [
+    'http://example.test/audio/transcriptions','https://user:pass@example.test/audio/transcriptions',
+    'https://example.test/audio/transcriptions?token=mock-session-secret',
+    'https://example.test/audio/transcriptions#','https://example.test/audio/transcriptions?',
+    'https://example.test/bad','/audio/transcriptions','https://example.test\\@evil.test/audio/transcriptions'
+  ]) {
+    const {h,calls} = apiFixture({...apiSettings,endpoint})
+    await assert.rejects(h.pending, error => !error.message.includes('mock-session-secret'))
+    assert.equal(calls.length,0)
+  }
+  for (const settings of [{model:''},{token:''},{token:'secret\nother'}]) {
+    const {h,calls} = apiFixture({...apiSettings,...settings})
+    await assert.rejects(h.pending)
+    assert.equal(calls.length,0)
+  }
+})
+
+test('API uploads final assigned PCM as mono WAV without terms, cookies, ambient referrer or interim requests', async()=>{
+  const {h,calls,flush} = apiFixture()
+  const ready = await h.start()
+  assert.equal(ready.model,'api')
+  assert.equal(h.worker,undefined)
+  h.vocabulary(['NeverUpload'],true)
+  h.query(a,1000,1000,false,0,words(['Context']),identity)
+  h.audio(1000,24,t=>t<1240 ? .25 : -.25)
+  h.query(a,1000,1480)
+  assert.equal(calls.length,0)
+  h.audio(1480,10,()=>0)
+  h.query(a,1000,1680)
+  await flush(2929)
+  assert.equal(calls.length,0)
+  await flush(2930)
+  assert.equal(calls.length,1)
+  const {url,init}=calls[0]
+  assert.equal(url,apiSettings.endpoint)
+  assert.equal(init.method,'POST')
+  assert.equal(init.credentials,'omit')
+  assert.equal(init.redirect,'error')
+  assert.equal(init.referrerPolicy,'no-referrer')
+  assert.equal(init.cache,'no-store')
+  assert.equal(init.mode,'cors')
+  assert.deepEqual(Object.keys(init.headers),['Authorization'])
+  assert.equal(init.headers.Authorization,'Bearer '+apiSettings.token)
+  assert.deepEqual([...init.body.keys()],['model','file'])
+  assert.equal(init.body.get('model'),apiSettings.model)
+  const file=init.body.get('file')
+  assert.equal(file.name,'audio.wav')
+  assert.equal(file.type,'audio/wav')
+  const wav=Buffer.from(await file.arrayBuffer())
+  assert.equal(wav.length,44+34*320*2)
+  assert.equal(wav.toString('ascii',0,4),'RIFF')
+  assert.equal(wav.readUInt32LE(4),wav.length-8)
+  assert.equal(wav.toString('ascii',8,16),'WAVEfmt ')
+  assert.equal(wav.readUInt16LE(20),1)
+  assert.equal(wav.readUInt16LE(22),1)
+  assert.equal(wav.readUInt32LE(24),16000)
+  assert.equal(wav.readUInt16LE(34),16)
+  assert.equal(wav.toString('ascii',36,40),'data')
+  assert.equal(wav.readUInt32LE(40),wav.length-44)
+  assert.equal(wav.readInt16LE(44),8192)
+  assert.equal(wav.readInt16LE(44+12*640),-8192)
+  assert.equal(wav.readInt16LE(44+24*640),0)
+  assert.equal(h.logs.at(-1).text,'decoded')
+  assert.equal(h.logs.at(-1).finalized,1)
+  assert.ok(!JSON.stringify(h.events).includes(apiSettings.token))
+  ready.close()
+})
+
+test('API skips unassigned, unconfirmed, private and incomplete destinations and honors delayed masks', async()=>{
+  for (const scenario of ['orphan','missing','partial','paused','sensitive','late','late-after-switch','overlap','edited','cancelled']) {
+    const {h,calls,flush} = apiFixture()
+    await h.start()
+    h.audio(1000,20)
+    if (scenario!=='orphan') {
+      const extra = scenario==='missing' ? {} : scenario==='partial' ? {'X-TD-Field':'input'} :
+        ['paused','sensitive'].includes(scenario) ? {'X-TD-Mode':scenario} :
+        ['edited','cancelled'].includes(scenario) ? {...identity,'X-TD-Reason':scenario} : identity
+      h.query(a,1000,1400,true,0,undefined,extra)
+    }
+    if (scenario==='late-after-switch') h.query('c'.repeat(32),1400,1400,false,0,undefined,identity)
+    if (scenario==='overlap') h.query(b,940,1120,true,0,undefined,{'X-TD-Mode':'sensitive'})
+    if (scenario.startsWith('late')) h.query(b,1120,1280,true,0,undefined,{'X-TD-Mode':'sensitive'})
+    h.audio(1400,100,()=>0)
+    await flush(3600)
+    assert.equal(calls.length,0,scenario)
+    assert.equal(h.logs.length,0,scenario)
+  }
+})
+
+test('speaker approval for this exact API job must precede upload', async()=>{
+  for (const choice of ['reject','approve','timeout','failure','abort']) {
+    const {h,calls,timers,flush}=apiFixture()
+    const speaker=new EventTarget()
+    let verification
+    speaker.postMessage=message=>{ verification=message }
+    await h.start({speaker})
+    h.audio(1000,20)
+    h.query(a,1000,1400,true,0,undefined,identity)
+    assert.equal(verification.type,'verify')
+    const verify=(id,ok)=>speaker.dispatchEvent(new MessageEvent('message',{data:{type:'verified',id,ok}}))
+    verify(verification.id+1,true)
+    await flush()
+    assert.equal(calls.length,0)
+    if (choice==='abort') h.controller.abort()
+    if (choice==='reject') verify(verification.id,false)
+    if (choice==='failure') speaker.dispatchEvent(new Event('error'))
+    if (choice==='timeout') for (const [fn,ms] of timers) if (ms===8000) fn()
+    verify(verification.id,true)
+    await settled()
+    assert.equal(calls.length,choice==='approve'?1:0,choice)
+    assert.equal(h.logs.length,choice==='approve'?1:0,choice)
+  }
+})
+
+test('API errors never retry or reflect provider data and cancellation drops in-flight results', async()=>{
+  for (const reply of [
+    ()=>{throw new Error(apiSettings.token)},
+    ()=>({ok:false,status:401}), ()=>({ok:true,redirected:true}),
+    ()=>({ok:true,json:async()=>({error:apiSettings.token})})
+  ]) {
+    const {h,calls,flush}=apiFixture(apiSettings,reply)
+    await h.start()
+    h.audio(1000,10)
+    h.query(a,1000,1200,true,0,undefined,identity)
+    await flush()
+    assert.equal(calls.length,1)
+    assert.equal(h.errors.length,1)
+    assert.ok(!h.errors[0].includes(apiSettings.token))
+    assert.equal(h.socket.readyState,3)
+    assert.equal(h.logs.length,0)
+  }
+  const response=Promise.withResolvers()
+  const {h,calls,flush}=apiFixture(apiSettings,()=>response.promise)
+  await h.start()
+  h.audio(1000,10)
+  h.query(a,1000,1200,true,0,undefined,identity)
+  await flush()
+  h.controller.abort()
+  assert.equal(calls[0].init.signal.aborted,true)
+  response.resolve({ok:true,json:async()=>({text:'late'})})
+  await settled()
+  assert.deepEqual(h.logs,[])
+  assert.deepEqual(h.errors,[])
+})
+
+
+for (const mode of ['lite','api']) {
+  test('remote speaker with '+mode+' ASR shares one privacy horizon and requires a matching approval',async()=>{
+    const {h,calls,flush,timers} = apiFixture(undefined,undefined,mode)
+    const speaker = new EventTarget(), sent = []
+    speaker.remote = true
+    speaker.postMessage = (msg,transfer) => sent.push(structuredClone(msg,{transfer}))
+    const verify = id=>speaker.dispatchEvent(new MessageEvent('message',{data:{type:'verified',id,ok:true}}))
+    await h.start({speaker})
+    h.audio(1000,20)
+    h.query(a,1000,1400,true,0,undefined,identity)
+    verify(undefined) // unsolicited reply while the privacy timer is pending
+    await flush(2649)
+    assert.equal(sent.length,0)
+    await flush(2650)
+    assert.equal(sent.length,1)
+    assert.equal(sent[0].samples.length,20*320)
+    assert.equal(h.tasks.length,0)
+    assert.equal(calls.length,0)
+    verify(sent[0].id)
+    await settled()
+    assert.equal(timers.size,0)
+    assert.equal(calls.length,mode==='api'?1:0)
+    assert.equal(h.tasks.length,mode==='lite'?1:0)
+    if (mode==='lite') h.finish(0,'decoded')
+    assert.equal(h.logs.at(-1).text,'decoded')
+  })
+
+  test('remote speaker with '+mode+' ASR never receives gaps, unassigned or protected PCM',async()=>{
+    for (const scenario of ['gap','missing','sensitive','paused','late','overlap','cancel','abort']) {
+      const {h,calls,flush} = apiFixture(undefined,undefined,mode)
+      const speaker = new EventTarget(), sent = []
+      speaker.remote = true
+      speaker.postMessage = msg=>sent.push(msg)
+      await h.start({speaker})
+      h.audio(1000,20)
+      if (scenario!=='gap') {
+        const extra = scenario==='missing' ? {} :
+          ['sensitive','paused'].includes(scenario) ? {'X-TD-Mode':scenario} :
+          scenario==='cancel' ? {...identity,'X-TD-Reason':'cancelled'} : identity
+        h.query(a,1000,1400,true,0,undefined,extra)
+      }
+      if (scenario==='late') h.query(b,1200,1400,true,0,undefined,{'X-TD-Mode':'sensitive'})
+      if (scenario==='overlap') h.query(b,960,1080,true,0,undefined,{'X-TD-Mode':'paused'})
+      if (scenario==='abort') h.controller.abort()
+      h.audio(1400,100,()=>0)
+      await flush(3600)
+      assert.equal(sent.length,0,scenario)
+      assert.equal(calls.length,0,scenario)
+      assert.equal(h.tasks.length,0,scenario)
+    }
+  })
 }
 
 async function gated() {
