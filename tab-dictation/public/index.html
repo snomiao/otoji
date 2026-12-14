@@ -45,6 +45,9 @@
         </select>
         <span id="asr-note" aria-live="polite"></span>
       </div>
+      <label class="switch route-sound" data-no-dictation>
+        <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令）
+      </label>
     </div>
     <div class="layout">
       <section class="panel" aria-labelledby="state">
@@ -127,9 +130,59 @@
     <section class="try" id="wake-settings" data-no-dictation>
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和自动发送</label>
-      <p class="hint">在输入框说「绑定唤醒词小林」。跨页说「小林，明天见，完毕」写入草稿。「解绑唤醒词小林」取消，关闭后清空绑定。</p>
+      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。跨页说「tata，明天见，完毕」只写入草稿。关闭后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
+      <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
       <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+      <div class="line wake-chat-head">
+        <h3 id="wake-chat-title">语音命令</h3>
+        <button type="button" id="wake-chat-clear">清空对话</button>
+      </div>
+      <div id="wake-chat" role="log" aria-labelledby="wake-chat-title" aria-live="polite" tabindex="0"></div>
+      <details class="wake-help">
+        <summary>命令示例 · 仅唤醒词模式可用</summary>
+        <p>中文说「小音小音，绑定选区朗读，完毕」。先开启网页朗读，再选中要监听的文字。</p>
+        <p>英文连叫两次呼叫名，以 over 结束。例如「Otoji Otoji, bind input box tata, over」。</p>
+        <p>绑定 小林 / bind Xiaolin　解绑 小林 / unbind Xiaolin</p>
+        <p>列表 / list　取消 / cancel　帮助 / help</p>
+      </details>
+    </section>
+    <section id="adapter-settings" class="try" data-no-dictation data-no-reading>
+      <div class="line"><h2>网站命令</h2><span>仅唤醒词模式</span></div>
+      <p>仅匹配指定来源（含端口）。例如将「查一下」设为列表，再说「小音小音，查一下，完毕」。</p>
+      <input id="wake-adapters" type="hidden" value="{}">
+      <form id="adapter-form" autocomplete="off">
+        <label>网站来源<input id="adapter-origin" type="url" required maxlength="256" spellcheck="false" placeholder="https://example.com:8443"></label>
+        <label>命令别名<input id="adapter-alias" required maxlength="32" placeholder="查一下"></label>
+        <label>动作<select id="adapter-action">
+          <option value="help">帮助</option>
+          <option value="bind">绑定</option>
+          <option value="unbind">解绑</option>
+          <option value="list">列表</option>
+          <option value="cancel">取消</option>
+          <option value="read selection">绑定选区朗读</option>
+          <option value="script">JavaScript</option>
+        </select></label>
+        <div id="adapter-script" hidden>
+          <p id="adapter-warning">仅在说出对应命令时运行。脚本可读取和修改目标网页，请先审查代码，仅启用可信脚本。</p>
+          <textarea id="adapter-code" maxlength="4096" rows="4" aria-label="JavaScript 代码" aria-describedby="adapter-warning" spellcheck="false" placeholder="document.title = args"></textarea>
+          <label class="switch"><input type="checkbox" id="adapter-enabled">我已审查，启用此脚本</label>
+          <details class="wake-help">
+            <summary>脚本参数和示例</summary>
+            <p>填写 JavaScript 函数体，可用 await，不支持导入模块。TypeScript 仅支持兼容 JavaScript 的语法。</p>
+            <p><code>args</code> 是命令后的语音文字，<code>input</code> 是当前可听写的输入框或 null，<code>document</code> 是目标网页。例：<code>document.title = args</code></p>
+            <p><code>otoji.mic.off()</code> 关闭麦克风。<code>otoji.sleep()</code> 也会停止收音，需手动重新开启。<code>await otoji.sleep(300)</code> 只等待 300 毫秒。</p>
+            <p>执行一次命令后，将当前网页的普通和唤醒词草稿转成大写。自动发送和终端不受影响。</p>
+            <pre>otoji.input.transform(text =&gt; text.toUpperCase())</pre>
+          </details>
+        </div>
+        <div class="adapter-actions">
+          <button id="adapter-save" type="submit">添加</button>
+          <button id="adapter-cancel" type="button" hidden>取消编辑</button>
+        </div>
+      </form>
+      <p role="status" id="adapter-status"></p>
+      <div id="adapter-list"></div>
     </section>
     <section id="reading-settings" class="try" data-no-dictation></section>
     <section class="try">

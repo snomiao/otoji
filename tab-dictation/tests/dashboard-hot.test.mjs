@@ -228,17 +228,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.13\.1/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.14\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.13\.1 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.14\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.13.1'
+  data.tabDictationVersion = '1.14.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.14.0'
+  data.tabDictationVersion = '1.15.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -253,7 +253,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.13.1'
+  data.tabDictationVersion = '1.14.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -733,4 +733,24 @@ test('auto send is off by default, follows page levels, and resets on stop', asy
   assert.equal(states.at(-1).level,4)
   h.emit('stop')
   assert.equal(checkbox.checked,false)
+})
+
+test('route changes sound once, speech updates stay quiet, activation plays a pair and mute wins',async()=>{
+  const h=fixture()
+  await h.start()
+  const notes=[],ctx=h.contexts[0]
+  ctx.createOscillator=()=>({frequency:{},connect(){},start(){notes.push(this.frequency.value)},stop(){}})
+  ctx.createGain=()=>({gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){}})
+  const status=(route,speech=false)=>h.sockets[0].log({type:'status',target:!!route,route,speech})
+  status('')
+  status('a')
+  status('a',true)
+  status('b',true)
+  status('')
+  h.field('wake-enabled').checked=true
+  const activate=()=>h.document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:'command'}))
+  activate()
+  h.field('route-sound').checked=false
+  activate()
+  assert.deepEqual(notes,[740,740,370,660,990])
 })

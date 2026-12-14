@@ -1,3 +1,48 @@
+.route-sound { margin-top: 8px; color: #38594b; font-size: 13px; }
+.route-sound input, #wake-enabled { flex: none; }
+#wake-settings .switch { margin-top: 8px; line-height: 1.5; }
+#wake-settings label.line, #wake-bindings { margin-top: 7px; color: #48665b; font-size: 13px; }
+#wake-name, #wake-end, #wake-clear, #wake-chat-clear { padding: 6px 10px; border-radius: 8px; font: inherit; color: #18583f; }
+#wake-name, #wake-end { border: 1px solid #c5d5cb; }
+#wake-clear, #wake-chat-clear { background: #e8f3ec; border: none; font-size: 13px; cursor: pointer; }
+#wake-settings button:disabled { opacity: .55; cursor: default; }
+#wake-settings button:enabled:hover { background: #d8ebdf; }
+.wake-chat-head { margin-top: 10px; padding-top: 9px; border-top: 1px solid #e3ebe3; }
+.wake-chat-head h3 { font-size: 15px; margin: 0; }
+#wake-chat { max-height: clamp(110px, 22vh, 220px); overflow: auto; scrollbar-width: thin;
+  margin-top: 7px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+#wake-chat:empty::before { content: "等待语音命令"; display: block; padding: 10px;
+  text-align: center; background: #f5f8f4; color: #536b61; font-size: 13px; border-radius: 9px; }
+#wake-chat p { width: fit-content; max-width: 90%; margin-block: 4px; padding: 6px 10px; white-space: pre-wrap; }
+.wake-user { margin-left: auto; background: #174c40; color: #fff; border-radius: 12px 12px 3px 12px; }
+.wake-answer { background: #e8f3ec; color: #193b30; border-radius: 12px 12px 12px 3px; }
+.wake-help { margin-top: 7px; font-size: 13px; color: #48665b; line-height: 1.6; }
+.wake-help summary { color: #18583f; cursor: pointer; }
+.wake-help p { margin-top: 4px; }
+#adapter-settings p { margin-top: 6px; font-size: 13px; color: #48665b; line-height: 1.5; }
+#adapter-form, #adapter-form > label { display: grid; min-width: 0; gap: 5px; font-size: 13px; }
+#adapter-form { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; align-items: end; gap: 8px; margin-top: 10px; }
+#adapter-form > label:first-child, #adapter-script { grid-column: 1 / -1; }
+#adapter-form input:not([type=checkbox]), #adapter-action, #adapter-code {
+  padding: 8px; border-radius: 8px; border: 1px solid #c5d5cb; background: #fff;
+  min-width: 0; width: 100%; color: #153d32; font: inherit;
+}
+#adapter-code, #adapter-settings pre { font: 13px/1.5 ui-monospace,monospace; margin: 6px 0 0; }
+#adapter-code { resize: vertical; }
+#adapter-settings pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#adapter-settings #adapter-warning { color: #884419; }
+#adapter-settings .adapter-actions, #adapter-list > div { display: flex; align-items: center; gap: 6px; }
+#adapter-list > div { margin-top: 8px; border-top: 1px solid #e3ebe3; padding-top: 8px; font-size: 13px; }
+#adapter-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#adapter-settings button { padding: 8px 10px; border: none; border-radius: 8px; background: #e8f3ec;
+  color: #18583f; cursor: pointer; font-size: 13px; white-space: nowrap; }
+#adapter-settings #adapter-save { background: #18583f; color: #fff; }
+#adapter-settings #adapter-status:empty { display: none; }
+#adapter-form:has(#adapter-script:not([hidden])) .adapter-actions { grid-column: 1 / -1; }
+@media (max-width: 580px), (min-width: 881px) and (max-width: 1100px) {
+  #adapter-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #adapter-form .adapter-actions { grid-column: 1 / -1; }
+}
 /* One viewport. The transcript and settings scroll independently. */
 html:has(.td-screen) { overflow: hidden; }
 body.td-screen {

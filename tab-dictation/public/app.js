@@ -389,7 +389,186 @@
         } catch { return false }
       }
     })
+    function mountAdapters() {
+      const output = $('wake-adapters')
+      if (!output) return
+      const storageKey = 'otoji.wake-adapters.v1:' + location.pathname
+      const site = $('adapter-origin'), phrase = $('adapter-alias'), action = $('adapter-action')
+      const code = $('adapter-code'), trusted = $('adapter-enabled'), list = $('adapter-list')
+      const note = $('adapter-status'), save = $('adapter-save'), cancel = $('adapter-cancel')
+      const labels = new Map([['bind','绑定'], ['unbind','解绑'], ['list','列表'],
+        ['cancel','取消'], ['help','帮助'], ['read selection','绑定选区朗读']])
+      const aliasOf = value => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')
+      function validOrigin(value) {
+        try {
+          const url = new URL(value)
+          return /^https?:$/.test(url.protocol) && url.origin === value && value.length <= 256
+        } catch { return false }
+      }
+      function valid(alias, task) {
+        if (!/^[\p{L}\p{N}][\p{L}\p{N} ]{0,31}$/u.test(alias) || aliasOf(alias) !== alias) return false
+        return labels.has(task) || (typeof task?.code === 'string' && task.code.trim() &&
+          task.code.length <= 4096 && typeof task.enabled === 'boolean')
+      }
+      function serialize(rows) {
+        const data = Object.create(null)
+        for (const {origin,alias,task} of rows) {
+          const group = data[origin] ??= Object.create(null)
+          group[alias] = task
+        }
+        return JSON.stringify(data)
+      }
+      let rows = [], editing = -1
+      try {
+        const raw = localStorage.getItem(storageKey)
+        if (raw && new TextEncoder().encode(raw).length <= 65536) {
+          for (const [origin,group] of Object.entries(JSON.parse(raw))) {
+            if (!validOrigin(origin) || !group || typeof group !== 'object') continue
+            for (const [alias,value] of Object.entries(group)) {
+              if (!valid(alias,value)) continue
+              const task = labels.has(value) ? value : {code:value.code,enabled:value.enabled}
+              rows.push({origin,alias,task})
+            }
+          }
+        }
+      } catch { note.textContent = '无法读取本地设置。' }
+      function draw() {
+        list.replaceChildren()
+        for (const [index,{origin,alias,task}] of rows.entries()) {
+          const row = document.createElement('div')
+          const text = document.createElement('span')
+          const title = labels.get(task) || (task.enabled ? 'JavaScript · 已启用' : 'JavaScript · 已停用')
+          text.textContent = origin + '  ·  ' + alias + ' → ' + title
+          row.appendChild(text)
+          for (const label of ['编辑','删除']) {
+            const button = document.createElement('button')
+            button.type = 'button'
+            button.dataset.index = String(index)
+            button.textContent = label
+            button.setAttribute('aria-label', label + ' ' + origin + ' ' + alias)
+            row.appendChild(button)
+          }
+          list.appendChild(row)
+        }
+      }
+      function update() {
+        $('adapter-script').hidden = action.value !== 'script'
+        code.required = action.value === 'script'
+      }
+      function reset() {
+        editing = -1
+        site.value = phrase.value = code.value = ''
+        action.value = 'help'
+        trusted.checked = false
+        cancel.hidden = true
+        save.textContent = '添加'
+        update()
+      }
+      function apply(next, message) {
+        const json = serialize(next)
+        if (new TextEncoder().encode(json).length > 65536) {
+          note.textContent = '设置已超过 64 KiB，请缩短脚本或删除部分命令。'
+          return
+        }
+        try { localStorage.setItem(storageKey,json) }
+        catch { message += ' 本地存储不可用，仅本页有效。' }
+        rows = next
+        output.value = json
+        output.dispatchEvent(new Event('change',{bubbles:true}))
+        note.textContent = message
+        reset()
+        draw()
+      }
+      listen(list,'click', event => {
+        const button = event.target
+        if (!event.isTrusted || button.tagName !== 'BUTTON') return
+        const index = Number(button.dataset.index)
+        if (!rows[index]) return
+        if (button.textContent === '删除') {
+          apply(rows.filter((_,i)=>i !== index),'已删除。')
+          return
+        }
+        editing = index
+        const {origin,alias,task} = rows[index]
+        site.value = origin
+        phrase.value = alias
+        action.value = labels.has(task) ? task : 'script'
+        code.value = task.code || ''
+        trusted.checked = task.enabled === true
+        save.textContent = '保存'
+        cancel.hidden = false
+        note.textContent = ''
+        update()
+        phrase.focus()
+      })
+      for (const field of [site,phrase,code,action]) listen(field,'input', () => { trusted.checked = false })
+      listen(action,'change', () => { trusted.checked = false; update() })
+      listen(cancel,'click', () => { reset(); note.textContent = '' })
+      listen($('adapter-form'),'submit', event => {
+        event.preventDefault()
+        if (!event.isTrusted) return
+        const origin = site.value.trim(), alias = aliasOf(phrase.value)
+        const task = action.value === 'script' ? {code:code.value,enabled:trusted.checked} : action.value
+        if (!validOrigin(origin)) {
+          note.textContent = '请填写完整来源，例如 https://example.com:8443，不含路径或末尾斜杠。'
+          return
+        }
+        if (!valid(alias,task)) {
+          note.textContent = '命令限 1–32 个字母、汉字、数字或空格。脚本限 1–4096 个字符。'
+          return
+        }
+        if (rows.some((r,i)=>i !== editing && r.origin === origin && r.alias === alias)) {
+          note.textContent = '本站已有同名命令，请使用编辑。'
+          return
+        }
+        const next = rows.slice()
+        next[editing < 0 ? next.length : editing] = {origin,alias,task}
+        apply(next,task.enabled === false ? '已保存，脚本尚未启用。' : '已保存。')
+      })
+      output.value = serialize(rows)
+      reset()
+      draw()
+    }
+    mountAdapters()
     const wake = $('wake-enabled')
+    const sound = $('route-sound')
+    if (sound) {
+      try { sound.checked = localStorage.getItem('otoji.cues') !== 'off' } catch { sound.checked = true }
+      listen(sound,'change',()=>{
+        try { localStorage.setItem('otoji.cues',sound.checked ? 'on' : 'off') } catch {}
+      })
+    }
+    // Reuse the unlocked capture context. Cue audio goes only to speakers.
+    function cue(kind) {
+      const ctx = current?.ctx
+      if (!current?.key || !sound?.checked || !ctx?.createOscillator || ctx.state === 'closed') return
+      try {
+        const notes = kind === 'command' ? [660,990] : [kind === 'leave' ? 370 : 740]
+        notes.forEach((hz,i)=>{
+          const start = ctx.currentTime + i*.085
+          const osc = ctx.createOscillator(), gain = ctx.createGain()
+          osc.frequency.value = hz
+          gain.gain.setValueAtTime(0,start)
+          gain.gain.linearRampToValueAtTime(.045,start+.009)
+          gain.gain.exponentialRampToValueAtTime(.0001,start+.074)
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.start(start)
+          osc.stop(start+.08)
+        })
+      } catch { /* unavailable output must never stop capture */ }
+    }
+    listen(document,'tab-dictation:cue',event=>{
+      if (wake?.checked && ['command','route'].includes(event.detail)) cue(event.detail)
+    })
+    const nickname = $('wake-name')
+    if (nickname) {
+      try { nickname.value = localStorage.getItem('otoji.nickname') || 'Otoji' } catch {}
+      listen(nickname,'change',()=>{
+        if (!/^[a-z]{2,16}$/i.test(nickname.value)) nickname.value = 'Otoji'
+        try { localStorage.setItem('otoji.nickname',nickname.value) } catch {}
+      })
+    }
     if (wake) {
       wake.checked = false
       listen(wake,'change',() => {
@@ -477,7 +656,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.13.1', latestLoader = '1.4.1'
+    const latestClient = '1.14.0', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -733,6 +912,11 @@
             return
           }
           if (msg.type === 'status') {
+            const route = msg.target ? msg.route || 'active' : ''
+            if (route !== (s.route || '')) {
+              s.route = route
+              if (!wake?.checked) cue(route ? 'route' : 'leave')
+            }
             if (s.target === msg.target && s.speech === msg.speech) return
             s.target = msg.target
             s.speech = msg.speech
