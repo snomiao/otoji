@@ -616,7 +616,7 @@ test('installed model selection is local, opt-in and never exports disabled cont
   assert.equal(context.checked,true)
   await flush()
   assert.equal(model.value,'auto')
-  assert.ok(rendered.some(child => child.textContent === tag + ' · 2.0 GiB'))
+  assert.ok(rendered.some(child => child.textContent === tag + ' · 2148 MB'))
   assert.ok(!rendered.some(child => child.value === 'other' || child.value === 'qwen<script>'))
   model.value = 'uninstalled'
   model.change()

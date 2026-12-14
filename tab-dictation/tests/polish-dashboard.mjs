@@ -17,7 +17,7 @@ try {
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
   const fake = `
     window.TabDictationBrowser = {
-      async modelStatus(){return {lite:{mb:228,downloaded:!window.removed,loaded:false}}},
+      async modelStatus(){return {qwen:{mb:624,loaded:true,downloaded:true},lite:{mb:228,downloaded:!window.removed,loaded:false}}},
       async deleteModel(id){window.removed=id;return true},
       async prepare() {
         return {
@@ -104,6 +104,12 @@ try {
     const request = route.request()
     if (request.url() === site.root+'engine.js') return route.fulfill({contentType:'text/javascript',body:fake})
     if (request.url().startsWith(site.root)) return route.continue()
+    if (request.url() === new URL('/health',endpoint).href) {
+      assert.equal(request.method(),'GET')
+      assert.equal(request.headers().authorization,undefined)
+      assert.equal(request.headers().referer,undefined)
+      return route.fulfill({headers:{'Access-Control-Allow-Origin':new URL(site.root).origin},json:{ok:true}})
+    }
     if (request.url() !== endpoint) {
       errors.push('Unexpected request outside test page')
       return route.abort()
@@ -134,16 +140,44 @@ try {
   assert.ok(await page.locator('#asr-enabled').isChecked())
   assert.ok(await page.locator('#asr-enabled').isDisabled())
   assert.ok(await page.locator('#asr-model').isEnabled())
+  await page.setViewportSize({width:320,height:810})
+  for(const id of ['app','script','extension','mcp','webhooks']){
+    await page.locator('#capability-trigger').click()
+    await page.locator('[data-connect='+id+']').click()
+    if(id==='script')await page.locator('#connect-popup').waitFor()
+    else await page.locator('[data-guide='+id+']').waitFor()
+    await page.keyboard.press('Escape')
+  }
+  await page.locator('#asr-model-trigger').click()
+  await page.locator('#asr-model-menu .model-connect').click()
+  await page.locator('[data-guide=app]').waitFor()
+  await page.keyboard.press('Escape')
   await page.locator('#asr-model-trigger').click()
   const option=page.locator('.model-option:has(input[value="lite"])')
   const state=await option.locator('input').isChecked()
-  await option.getByText(/228 MB · 已下载 · 未加载/).waitFor()
+  await option.getByText('228 MB').waitFor()
+  await option.getByText('已下载 · 未加载').waitFor()
+  await page.locator('#asr-model-menu .model-icon[data-state=ready]').waitFor()
+  assert.ok(await option.locator('.model-icon[data-state=saved]').isVisible())
+  await page.evaluate(()=>window.TabDictationLocations.running=id=>id==='qwen')
+  await page.locator('#asr-model-menu .model-icon[data-state=running]').waitFor()
+  await page.evaluate(()=>window.TabDictationLocations.running=()=>false)
+  assert.ok(await option.evaluate(option=>{
+    const name=option.querySelector('.model-name'),size=option.querySelector('.model-size')
+    const before=size.getBoundingClientRect()
+    name.textContent='Long Model '.repeat(50)
+    const after=size.getBoundingClientRect()
+    return getComputedStyle(name).textOverflow==='ellipsis' && name.scrollWidth>name.clientWidth &&
+      size.scrollWidth<=size.clientWidth && after.right<=innerWidth && before.right===after.right &&
+      name.getBoundingClientRect().right<=after.left
+  }))
+  await page.setViewportSize({width:1100,height:840})
   const remove=option.getByRole('button',{name:'删除'})
   await remove.hover()
   assert.match(await option.innerText(),/保留勾选.*自动重新下载/)
   page.once('dialog',dialog=>dialog.accept())
   await remove.click()
-  await option.getByText(/228 MB · 未下载 · 未加载/).waitFor()
+  await option.getByText(/未下载 · 未加载/).waitFor()
   assert.equal(await option.locator('input').isChecked(),state)
   await page.keyboard.press('Escape')
   await page.locator('#capability-trigger').click()
@@ -208,12 +242,13 @@ try {
   assert.ok(await page.locator('#local-polish').isDisabled())
   await page.locator('#auto-input').check()
   await page.locator('#polish-model-trigger').click()
-  await page.locator('#polish-model-menu input[value=api]').click()
-  await page.locator('#polish-enabled').click()
+  const apiRow=page.locator('#polish-model-menu .model-option:has(input[value=api])')
+  await apiRow.getByRole('button',{name:'配置'}).click()
+  assert.ok(await page.locator('#polish-config').isVisible())
   assert.equal(await page.locator('#polish-enabled').isChecked(),false)
   assert.ok(await page.locator('#polish-url').isVisible())
   assert.equal(calls.length,0)
-  await page.locator('.polish-heading').click()
+  await page.locator('#polish-config > button').click()
   await page.locator('#toggle').click()
   await page.waitForFunction(()=>document.body.dataset.mode==='waiting')
   const log = async (text,id,overrides={}) => page.evaluate(({text,id,overrides})=>{
@@ -234,6 +269,11 @@ try {
   assert.ok(await page.locator('#polish-enabled').isChecked())
   assert.equal(await page.locator('#polish-token').inputValue(),'')
   assert.equal(await page.locator('.polish-live').isVisible(),true)
+  await page.locator('#polish-model-trigger').click()
+  await apiRow.getByRole('button',{name:'测试'}).click()
+  await apiRow.locator('.model-icon[data-state=ready]').waitFor()
+  assert.equal(calls.length,0)
+  await page.keyboard.press('Escape')
   await log('这句话没有目标','orphan',{reason:'no-target',delivered:'',site:'',tab:'',field:'',page:''})
   await log('打开欧头吉','1'.repeat(32))
   await page.locator('.polish-text').first().waitFor()

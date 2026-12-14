@@ -993,7 +993,7 @@
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
         socket = { readyState:1, bufferedAmount:0, send, close:abort,
-          busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
+          running:()=>!!timeline?.queue.busy, busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
         if (!api) Object.assign(socket,{sleep,wake})
         if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
