@@ -415,23 +415,27 @@
     const speaker = $('speaker-filter')
     const dialog = $('speaker-dialog'), record = $('speaker-record'), begin = $('speaker-start')
     const speakerModel = $('speaker-model'), step = $('speaker-step'), progress = $('speaker-progress')
-    const canEnroll = () => scriptReady() && (writing() || !input?.disabled)
+    // Freeze delivery capability for the lifetime of a recording. A late
+    // installer handshake must not turn an existing journal into a relay.
+    const standalone = () => current ? current.standalone : !scriptReady()
+    const journalTip = '仅在本页记录。跨网页输入需安装或更新用户脚本。'
+    const readyTip = () => standalone() ? journalTip : '开启后，切到目标输入框。'
     function openEnrollment() {
       if (!dialog || current || dialog.open) return
       progress.value = 0
-      step.textContent = canEnroll() ? '准备好后点击开始录音。' : '请先安装或更新用户脚本。'
+      step.textContent = '准备好后点击开始录音。'
       const remote = locations?.apiOnly('speaker')
       $('speaker-title').textContent = '录制声纹 · ' + (remote ? locations.config('speaker').model : 'CAM++')
       $('speaker-privacy').textContent = (remote ? '登记和验证音频将发送至 ' + new URL(locations.config('speaker').endpoint).host + '。' : inBrowser ? '录音仅在浏览器处理。' :
         '录音仅发送至当前听写服务 ' + location.hostname + '。') +
         (remote ? '' : '首次下载约 28 MB。') + '登记成功后自动开始听写，关麦即清除声纹。实验功能，重叠说话或回放可能误判。'
-      begin.disabled = !canEnroll()
+      begin.disabled = false
       dialog.showModal()
     }
     if (dialog && record && begin) {
       listen(record,'click',event=>{ if (event.isTrusted) openEnrollment() })
       listen(begin,'click',event=>{
-        if (!event.isTrusted || !dialog.open || current || !canEnroll() || !['auto','campp','byok'].includes(speakerModel.value)) return
+        if (!event.isTrusted || !dialog.open || current || !['auto','campp','byok'].includes(speakerModel.value)) return
         speaker.checked = history.speaker = true
         progress.value = 0
         begin.disabled = true
@@ -774,7 +778,7 @@
       try { history.autoInput ??= localStorage.getItem('otoji.autoInput') !== 'off' } catch {}
       input.checked = history.autoInput !== false
     }
-    const writing = () => input?.checked !== false
+    const writing = () => !standalone() && input?.checked !== false
     const wake = $('wake-enabled'), wakeFilter = $('wake-filter')
     if (wakeFilter && wake) {
       wakeFilter.checked = false
@@ -995,7 +999,7 @@
     function reflectInput() {
       const enabled = writing() || !!wake?.checked
       for (const field of [level,focusTime,wake,wakeFilter]) if (field) field.disabled = !enabled || !!current?.externalAudio
-      for (const field of [commands,named]) if (field) field.disabled=!!current?.externalAudio
+      for (const field of [commands,named]) if (field) field.disabled=standalone() || !!current?.externalAudio
       syncRoutes()
       if (!enabled) {
         if (wake) wake.checked = false
@@ -1008,7 +1012,7 @@
       }
       reflectRule()
       if ($('write-path')) $('write-path').textContent = wake?.checked ? '仅唤醒词投递' : enabled ? '其他标签页的输入框' : '仅听写记录'
-      if ($('delivery-note')) $('delivery-note').textContent = !enabled ? '仅保留听写记录，不写入或发送。' :
+      if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip : !enabled ? '仅保留听写记录，不写入或发送。' :
         wake?.checked ? '当前优先处理语音指令和指名投送，普通输入暂停。' :
         suggestionsOnly() ? '此润稿模式仅提供建议，自动发送暂停。' :
         '聚焦空白聊天框后才可自动发送。失焦、编辑或新语音会中断倒计时。'
@@ -1043,6 +1047,7 @@
     })
 
     function announce(key, old = '') {
+      if (current?.standalone) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
@@ -1142,10 +1147,18 @@
       const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
       const data = document.documentElement.dataset
       const clientUpdate = showVersion($('script-version'), '用户脚本', data.tabDictationVersion, latestClient, ready || legacy)
-      if (input && ready && clientUpdate) {
+      if (input && !current?.externalAudio) {
+        input.checked = !standalone() && history.autoInput !== false
+        input.disabled = standalone() || clientUpdate
+      }
+      if (standalone()) {
+        for (const field of [wake,wakeFilter,commands,named]) if (field) field.checked=false
+      }
+      reflectInput()
+      if (input && ready && clientUpdate && !standalone()) {
         input.disabled = true
         $('delivery-note').textContent = '请先更新用户脚本并重新打开目标页面，再切换自动输入。'
-      } else if (input) input.disabled = false
+      }
       const loader = $('loader-version')
       const hasLoader = data.tabDictationDev === '1'
       if (loader) loader.hidden = !hasLoader && data.dev !== 'true' && $('dev').hidden
@@ -1158,11 +1171,9 @@
       const fewerWords = ready && document.documentElement.dataset.tabDictationWords !== '128'
       $('install').textContent = fewerWords ? '更新脚本以启用 128 个热词' :
         clientUpdate ? '更新用户脚本' : ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
-      if (legacy) $('detail').textContent = '当前脚本缺少敏感内容保护协议，请先更新用户脚本。'
       $('test').disabled = !ready
-      if (!current) toggle.disabled = !ready || (!writing() && clientUpdate)
-      if (ready && !current && document.body.dataset.mode === 'off')
-        $('detail').textContent = '开启后，切到目标输入框。'
+      if (!current) toggle.disabled = false
+      if (!current && document.body.dataset.mode === 'off') $('detail').textContent = readyTip()
     }
 
     const refresh = $('refresh-app')
@@ -1189,7 +1200,7 @@
       $('detail').textContent = tip
       $('action').textContent = current ? '关闭麦克风' : '开启麦克风'
       toggle.setAttribute('aria-pressed', String(!!current))
-      toggle.disabled = !current && !scriptReady()
+      toggle.disabled = false
     }
 
     function stop(reason = '', transfer = false) {
@@ -1210,7 +1221,7 @@
         else {
           step.textContent = reason
           progress.value = 0
-          begin.disabled = !canEnroll()
+          begin.disabled = false
         }
       }
       speakerStatus('待登记')
@@ -1220,7 +1231,7 @@
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
-      const keep = transfer && s.key && scriptReady() && track?.readyState === 'live' &&
+      const keep = transfer && s.key && !s.standalone && scriptReady() && track?.readyState === 'live' &&
         track.enabled !== false && (!s.permission || s.permission.state === 'granted')
       if (keep) track.enabled = false
       clearTimeout(s.timeout)
@@ -1239,7 +1250,7 @@
       if (wakeFilter) wakeFilter.checked = false
       if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       reading?.stop()
-      if (s.key) announce('', s.key)
+      if (s.key && !s.standalone) announce('', s.key)
       if (s.ws) {
         s.ws.onclose = s.ws.onerror = s.ws.onmessage = null
         if (s.ws.readyState === WebSocket.OPEN) s.ws.send('stop')
@@ -1260,7 +1271,8 @@
       peaks.fill(0)
       $('echo').textContent = '回声消除待检测'
       setMode(reason ? 'error' : 'off', reason ? '听写已停止' : '麦克风已关闭',
-        reason || '再次开启后，切换到任意网页的输入框。')
+        reason || readyTip())
+      reflectInstallation()
       updatePicker()
       if (keep) return {choice:s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
     }
@@ -1320,13 +1332,15 @@
     }
 
     async function start(resume) {
-      if (current || !scriptReady() || (!writing() && input?.disabled) || ui.signal.aborted) {
+      if (current || ui.signal.aborted) {
         releaseStream(resume)
         return
       }
-      const s = current = { key:'', ws:null, abort:new AbortController(),
+      const journalOnly = !scriptReady() || (!writing() && input?.disabled)
+      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
+      if (s.standalone) reflectInstallation()
       s.gated = !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
       s.externalAudio = s.externalSpeaker || s.choice==='byok'
@@ -1346,7 +1360,7 @@
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
           if (current !== s) return
-        } else {
+        } else if (!s.standalone) {
           const available = await claim(s.abort.signal)
           if (s !== current) return
           if (!available) return fail('旧标签页未响应，请确认它仍能运行用户脚本后重试。')
@@ -1398,7 +1412,8 @@
           if (dialog?.open) dialog.close()
           speakerStatus('逐句验证')
           reading?.start()
-          setMode('waiting','声纹登记完成','现在可以开始听写。')
+          if (s.standalone) setMode('listening','声纹登记完成 · 仅记录',journalTip)
+          else setMode('waiting','声纹登记完成','现在可以开始听写。')
         }
         if (s.gated && inBrowser) {
           setMode('starting','正在准备声纹模型','首次使用需下载 CAM++ 和浏览器运行环境。')
@@ -1441,7 +1456,7 @@
         const endpoint = new URL(wsUrl)
         if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
         if (s.gated && !inBrowser) endpoint.searchParams.set('speaker','1')
-        const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker}) : new WebSocket(endpoint)
+        const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:s.standalone}) : new WebSocket(endpoint)
         s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
         ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
           '听写连接已关闭。请检查网络和听写服务，然后重新开启麦克风。')
@@ -1481,7 +1496,7 @@
           if (msg.type === 'status') {
             if (!writing() && !wake?.checked) {
               s.target = undefined
-              setMode('listening','仅记录','自动输入已关闭。')
+              setMode('listening','仅记录',s.standalone ? journalTip : '自动输入已关闭。')
               return
             }
             const route = msg.target ? msg.route || 'active' : ''
@@ -1595,11 +1610,12 @@
             heartbeat()
             if (!s.registering) reading?.start()
             s.keepAlive = setInterval(heartbeat, 5000)
-            if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
+            if (!resume && !s.standalone) document.dispatchEvent(new Event('tab-dictation:started'))
             if (s.registering) {
               speakerStatus('检测背景音')
               setMode('starting','请安静 1 秒，正在检测背景音','看到提示后再开始说话。')
-            } else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
+            } else if (s.standalone) setMode('listening','仅记录',journalTip)
+            else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
           } catch { fail('无法启动音频处理，请检查浏览器权限。') }
         }
       } catch (e) {
