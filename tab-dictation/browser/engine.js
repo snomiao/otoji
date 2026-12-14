@@ -860,7 +860,7 @@
         } catch (error) { close(error) }
       }
 
-      function send(packet) {
+      function send(packet, replay = false) {
         if (stopped) return
         if (packet === 'stop') return close()
         try {
@@ -872,7 +872,8 @@
             if (settings.type === 'polish') timeline.setPolish(settings.enabled)
             return
           }
-          const now = Date.now()
+          // Replay advances the capture clock, never the wall clock of a later focus.
+          const now = replay ? new DataView(packet).getFloat64(0,true)+20 : Date.now()
           timeline.frame(packet, now)
           if (now - lastStatus >= 200) {
             lastStatus = now
@@ -885,7 +886,7 @@
       function connect({speaker,standalone=false} = {}) {
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
-        socket = { readyState:1, bufferedAmount:0, send, close:abort }
+        socket = { readyState:1, bufferedAmount:0, busy:()=>timeline.queue.waiting.length>=5, send, close:abort }
         if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return

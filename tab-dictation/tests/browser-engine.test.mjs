@@ -55,14 +55,14 @@ function harness(mode = 'auto', hints = {}) {
       await Promise.resolve()
       return ready
     },
-    audio(start, count, signal = () => .25) {
+    audio(start, count, signal = () => .25, replay = false) {
       for (let i = 0; i < count; i++) {
         const stamp = start + i * 20
         const frame = new DataView(new ArrayBuffer(648))
         frame.setFloat64(0, stamp, true)
         for (let j = 0; j < 320; j++) frame.setInt16(8 + j * 2, signal(stamp + j / 16) * 32768, true)
-        now = stamp + 20
-        socket.send(frame.buffer)
+        if (!replay) now = stamp + 20
+        socket.send(frame.buffer,replay)
       }
     },
     query(key, start, at, release = false, version = 0, raw, extra = {}) {
@@ -1081,4 +1081,20 @@ test('Qwen rejects corrupted assets before creating a model session', async () =
   const context = { crypto:webcrypto, fetch:async () => new Response('corrupt') }
   runInNewContext(source('qwen.js').replace(/^export /gm, ''), context)
   await assert.rejects(context.asset('tokenizer.json'), /Invalid model checksum/)
+})
+
+test('a two-minute-old startup utterance is recognized at capture time without a target',async()=>{
+  const h=harness()
+  await h.start()
+  h.now=121000
+  h.audio(1000,110,t=>t<1160?.25:0,true)
+  assert.ok(h.tasks.length)
+  h.finish(0,'Buffered')
+  if(h.tasks[1]) h.finish(1,'Buffered')
+  const log=h.logs.at(-1)
+  assert.equal(log.reason,'no-target')
+  assert.equal(log.speechStart,1000)
+  assert.equal(log.speechEnd,1160)
+  assert.equal(log.done,true)
+  h.socket.close()
 })
