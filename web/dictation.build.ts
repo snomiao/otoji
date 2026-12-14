@@ -73,6 +73,7 @@ function devLoader(hub: string) {
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        GM_deleteValue
+// @grant        window.close
 // @grant        GM_openInTab
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand

@@ -38,7 +38,15 @@ try {
   // deterministic native inference replies. The hub has no focus or input.
   await page.evaluate(({script,local,base})=>{
     if (location.href !== base+'chat/') throw Error('Expected loopback fixture')
-    const hub = Object.assign(new EventTarget(),{documentElement:{dataset:{}},hidden:true,hasFocus:()=>false})
+    const hub = document.implementation.createHTMLDocument('Test microphone')
+    let remoteBadge
+    const create = hub.createElement.bind(hub)
+    hub.createElement = name => {
+      const el = create(name)
+      const attach = el.attachShadow.bind(el)
+      el.attachShadow = options => (remoteBadge = attach(options))
+      return el
+    }
     const store = new Map(), handlers = new Map()
     const LOCK = 'tab-dictation.lock.v1'
     const STATE = 'tab-dictation.live.v1'
@@ -96,6 +104,7 @@ try {
     f.heartbeat = setInterval(advertise,1700)
     f.setting = mode=>{f.mode=mode;advertise()}
     f.active = ()=>!!store.get(LOCK)
+    f.destination = ()=>remoteBadge?.querySelector('[role=status]')?.textContent || ''
     f.raw = text=>{ f.text=text; f.version++ }
     f.fresh = ()=>{f.text='';f.version=0;f.requests=[];f.fault=f.onPreview=''}
     f.reply = (raw,index=0,text=null,extra={})=>{
@@ -193,8 +202,17 @@ try {
   await page.evaluate(()=>window.fixture.setting(''))
   await chord()
   await locked(false)
-  await page.evaluate(()=>window.fixture.setting('local'))
+  await field.dblclick()
+  await locked()
+  await wait(()=>window.fixture.destination().includes('仅写入'))
+  await hear('Draft only')
+  await value('Draft only')
+  await page.keyboard.press('Escape')
+  await locked(false)
+  await page.evaluate(()=>{window.fixture.fresh();window.fixture.setting('local')})
   await field.fill('Existing draft')
+  await field.dblclick({position:{x:20,y:10}})
+  await locked(false)
   await field.blur()
   await field.focus()
   await wait(()=>!!document.documentElement.querySelector(':scope > div'))
@@ -203,7 +221,20 @@ try {
   assert.equal(await field.inputValue(),'Existing draft')
   console.log('Untrusted shortcut, no polishing provider and preexisting text cannot arm the lock')
 
-  await start()
+  await field.fill('')
+  await field.blur()
+  await field.focus()
+  await field.dblclick()
+  await locked()
+  await wait(()=>window.fixture.destination().includes('Dictation chat fixture'))
+  await page.locator('#second').focus()
+  await locked()
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'})
+    window.dispatchEvent(new Event('blur'))
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
   await hear('First utterance')
   assert.equal(await reply('First utterance',0,null,{finalized:0}),0)
   assert.equal(await reply('First utterance',0,null,{delivered:'First'}),0)
@@ -213,6 +244,12 @@ try {
   await preview('First utterance.')
   await reply('First utterance')
   await wait(()=>window.fixture.sent.length===1)
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  await page.evaluate(()=>{
+    delete document.hasFocus
+    delete document.visibilityState
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
   await value('')
   await hear('First utterance Second utterance Third utterance')
   await value('Second utterance Third utterance')
@@ -222,7 +259,7 @@ try {
   await wait(()=>window.fixture.sent.length===3)
   await value('')
   await locked()
-  await chord()
+  await page.keyboard.press('Escape')
   await locked(false)
   assert.deepEqual(await sent(),['First utterance.','Second utterance.','Third utterance.'])
   console.log('Local sentences were sent once each and cumulative ASR did not replay an earlier message')
@@ -241,14 +278,13 @@ try {
   assert.equal((await sent()).at(-1),'Open Otoji.')
   console.log('Ctrl shortcut, private suggestions, matching destination and no raw fallback on failure')
 
-  for (const reason of ['escape','edit','blur','button','revoke','provider','hidden']) {
+  for (const reason of ['escape','edit','button','revoke','provider','hidden']) {
     await start()
     await hear('Cancel this sentence')
     await reply('Cancel this sentence')
     await preview('Cancel this sentence.')
     if (reason==='escape') await page.keyboard.press('Escape')
     if (reason==='edit') await field.fill('Rewritten by hand')
-    if (reason==='blur') await page.locator('#second').focus()
     if (reason==='button') await page.locator('button').evaluate(b=>{b.innerText='Buy'})
     if (reason==='hidden') await page.locator('button').evaluate(b=>{b.hidden=true})
     if (reason==='revoke') await page.evaluate(()=>{window.fixture.setting('')})
@@ -263,7 +299,7 @@ try {
   await reply('Password 123456')
   await locked(false)
   assert.equal((await sent()).length,4)
-  console.log('Escape, edits, focus changes, changed or hidden controls, provider changes and private text cancel sending')
+  console.log('Escape, edits, changed or hidden controls, provider changes and private text cancel sending')
 
   for (const reason of ['closed','done','silent']) {
     await start()
@@ -313,7 +349,7 @@ try {
   })
   assert.ok(events.results.includes('stalled'))
   assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
-  assert.doesNotMatch(events.stored,/One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
+  assert.doesNotMatch(events.stored,/Dictation chat fixture|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {

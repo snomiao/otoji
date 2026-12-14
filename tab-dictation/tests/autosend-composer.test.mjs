@@ -12,7 +12,7 @@ assert.ok(sensitive && resolver, 'client.user.js must define sensitive and sendC
 function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send'} = {}) {
   const doc = {hasFocus:() => true, visibilityState:'visible', baseURI:'https://chat.example.test/room'}
   const env = {document:doc, location:new URL(doc.baseURI), URL, innerWidth:900, innerHeight:600,
-    deepFocus:() => doc.focused, eligible:el => el.isConnected && !el.blocked,
+    pinned:()=>false, deepFocus:() => doc.focused, eligible:el => el.isConnected && !el.blocked,
     getComputedStyle:node => node.style}
   function node(tag, parent, attrs = {}, text = '') {
     const child = {
@@ -140,4 +140,34 @@ test('requires active focus, visibility, enabled state and an unobstructed hit',
     change(f)
     assert.equal(f.check(), null, String(change))
   }
+})
+
+test('Slack resolves the immediate send action only in a single unambiguous channel editor', () => {
+  const src = client.slice(client.indexOf('  function slackEditor('),client.indexOf('  function slackInsert('))
+  let attachment = false, editors = 1
+  const button = {
+    classList:{contains:s=>s.endsWith('__button--send')}, closest:()=>null,
+    getBoundingClientRect:()=>({width:28,height:28,x:25,y:25}),contains:q=>q===button,
+  }
+  const scope = {
+    parentElement:{querySelector:()=>attachment},
+    querySelectorAll:selector=>selector==='.ql-editor' ? Array(editors) :
+      selector==='button[data-qa="texty_send_button"]' ? [button] : [],
+  }
+  const el = {matches:()=>true,closest:()=>scope,querySelector:()=>null}
+  const location = new URL('https://app.slack.com/client/T123/C456')
+  const resolve = runInNewContext(src+';slackButton',{location,document:{elementFromPoint:()=>button},
+    inView:()=>true,getComputedStyle:()=>({pointerEvents:'auto'})})
+  assert.equal(resolve(el),button)
+  button.disabled=true
+  assert.equal(resolve(el),null)
+  button.disabled=false
+  attachment=true
+  assert.equal(resolve(el),null)
+  attachment=false
+  editors=2
+  assert.equal(resolve(el),null)
+  editors=1
+  location.hostname='example.org'
+  assert.equal(resolve(el),null)
 })

@@ -26,7 +26,7 @@ export default defineConfig({
       match: ['https://*/*', 'http://*/*'],
       connect: ['127.0.0.1'],
       grant: ['GM_getValue','GM_setValue','GM_addValueChangeListener','GM_xmlhttpRequest',
-        'GM_registerMenuCommand','GM_openInTab','GM_unregisterMenuCommand',
+        'window.close','GM_registerMenuCommand','GM_openInTab','GM_unregisterMenuCommand',
         'GM_removeValueChangeListener','GM_deleteValue'],
     },
     server: {open: false, mountGmApi: false},

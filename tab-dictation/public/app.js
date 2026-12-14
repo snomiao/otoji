@@ -396,9 +396,9 @@
     if (local) listen(local,'change',() => { if (current?.key) announce(current.key) })
     const sendState = $('send-state')
     if (sendState) listen(document,'tab-dictation:lock-status', event => {
-      const locked = !!current?.key && ['cloud','local'].includes(event.detail)
+      const locked = !!current?.key && ['cloud','local','draft'].includes(event.detail)
       sendState.dataset.locked = String(locked)
-      sendState.textContent = locked ? (event.detail === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送' : '自动发送已关闭'
+      sendState.textContent = locked && event.detail === 'draft' ? '已锁定 · 仅写入' : locked ? (event.detail === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送' : '自动发送已关闭'
     })
 
     function announce(key, old = '') {
@@ -471,6 +471,7 @@
       const s = current
       if (!s) return
       current = null
+      document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
@@ -547,6 +548,24 @@
         : mode === false ? '回声消除未开启' : '设备未报告回声消除'
     }
 
+    function claim(signal) {
+      return new Promise(resolve => {
+        const finish = ok => {
+          clearTimeout(timer)
+          document.removeEventListener('tab-dictation:released',released)
+          signal.removeEventListener('abort',cancel)
+          resolve(ok)
+        }
+        const released = () => finish(true)
+        const cancel = () => finish(false)
+        const timer = setTimeout(cancel,5500)
+        document.addEventListener('tab-dictation:released',released)
+        signal.addEventListener('abort',cancel)
+        if (document.dispatchEvent(new Event('tab-dictation:claim',{cancelable:true}))) finish(true)
+        else setMode('starting','正在接管麦克风','等待同一浏览器配置中的旧标签页释放麦克风。')
+      })
+    }
+
     async function start(resume) {
       if (current || !scriptReady() || ui.signal.aborted) {
         releaseStream(resume)
@@ -563,7 +582,12 @@
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
           if (current !== s) return
-        } else if (navigator.locks) {
+        } else {
+          const available = await claim(s.abort.signal)
+          if (s !== current) return
+          if (!available) return fail('旧标签页未响应，请确认它仍能运行用户脚本后重试。')
+        }
+        if (!resume && navigator.locks) {
           // Both editions served on the same origin share one microphone.
           const acquired = await new Promise((resolve, reject) => {
             navigator.locks.request('tab-dictation.microphone', {ifAvailable:true}, lock => {
@@ -702,6 +726,7 @@
             if (s.vocabulary) preferences()
             heartbeat()
             s.keepAlive = setInterval(heartbeat, 5000)
+            if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
             setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
           } catch { fail('无法启动音频处理，请检查浏览器权限。') }
         }
@@ -744,7 +769,7 @@
           updatePicker()
         }
         $('dev').hidden = $('edition').hidden = !devReady
-        if (!health.multiSession && health.active && !current) setMode('off', '另一页面已开启麦克风', '请使用之前的常驻页，或先在那一页关闭听写。')
+        if (!health.multiSession && health.active && !current) setMode('off', '另一页面已开启麦克风', '点击开启即可接管同一浏览器配置中的麦克风。')
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }
 
@@ -754,6 +779,7 @@
       bars.forEach(el => el.remove())
       return next
     }))
+    document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
   }

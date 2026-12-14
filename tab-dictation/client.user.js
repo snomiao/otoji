@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.12.0
+// @version      1.12.1
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -14,6 +14,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
+// @grant        window.close
 // @grant        GM_openInTab
 // @connect      127.0.0.1
 // ==/UserScript==
@@ -105,7 +106,7 @@
       clearTimeout(expiry)
       if (hot?.signal.aborted) return
       const lock = currentLock()
-      document.dispatchEvent(new CustomEvent('tab-dictation:lock-status',{detail:lock?.mode || ''}))
+      document.dispatchEvent(new CustomEvent('tab-dictation:lock-status',{detail:lock?.draft ? 'draft' : lock?.mode || ''}))
       if (lock) expiry = setTimeout(notice, Math.max(1, lock.until - now()))
     }
     hot?.signal.addEventListener('abort', () => clearTimeout(expiry), {once:true})
@@ -120,6 +121,7 @@
       try {
         const result = JSON.parse(event.detail)
         const {target,tab,page,index,mode} = result
+        if (lock?.draft) return
         if (!lock) {
           if (mode !== 'cloud' || !result.rewrite || !result.text || result.raw === result.text) return
           const key = session
@@ -392,7 +394,7 @@
     }
     echo = key ? String(value.echo || '') : ''
     if (key === session && !stale) {
-      if (key && !active && !document.hidden && document.hasFocus()) reconcile()
+      if (key && !active && !remoteNonce && !document.hidden && document.hasFocus()) reconcile()
       return
     }
     if (relay && session && !key) relay.reset()
@@ -401,10 +403,93 @@
     release(true)
     fields = new WeakMap()
     if (key) reconcile()
+    else if (remoteNonce) syncLock()
   }
   GM_addValueChangeListener(STATE, (_name, _old, next) => state(next))
 
+  // Only hubs in this userscript's storage partition can negotiate a handoff.
+  // The shared live key alone does not prove that this document owns the mic.
+  function handoff() {
+    const request = 'tab-dictation.handoff.v1'
+    const released = request + '.released'
+    const started = request + '.started'
+    let owner = hot?.data.micOwner || ''
+    let incoming, outgoing
+    // An already recording pre-handoff dashboard would restart its socket if
+    // the upgrade remounted it. Defer that update until capture has stopped.
+    let deferred
+    if (hot && !document.documentElement?.dataset.tabDictationHandoff) {
+      on(document,'tab-dictation:update',event => {
+        if (!owner || document.documentElement?.dataset.tabDictationHandoff) return
+        let update
+        try { update = JSON.parse(event.detail) } catch { return }
+        if (!update?.files?.includes('public/app.js')) return
+        event.stopImmediatePropagation()
+        deferred = event.detail
+      },true)
+    }
+    hot?.dispose(data => { data.micOwner = owner })
+    const fresh = (msg,ms) => msg && Math.abs(now() - msg.at) < ms
+    const live = () => GM_getValue(STATE,null)
+    on(document,'tab-dictation:claim',event => {
+      const current = live()
+      outgoing = incoming = null
+      if (!fresh(current,15000) || !current.key || current.key === owner) return
+      event.preventDefault()
+      incoming = {ticket:id(),tag:current.key.slice(0,12),at:now()}
+      GM_setValue(request,incoming)
+    })
+    GM_addValueChangeListener(request,(_name,_old,msg) => {
+      if (!owner || !fresh(msg,5000) || owner !== live()?.key ||
+          GM_getValue(request,null)?.ticket !== msg.ticket || msg.tag !== owner.slice(0,12) || !/^[0-9a-f]{32}$/.test(msg.ticket)) return
+      outgoing = msg
+      document.dispatchEvent(new Event('tab-dictation:stop'))
+      if (owner || live()?.key) { outgoing = null; return }
+      const detail = document.getElementById('detail')
+      if (detail) detail.textContent = '麦克风已释放，正在等待新标签页接手。'
+      GM_setValue(released,{ticket:msg.ticket,at:now()})
+    })
+    GM_addValueChangeListener(released,(_name,_old,msg) => {
+      if (!incoming || msg?.ticket !== incoming.ticket || !fresh(msg,5000)) return
+      const pending = incoming
+      // Let the previous socket finish its close handshake before reconnecting.
+      setTimeout(() => {
+        if (incoming === pending && !live()?.key)
+          document.dispatchEvent(new Event('tab-dictation:released'))
+      },250)
+    })
+    on(document,'tab-dictation:started',() => {
+      if (owner && incoming && live()?.key === owner)
+        GM_setValue(started,{ticket:incoming.ticket,tag:owner.slice(0,12),at:now()})
+      incoming = null
+    })
+    on(document,'tab-dictation:cancel-claim',() => {
+      if (incoming && GM_getValue(request,null)?.ticket === incoming.ticket) GM_setValue(request,null)
+      incoming = null
+    })
+    GM_addValueChangeListener(started,(_name,_old,msg) => {
+      if (owner || !outgoing || outgoing.ticket !== msg?.ticket || !fresh(msg,5000) ||
+          live()?.key?.slice(0,12) !== msg.tag || location.origin + location.pathname !== HUB + '/') return
+      outgoing = null
+      const detail = document.getElementById('detail')
+      if (detail) detail.textContent = '已交给新标签页听写。若浏览器未自动关闭此页，可直接关闭。'
+      window.close()
+    })
+    return status => {
+      if (status.key) owner = status.key
+      else if (status.old === owner) {
+        owner = ''
+        if (deferred && !outgoing) {
+          const detail = deferred
+          deferred = null
+          queueMicrotask(() => document.dispatchEvent(new CustomEvent('tab-dictation:update',{detail})))
+        }
+      }
+    }
+  }
+
   if (local) {
+    const noteOwner = handoff()
     GM_addValueChangeListener(STOP, (_name, _old, tag) => {
       if (session && session.slice(0, 12) === tag) document.dispatchEvent(new Event('tab-dictation:stop'))
     })
@@ -412,6 +497,7 @@
       let status
       try { status = JSON.parse(event.detail) } catch { return }
       if (!status || now() - status.at > 5000) return
+      noteOwner(status)
       const previous = GM_getValue(STATE, null)
       if (!status.key && previous?.key !== status.old) return
       if (status.key !== previous?.key || (previous?.context && previous.scope === 'site' &&
@@ -601,8 +687,45 @@
   }
 
 
+  function slackEditor(el) {
+    return location.hostname === 'app.slack.com' && /^\/client\/[^/]+\/[^/]+\/?$/.test(location.pathname) &&
+      el.matches('.ql-editor[data-qa="texty_input"][contenteditable="true"]') &&
+      el.closest('.p-workspace__input .c-wysiwyg_container')
+  }
+
+  function slackButton(el) {
+    const scope = slackEditor(el)
+    if (!scope || scope.querySelectorAll('.ql-editor').length !== 1 ||
+        scope.parentElement.querySelector('[data-file-id],[data-attachment],[data-qa*="attachment"],[data-qa*="upload_preview"],.c-files_container,[data-private]') ||
+        el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return null
+    const buttons = scope.querySelectorAll('button[data-qa="texty_send_button"]')
+    const button = buttons[0]
+    if (buttons.length !== 1 || button.disabled || button.type === 'submit' && button.form ||
+        button.closest('[hidden],[inert],[disabled],[aria-hidden="true"],[aria-disabled="true"],[aria-busy="true"]') ||
+        !button.classList.contains('c-wysiwyg_container__button--send')) return null
+    const r = button.getBoundingClientRect()
+    if (r.width < 6 || r.height < 6 || !inView(r) || getComputedStyle(button).pointerEvents === 'none') return null
+    return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ? button : null
+  }
+
+  // Keep Quill's paragraph and the selection in any other focused editor.
+  function slackInsert(el,text,caret) {
+    const p = el.firstElementChild
+    if (!p || p.tagName !== 'P' || el.childNodes.length !== 1 || p.querySelector(':not(br)') ||
+        /[\r\n]/.test(text)) return false
+    const node = document.createTextNode(text)
+    p.replaceChildren(node)
+    if (deepFocus() === el && document.hasFocus()) window.getSelection()?.collapse(node,caret)
+    return true
+  }
+
+  function pinned(el) {
+    const l = active?.group.lock
+    return !!l && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
+  }
+
   function eligible(el) {
-    if ((relay && !crypto.subtle) || !el?.isConnected || !document.hasFocus() || document.visibilityState !== 'visible'
+    if ((relay && !crypto.subtle) || !el?.isConnected || (!pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
       || suspended || blocked || composing || !session || validUntil < now()
       || (el === editing && now() < resumeAt)) return false
     if (el.tagName === 'INPUT') {
@@ -627,8 +750,10 @@
   }
 
   function sendControl(el) {
+    const fixed = pinned(el)
     // Resolve again at dispatch time. Never guess from icon shape or button order.
-    if (!el || deepFocus() !== el || !eligible(el) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
+    if (!el || (deepFocus() !== el && !fixed) || !eligible(el) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
+    if (location.hostname === 'app.slack.com') return slackButton(el)
     const form = el.closest('form')
     if ((!el.isContentEditable && el.form !== form) || (el.hasAttribute('form') && !form)) return null
     const buttons = 'button,[role="button"],input[type="submit"]'
@@ -712,7 +837,7 @@
       if (!hit || !node.contains(hit)) return null
       node = root.host
     }
-    return document.hasFocus() && document.visibilityState === 'visible' && deepFocus() === el ? result : null
+    return fixed || (document.hasFocus() && document.visibilityState === 'visible' && deepFocus() === el) ? result : null
   }
 
   const value = el => el.isContentEditable ? el.textContent : el.value
@@ -1244,7 +1369,7 @@ SOFTWARE.
     document.documentElement.appendChild(host)
     debug = {paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
-    refreshDebug(active)
+    if (active) refreshDebug(active)
   }
 
   const space = (a, b) => /[A-Za-z0-9.,!?:;%)\]]$/.test(a) && /^[A-Za-z0-9(\[]/.test(b) ? ' ' : ''
@@ -1253,6 +1378,7 @@ SOFTWARE.
   }
   function richInsert(group, text, caret) {
     const el = group.el
+    if (slackEditor(el)) return slackInsert(el,text,caret)
     let range = group.originalRange
     if (range && (!el.contains(range.startContainer) || !el.contains(range.endContainer))) return false
     if (!range) {
@@ -1279,15 +1405,17 @@ SOFTWARE.
     range.setStart(node, caret)
     range.collapse(true)
     const sel = el.getRootNode().getSelection?.() || window.getSelection()
-    sel.removeAllRanges()
-    sel.addRange(range)
+    if (deepFocus() === el && document.hasFocus()) {
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
     group.originalRange = document.createRange()
     group.originalRange.selectNodeContents(node)
     return true
   }
 
   // Group related intervals only within this exact document and SPA route.
-  // No path, query string, title, field contents or label leaves this tab.
+  // Share the destination title only inside an encrypted lock announcement.
   const tabId = hot?.data.tabId || id().slice(0,16)
   let previousUrl = location.href
   let pageId = hot?.data.pageId || id()
@@ -1350,13 +1478,49 @@ SOFTWARE.
     return ''
   }
 
+  let remoteNonce, remoteTitle, leaseExpiry
+  function syncLock() {
+    if (window !== window.top) return
+    const target = currentLock()
+    const own = active?.group.lock
+    if (own && own.nonce !== target?.nonce) return stopLock(own,'聊天框锁定已解除')
+    clearTimeout(leaseExpiry)
+    if (!target) {
+      if (remoteNonce) {
+        remoteNonce = remoteTitle = ''
+        if (!active) showBadge(false)
+        queueMicrotask(reconcile)
+      }
+      return
+    }
+    leaseExpiry = setTimeout(syncLock,Math.max(1,target.until-now()+1))
+    if (own) return
+    if (active) release(true)
+    if (remoteNonce !== target.nonce) {
+      remoteNonce = target.nonce
+      remoteTitle = ''
+    }
+    showBadge(true)
+    displayLock()
+    if (!target.title || remoteTitle) return
+    keyFor(session).then(key => openBox(key,LOCK+target.nonce,target.title)).then(title => {
+      if (remoteNonce === target.nonce && currentLock()?.nonce === target.nonce) {
+        remoteTitle = title
+        displayLock()
+      }
+    }).catch(() => {})
+  }
+  GM_addValueChangeListener(LOCK,() => queueMicrotask(syncLock))
+  hot?.dispose(() => clearTimeout(leaseExpiry))
+
   let lockNotice = '', lockNoticeUntil = 0
 
   function displayLock() {
     if (!debug) return
     const l = active?.group.lock
-    const message = l ? (l.busy ? '预览中 · Esc 取消' :
-      (l.mode === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送 · Esc 取消') :
+    const target = currentLock()
+    const message = target ? '语音 → ' + (l?.title || remoteTitle || '已锁定的聊天框') +
+      (target.draft ? ' · 仅写入' : l?.busy ? ' · 预览中' : ' · 逐句发送') + ' · Esc 取消' :
       lockNoticeUntil > now() ? lockNotice : ''
     if (debug.lock.textContent === message) return
     debug.lock.textContent = message
@@ -1378,7 +1542,7 @@ SOFTWARE.
   function writeLease(l) {
     l.until = now() + 6000
     GM_setValue(LOCK,{nonce:l.nonce,mode:l.mode,target:l.target,tab:tabId,page:pageId,
-      tag:l.key.slice(0,12),until:l.until})
+      tag:l.key.slice(0,12),until:l.until,title:l.sealedTitle,draft:l.draft})
   }
 
   function endLock(group,cause) {
@@ -1454,28 +1618,44 @@ SOFTWARE.
   function locked(slice,l) {
     if (!l || active !== slice || slice.group.lock !== l || slice.group.dead || slice.until ||
         slice.id !== l.target || slice.page !== pageId || l.key !== session || l.mode !== sendMode ||
-        !samePage() || currentLock()?.nonce !== l.nonce || l.el !== deepFocus() || !eligible(l.el) ||
+        !samePage() || currentLock()?.nonce !== l.nonce || !eligible(l.el) ||
         l.el.parentElement !== l.parent || l.el.form !== l.form || hot?.signal.aborted) return false
     const state = GM_getValue(STATE,null)
     return state?.key === session && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000
   }
 
   function toggleLock(event) {
-    if (!event.isTrusted || event.repeat || event.isComposing || composing || local ||
-        window !== window.top || !session || !active || active.mode) return
+    if (!event.isTrusted || event.repeat || event.isComposing || composing) return
+    if (event.key === 'Escape' && currentLock()) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      GM_deleteValue(LOCK)
+      syncLock()
+      return
+    }
+    if (local || window !== window.top || !session) return
+    if (event.type === 'dblclick' && (!active || active.mode) && editing && deepFocus() === editing &&
+        event.composedPath().includes(editing) && value(editing) === '') {
+      editing = null
+      clearTimeout(editTimer)
+      reconcile()
+    }
+    if (!active || active.mode) return
     const chord = event.key === 'Enter' && event.shiftKey && !event.altKey &&
       !!event.metaKey !== !!event.ctrlKey
     if (active.group.terminal) return
     const previous = active.group.lock
-    if (!chord && !(previous && event.key === 'Escape')) return
     const el = deepFocus()
+    const double = event.type === 'dblclick' && event.button === 0 && event.composedPath().includes(el) &&
+      !previous && value(el) === '' && !el.querySelector('img,video,audio,iframe,object,[contenteditable="false"]')
+    if (!chord && !double) return
     if (el !== active.group.el || !eligible(el)) return
     event.preventDefault()
     event.stopImmediatePropagation()
     if (previous) return stopLock(previous,'已取消自动发送')
-    if (!crypto.subtle || !sendMode)
+    if (!crypto.subtle || (!sendMode && !double))
       return lockTip('先在常驻页开启 DeepSeek 或允许本机整理')
-    if (value(el) !== '' || (el.tagName === 'INPUT' && el.type !== 'text') ||
+    if (value(el) !== '' || (!double && el.tagName === 'INPUT' && el.type !== 'text') ||
         el.closest('[data-private]') || el.querySelector('img,video,audio,iframe,object,[contenteditable="false"]'))
       return lockTip('仅能锁定没有草稿或附件的空白聊天框')
     // Start a new interval. No utterance from before the trusted shortcut may
@@ -1487,8 +1667,15 @@ SOFTWARE.
         slice.group.slices.length !== 1) return
     const l = slice.group.lock = {nonce:id(), target:slice.id, mode:sendMode, key:session,
       el, parent:el.parentElement, form:el.form, index:0, consumed:'', busy:false, clicked:false}
+    l.draft = !sendMode || (double && !slackEditor(el) && !sendControl(el))
+    l.title = (document.title.trim() || location.hostname).slice(0,100)
     writeLease(l)
     displayLock()
+    keyFor(l.key).then(key => seal(key,LOCK+l.nonce,l.title)).then(packet => {
+      if (active?.group.lock !== l || !pinned(el)) return
+      l.sealedTitle = packet
+      writeLease(l)
+    }).catch(() => {})
   }
 
   // Only strip complete, previously clicked sentences. Keep the original
@@ -1503,8 +1690,11 @@ SOFTWARE.
     const g = slice.group
     if (!locked(slice,l)) return stopLock(l,'焦点已变化，已解除锁定')
     if (value(l.el) === '') {
-      const fresh = newGroup(l.el)
-      if (!fresh || fresh.expected !== '') return stopLock(l,'请检查输入框后重新锁定')
+      const fresh = {expected:'',points:[0,0]}
+      if (l.el.isContentEditable) {
+        fresh.originalRange = document.createRange()
+        fresh.originalRange.selectNodeContents(l.el)
+      }
       g.expected = ''
       g.originalRange = fresh.originalRange
       g.points = fresh.points
@@ -1567,7 +1757,7 @@ SOFTWARE.
     try {
       if (!locked(slice,l)) return stopLock(l,'已解除锁定')
       if (l.until - now() < 3200) writeLease(l)
-      if (l.reading || l.busy || !slice.text || l.consumed === slice.text) return
+      if (l.draft || l.reading || l.busy || !slice.text || l.consumed === slice.text) return
       if (slice.written !== slice.version || slice.length !== slice.text.length)
         return stopLock(l,'输入框未能接收整句，保留草稿')
       if (!l.waiting) l.waiting = now()
@@ -1590,7 +1780,7 @@ SOFTWARE.
 
   function render(group) {
     const el = group.el
-    if (group.dead || active?.group !== group || el !== deepFocus() || !eligible(el) || !samePage()) return
+    if (group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
     if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
@@ -1629,7 +1819,7 @@ SOFTWARE.
     rendering = true
     try {
       if (!el.dispatchEvent(new InputEvent('beforeinput', {...props, cancelable:true}))) return invalidate(group)
-      if (el !== deepFocus() || !eligible(el) || value(el) !== group.expected) return invalidate(group)
+      if ((el !== deepFocus() && !pinned(el)) || !eligible(el) || value(el) !== group.expected) return invalidate(group)
       if (el.isContentEditable) {
         if (!richInsert(group, data, cursor - group.prefix.length)) return invalidate(group)
       } else {
@@ -1681,7 +1871,7 @@ SOFTWARE.
     const g = slice.group
     if (!slice.until) {
       const focused = deepFocus()
-      if (active !== slice || !samePage() || focused !== g.el || (slice.mode
+      if (active !== slice || !samePage() || (focused !== g.el && !g.lock) || (slice.mode
           ? eligible(focused) || suppression(focused) !== slice.mode : !eligible(g.el))) {
         if (active === slice) reconcile()
         return
@@ -1787,6 +1977,16 @@ SOFTWARE.
       previousUrl = location.href
       pageId = id()
     }
+    if (active?.group.lock) {
+      const l = active.group.lock
+      if (locked(active,l) && (value(l.el) === active.group.expected || (l.clicked && !value(l.el)))) return
+      return stopLock(l,'聊天框已变化，已解除锁定')
+    }
+    if (currentLock()) {
+      if (active) release(true)
+      syncLock()
+      return
+    }
     const el = deepFocus()
     if (!eligible(el)) {
       const mode = suppression(el)
@@ -1857,20 +2057,21 @@ SOFTWARE.
       manual(event)
   }, true)
   on(window, 'keydown', toggleLock, true)
+  on(window, 'dblclick', toggleLock, true)
   on(window, 'pagehide', () => { suspended = true; release(true) })
   on(window, 'pageshow', () => { suspended = false; state(GM_getValue(STATE, null)); reconcile() })
-  on(window, 'blur', event => { if (event.target === window) release() }, true)
+  on(window, 'blur', event => { if (event.target === window && !active?.group.lock) release() }, true)
   on(window, 'focus', () => queueMicrotask(reconcile), true)
   on(document, 'visibilitychange', reconcile, true)
   function checkReturn() {
-    if (active || !session || suspended || document.hidden || !document.hasFocus()) return
+    if (active || remoteNonce || !session || suspended || document.hidden || !document.hasFocus()) return
     clearTimeout(restart)
     restart = setTimeout(reconcile, 100)
   }
   on(window, 'scroll', checkReturn, {passive:true, capture:true})
   on(window, 'resize', checkReturn, {passive:true})
   on(document, 'focusin', () => queueMicrotask(reconcile), true)
-  on(document, 'focusout', () => { if (!rendering) release() }, true)
+  on(document, 'focusout', () => { if (!rendering && !active?.group.lock) release() }, true)
   on(document, 'input', manual, true)
   on(document, 'compositionstart', e => { composing = true; manual(e) }, true)
   on(document, 'compositionend', e => { composing = false; manual(e) }, true)

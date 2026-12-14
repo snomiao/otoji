@@ -594,3 +594,76 @@ test('an active microphone in another profile does not block a new session', asy
   assert.equal(h.sockets.length, 1)
   assert.equal(h.field('action').textContent, '关闭麦克风')
 })
+
+const managerCode = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+const handoffCode = managerCode.slice(managerCode.indexOf('  function handoff()'),
+  managerCode.indexOf('  if (local) {\n    const noteOwner')) + '\nhandoff()'
+
+function profile() {
+  const storage = new Map(), handlers = new Map()
+  const write = (name,value) => {
+    const old = storage.get(name)
+    storage.set(name,value)
+    for (const fn of handlers.get(name) || []) queueMicrotask(() => fn(name,old,value))
+  }
+  return () => {
+    const h = fixture({multiSession:true})
+    const context = createContext({
+      document:h.document,window:{close(){h.closed=true}},hot:null,Event,
+      location:{origin:'https://test.invalid',pathname:'/'},HUB:'https://test.invalid',
+      now:Date.now,id:()=>crypto.randomUUID().replaceAll('-',''),STATE:'live',
+      GM_getValue:name=>storage.get(name),GM_setValue:write,
+      GM_addValueChangeListener(name,fn) {
+        if (!handlers.has(name)) handlers.set(name,[])
+        handlers.get(name).push(fn)
+      },
+      on:(node,...args)=>node.addEventListener(...args),setTimeout:fn=>queueMicrotask(fn)
+    })
+    const note = runInContext(handoffCode,context)
+    h.document.addEventListener('tab-dictation:state',event=>{
+      const state = JSON.parse(event.detail)
+      note(state)
+      write('live',state)
+    })
+    return h
+  }
+}
+
+test('trusted same-profile handoff stops only the owner and closes it only on successor ready', async () => {
+  const open = profile()
+  const old = open(), next = open(), bystander = open(), independent = profile()()
+  await old.start()
+  await independent.start()
+  next.field('toggle').click(false)
+  await flush()
+  assert.equal(old.requests[0].readyState,'live')
+  next.field('toggle').click()
+  assert.equal(next.requests.length,0)
+  await flush()
+  assert.equal(old.requests[0].readyState,'ended')
+  assert.equal(old.sockets[0].readyState,3)
+  assert.equal(next.requests.length,1)
+  assert.ok(!old.closed)
+  next.sockets[0].message('ready')
+  await flush()
+  assert.ok(old.closed)
+  assert.ok(!bystander.closed && !independent.closed)
+  assert.equal(next.requests[0].readyState,'live')
+  assert.equal(independent.requests[0].readyState,'live')
+})
+
+test('failed handoff leaves the previous page available and a cancelled wait cannot reopen the mic', async () => {
+  const open = profile(), old = open(), next = open()
+  await old.start()
+  next.field('toggle').click()
+  await flush()
+  next.sockets[0].close()
+  await flush()
+  assert.ok(!old.closed)
+  await old.start()
+  next.field('toggle').click()
+  next.field('toggle').click()
+  await flush()
+  assert.equal(next.requests.length,1)
+  assert.ok(!old.closed)
+})
