@@ -6,11 +6,13 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from recognizer import Models
-from server import Hub
+from server import Hub, load_native
+from setup_models import VAD, SENSE, QWEN
 
 
 class Socket:
-    def __init__(self):
+    def __init__(self, path="/live"):
+        self.request = SimpleNamespace(path=path)
         self.events = []
         self.ready = asyncio.Event()
         self.done = asyncio.Event()
@@ -30,8 +32,8 @@ class Socket:
 
 
 class IdleModelTests(unittest.IsolatedAsyncioTestCase):
-    async def connect(self, hub):
-        socket = Socket()
+    async def connect(self, hub, path="/live"):
+        socket = Socket(path)
         task = asyncio.create_task(hub.live(socket))
         await asyncio.wait_for(socket.ready.wait(), 3)
         return socket, task
@@ -76,6 +78,42 @@ class IdleModelTests(unittest.IsolatedAsyncioTestCase):
         await self.end(third, task)
         hub.cancel_idle_release()
         hub.release_idle_models()
+
+    async def test_model_switch_only_when_idle(self):
+        lite = SimpleNamespace(precise=None, close=Mock())
+        qwen = SimpleNamespace(precise=True, close=Mock())
+        load = Mock(side_effect=[lite, qwen])
+        hub = Hub(None, load_models=load, model_selection=True)
+        first = await self.connect(hub, "/live?model=lite")
+        load.assert_called_once_with("lite")
+        await hub.live(Socket("/live?model=qwen"))
+        self.assertIs(hub.models, lite)
+        lite.close.assert_not_called()
+        await self.end(*first)
+        await self.end(*await self.connect(hub, "/live?model=lite"))
+        self.assertEqual(load.call_count, 1)
+        await self.end(*await self.connect(hub, "/live?model=qwen"))
+        lite.close.assert_called_once_with()
+        load.assert_called_with("qwen")
+        self.assertIs(hub.models, qwen)
+        hub.cancel_idle_release()
+        hub.release_idle_models()
+
+    def test_native_downloads_only_required_assets_and_respects_explicit_choice(self):
+        with patch("setup_models.ensure") as ensure, patch("recognizer.Models") as make:
+            load_native("lite", 2)
+            self.assertEqual([a.args[0] for a in ensure.call_args_list], [VAD, SENSE])
+            self.assertTrue(make.call_args.kwargs["fast_only"])
+            ensure.reset_mock()
+            load_native("qwen", 2)
+            self.assertEqual([a.args[0] for a in ensure.call_args_list], [VAD, SENSE, QWEN])
+            self.assertFalse(make.call_args.kwargs["fast_only"])
+            ensure.side_effect = [None, None, OSError("offline")] * 2
+            with self.assertRaises(OSError):
+                load_native("qwen", 2)
+            with self.assertLogs(level="WARNING"):
+                load_native("auto", 2)
+            self.assertTrue(make.call_args.kwargs["fast_only"])
 
     async def test_eager_service_keeps_the_model(self):
         models = SimpleNamespace(precise=True, close=Mock())

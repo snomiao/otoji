@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.10.1
+// @version      1.11.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -297,6 +297,63 @@
     return true
   }
 
+  // xterm's keyboard proxy is deliberately transparent. Check the actual
+  // terminal surface, keeping all opt-outs on the focused helper in force.
+  function terminalScreen(el) {
+    if (!el?.matches?.('textarea.xterm-helper-textarea') ||
+        !el.parentElement?.classList.contains('xterm-helpers')) return null
+    const screen = el.closest('.xterm')?.querySelector('.xterm-screen')
+    return screen?.contains(el) ? screen : null
+  }
+
+  // Only a target and revision cross the manager's shared status channel.
+  // The receiving tab already has its own transcript via the focus protocol.
+  const FINAL = 'tab-dictation.final.v1'
+  if (local) on(document, 'tab-dictation:final', event => {
+    if (!session) return
+    let msg
+    try { msg = JSON.parse(event.detail) } catch { return }
+    if (/^[a-f0-9]{32}$/.test(msg?.target) && Number.isSafeInteger(msg.version) && msg.version > 0)
+      GM_setValue(FINAL, {target:msg.target, version:msg.version})
+  })
+  GM_addValueChangeListener(FINAL, (_name, _old, msg) => {
+    const slice = active
+    if (!slice?.group.terminal || slice.id !== msg?.target || !(msg.version > 0)) return
+    slice.finalVersion = Math.max(slice.finalVersion || 0, msg.version)
+    if (slice.version === slice.finalVersion) render(slice.group)
+  })
+
+  function terminalPaste(group, confirm = false) {
+    const slice = active
+    const el = group.el
+    if (!slice || slice.group !== group || group.dead || !slice.id || slice.key !== session ||
+        slice.until || deepFocus() !== el || !samePage() || !eligible(el) ||
+        terminalScreen(el) !== group.terminal || el.value !== group.expected) return
+    const previous = group.pasted || ''
+    const text = slice.text
+    const valid = text.startsWith(previous)
+    const suffix = valid ? text.slice(previous.length) : ''
+    const safe = !!suffix.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(suffix)
+    if (debug?.paste) {
+      debug.paste.hidden = !safe
+      debug.paste.textContent = safe ? '粘贴到终端 · ' + suffix.slice(0, 96) : ''
+    }
+    if (!safe || (!confirm && slice.finalVersion !== slice.version)) return
+    // The terminal owns its buffer. Never rewrite the helper, send a key
+    // or touch the system clipboard. A revision may only append new text.
+    const data = new DataTransfer()
+    data.setData('text/plain', suffix)
+    const event = new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true})
+    group.pasted = text
+    if (debug?.paste) debug.paste.hidden = true
+    rendering = true
+    try { el.dispatchEvent(event) } finally { rendering = false }
+    group.expected = el.value
+    group.points = selection(el)
+    acknowledge(group, text.length)
+  }
+
+
   function eligible(el) {
     if ((relay && !crypto.subtle) || !el?.isConnected || !document.hasFocus() || document.visibilityState !== 'visible'
       || suspended || blocked || composing || !session || validUntil < now()
@@ -305,17 +362,21 @@
       if (!['text', 'search', 'url', 'email', 'tel'].includes(el.type)) return false
     } else if (el.tagName !== 'TEXTAREA' && !el.isContentEditable) return false
     if (el.readOnly || el.matches(':disabled') || privateEditor(el) || !frameVisible()) return false
-    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true})) return false
-    const style = getComputedStyle(el)
+    const terminal = terminalScreen(el)
+    if (el.classList.contains('xterm-helper-textarea') && !terminal) return false
+    if (terminal && (privateEditor(terminal) || el.value || !terminal.closest('.xterm.focus'))) return false
+    const surface = terminal || el
+    if (surface.checkVisibility && !surface.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true})) return false
+    const style = getComputedStyle(surface)
     if (style.visibility !== 'visible' || style.opacity === '0' ||
         (style.webkitTextSecurity && style.webkitTextSecurity !== 'none')) return false
-    const r = el.getBoundingClientRect()
+    const r = surface.getBoundingClientRect()
     if (r.width < 6 || !inView(r)) return false
     const x = (Math.max(r.left, 0) + Math.min(innerWidth, r.right)) / 2
     const y = (Math.max(r.top, 0) + Math.min(innerHeight, r.bottom)) / 2
-    const root = el.getRootNode()
+    const root = surface.getRootNode()
     const hit = root.elementFromPoint?.(x, y)
-    return !!hit && el.contains(hit)
+    return !!hit && surface.contains(hit)
   }
 
   function sendControl(el) {
@@ -435,7 +496,7 @@
       originalRange = sel.getRangeAt(0).cloneRange()
     }
     return {el, expected: text, points, prefix: text.slice(0, a), suffix: text.slice(b),
-      originalRange, slices: [], dead: false}
+      terminal:terminalScreen(el), originalRange, slices: [], dead: false}
   }
 
   // Derived membership data: wordfreq 3.1.1 by Robyn Speer and contributors,
@@ -663,7 +724,7 @@
   function monitorWords(slice) {
     monitoring?.abort()
     monitoring = null
-    if (!slice || !useContext || local || !document.body) return
+    if (!slice || slice.group.terminal || !useContext || local || !document.body) return
     const controller = monitoring = new AbortController()
     let due
     slice.wordsAt = 0
@@ -835,6 +896,11 @@
     const title = add(pop,'div','border-top:1px solid #e1e9e2;margin-top:12px;padding-top:12px;font-weight:650')
     const source = add(pop,'div','font-size:12px;color:#647b70;margin:3px 0 9px')
     const words = add(pop,'div','display:flex;gap:5px;flex-wrap:wrap;color:#63766e;max-height:215px;overflow:auto')
+    const paste = add(root, 'button', 'position:absolute;bottom:42px;right:0;border:1px solid #8ed8b0;border-radius:12px;padding:10px 14px;cursor:pointer;width:max-content;max-width:min(440px,calc(100vw - 30px));overflow-wrap:anywhere;background:#133e34;color:white;font:14px/1.5 system-ui,sans-serif')
+    paste.hidden = true
+    paste.addEventListener('click', event => {
+      if (event.isTrusted && active?.group.terminal) terminalPaste(active.group, true)
+    })
     const tag = add(root, 'button', 'cursor:pointer;display:block;background:#103c37;color:#b2f6ce;border:1px solid #49a589;border-radius:20px;padding:6px 12px;font:600 12px/1.5 system-ui,sans-serif;box-shadow:0 2px 9px #0002', '●  听写中')
     const output = add(tag,'span','display:inline-block;width:4ch;text-align:right;font-variant-numeric:tabular-nums;color:#ecfff5;margin-left:3px', '–')
     output.setAttribute('aria-hidden','true')
@@ -855,7 +921,7 @@
       if (!pop.hidden && active) refreshDebug(active)
     })
     document.documentElement.appendChild(host)
-    debug = {status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
+    debug = {paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     refreshDebug(active)
   }
@@ -1018,6 +1084,7 @@
         window !== window.top || !session || !active || active.mode) return
     const chord = event.key === 'Enter' && event.shiftKey && !event.altKey &&
       !!event.metaKey !== !!event.ctrlKey
+    if (active.group.terminal) return
     const previous = active.group.lock
     if (!chord && !(previous && event.key === 'Escape')) return
     const el = deepFocus()
@@ -1143,6 +1210,7 @@
   function render(group) {
     const el = group.el
     if (group.dead || active?.group !== group || el !== deepFocus() || !eligible(el) || !samePage()) return
+    if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
     const transcript = combine(group.slices.map(s => s.text))
@@ -1203,6 +1271,7 @@
   function release(discard = false,cause) {
     const slice = active
     if (!slice) return
+    if (slice.group.terminal) discard = true
     if (slice.group.lock) {
       if (cause === 'interrupted' && !slice.group.lock.clicked)
         lockTip('焦点确认中断，已取消自动发送。请检查草稿后重新锁定')
@@ -1236,7 +1305,7 @@
     const stamp = slice.until || now()
     const round = ++slice.round
     const sent = now()
-    if (!slice.until && !slice.mode && useContext && !slice.scanning && (!slice.wordsAt || sent - slice.wordsAt > 10000)) {
+    if (!g.terminal && !slice.until && !slice.mode && useContext && !slice.scanning && (!slice.wordsAt || sent - slice.wordsAt > 10000)) {
       setTimeout(() => {
         if (active === slice) void updateWords(slice).catch(() => { slice.terms = btoa('[]') })
       }, 0)
@@ -1394,6 +1463,11 @@
     const points = selection(g.el)
     if (points && g.points && (points[0] !== g.points[0] || points[1] !== g.points[1])) manual()
   }
+  // Shell editing keys do not necessarily produce an input event.
+  on(window, 'keydown', event => {
+    if (event.isTrusted && active?.group.terminal && !['Shift','Control','Alt','Meta'].includes(event.key))
+      manual(event)
+  }, true)
   on(window, 'keydown', toggleLock, true)
   on(window, 'pagehide', () => { suspended = true; release(true) })
   on(window, 'pageshow', () => { suspended = false; state(GM_getValue(STATE, null)); reconcile() })

@@ -493,8 +493,9 @@
     }
   }
 
-  async function prepare(progress = () => {}, signal, lite = false) {
-    if (!lite) {
+  async function prepare(progress = () => {}, signal, model = 'auto') {
+    if (model === 'qwen' || model === 'lite') return startWorker(progress, signal, model)
+    if (model === 'auto') {
       try {
         return await startWorker(progress, signal, 'qwen')
       } catch (error) {

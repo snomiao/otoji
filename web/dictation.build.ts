@@ -123,8 +123,12 @@ async function worker() {
 
 // Production and preview share this allowlist. Only the loopback development
 // middleware can add the hot module and privileged development installer.
-const assets: Record<string, (hub: string) => string | Promise<string>> = {
+const assets: Record<string, (hub: string) => string | Buffer | Promise<string>> = {
   "index.html": dashboard,
+  "manifest.webmanifest": () => source("public/manifest.webmanifest"),
+  "install.js": () => source("public/install.js"),
+  "icon-192.png": () => readFileSync(join(root, "public/icon-192.png")),
+  "icon-512.png": () => readFileSync(join(root, "public/icon-512.png")),
   "app.js": () => source("public/app.js"),
   "polish.js": () => source("public/polish.js"),
   "meter.js": () => source("public/meter.js"),
@@ -165,13 +169,16 @@ function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
     }
     const hub = `${secure ? "https" : "http"}://${host}/dictation`;
     try {
-      let body: string;
+      let body: string | Buffer;
       if (preview) body = readFileSync(join(out, file), "utf8").replaceAll(production, hub);
       else if (devLoaderRequest) body = devLoader(hub);
       else if (file === "index.html") body = devDashboard();
       else body = await assets[file](hub);
-      const mime = file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
-      res.writeHead(200, { "Content-Type": mime + "; charset=utf-8", "Cache-Control": "no-store" });
+      const mime = file.endsWith(".png") ? "image/png" :
+        file.endsWith(".webmanifest") ? "application/manifest+json" :
+        file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
+      const contentType = typeof body === "string" ? mime + "; charset=utf-8" : mime;
+      res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "no-store" });
       res.end(req.method === "HEAD" ? undefined : body);
     } catch (error) {
       next(error);

@@ -342,6 +342,34 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const picker = $('asr-model')
+    const pref = inBrowser ? 'otoji.asr.browser' : 'otoji.asr.native'
+    let choice = history.asrChoice || 'auto'
+    if (!history.asrChoice) {
+      try {
+        const saved = localStorage.getItem(pref)
+        if (['auto','qwen','lite'].includes(saved)) choice = saved
+      } catch { /* private browsing */ }
+    }
+    function updatePicker() {
+      if (!picker) return
+      picker.value = choice
+      const estimate = choice === 'lite' ? '228 MiB' : inBrowser ? '595 MiB' : '1.15 GiB'
+      const hint = current && choice !== current.choice ? '下次开启生效。' : ''
+      $('asr-note').textContent = hint + '开启时自动下载缺少的文件，首次约 ' + estimate + '。' +
+        (choice === 'auto' ? '不可用时改用 SenseVoice。' : '')
+      if (!current && !$('asr-picker').hidden) {
+        $('model').textContent = choice === 'lite' ? 'SenseVoice Small'
+          : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
+        $('vocabulary').hidden = !inBrowser && choice === 'lite'
+      }
+    }
+    if (picker) listen(picker, 'change', () => {
+      if (!['auto','qwen','lite'].includes(picker.value)) return
+      history.asrChoice = choice = picker.value
+      try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
+      updatePicker()
+    })
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
       state:history.polish,
@@ -503,7 +531,8 @@
       $('echo').textContent = '回声消除待检测'
       setMode(reason ? 'error' : 'off', reason ? '听写已停止' : '麦克风已关闭',
         reason || '再次开启后，切换到任意网页的输入框。')
-      if (keep) return {stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
+      updatePicker()
+      if (keep) return {choice:s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
     }
 
     function protect(s, track, fail) {
@@ -548,7 +577,9 @@
         return
       }
       const s = current = { key:'', ws:null, abort:new AbortController(),
+        choice:resume?.choice || choice,
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
+      updatePicker()
       setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
       const fail = message => { if (current === s) stop(message) }
       try {
@@ -574,18 +605,19 @@
             setMode('starting', '正在准备浏览器模型', detail)
             $('action').textContent = '取消准备'
           }
-          const lite = $('lite').checked
-          progress(lite ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
-            const prepared = await engine.prepare(progress, s.abort.signal, lite)
+            const prepared = await engine.prepare(progress, s.abort.signal, s.choice)
             if (s !== current) { prepared.close(); return }
             s.engine = prepared
             $('model').textContent = prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
-            return fail('浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
+            return fail(s.choice === 'qwen'
+              ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'
+              : '浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
           }
           setMode('starting', '正在开启麦克风', '请允许此页面使用麦克风。')
         }
@@ -606,7 +638,9 @@
         const echo = await checkEcho(track)
         if (s !== current) return
         $('echo').textContent = echo
-        const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(wsUrl)
+        const endpoint = new URL(wsUrl)
+        if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
+        const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(endpoint)
         s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
         ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
           '连接已关闭。请检查本机服务，或确认没有其他常驻页正在听写。')
@@ -616,10 +650,19 @@
           if (!inBrowser && msg.type === 'loading' && !s.key) {
             clearTimeout(s.timeout)
             s.timeout = setTimeout(() => fail('本机识别模型加载超时，请检查服务与可用内存。'), 120000)
-            setMode('starting', '正在加载本机识别模型', '首次启动可能需要一段时间。')
+            setMode('starting', '正在加载本机识别模型', msg.model
+              ? '正在检查并下载缺少的模型文件 · ' + (msg.model === 'lite' ? 'SenseVoice' : 'Qwen3-ASR + SenseVoice')
+              : '首次启动可能需要一段时间。')
             return
           }
+          if (!inBrowser && msg.type === 'model-error') {
+            return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
+          }
           if (msg.type === 'log') {
+            if (s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+              document.dispatchEvent(new CustomEvent('tab-dictation:final', {
+                detail:JSON.stringify({target:msg.target, version:msg.version})
+              }))
             if (s.key) journal?.record(msg)
             return
           }
@@ -676,6 +719,10 @@
             s.source.connect(node)
             node.connect(ctx.destination)
             s.vocabulary = !!msg.vocabulary
+            if (!inBrowser) {
+              $('vocabulary').hidden = !s.vocabulary
+              $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
+            }
             if (s.vocabulary) preferences()
             heartbeat()
             s.keepAlive = setInterval(heartbeat, 5000)
@@ -700,9 +747,9 @@
     listen(document, 'tab-dictation:stop', () => stop())
     reflectInstallation()
     if (inBrowser) {
-      $('liteOption').hidden = false
-      $('model').textContent = current?.engine?.model === 'lite' ? 'SenseVoice Small · WebAssembly' : 'Qwen3-ASR 0.6B · WebGPU 优先'
-      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。首次开启下载约 595 MiB，WebGPU 不可用时改用轻量模型。录音留在浏览器。'
+      if (picker) $('asr-picker').hidden = false
+      updatePicker()
+      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。录音留在浏览器。'
       $('vocabulary').hidden = false
       $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看实际采用的词表。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
@@ -712,8 +759,14 @@
         const devReady = health.loader ?? await fetch(asset('tab-dictation.dev.user.js'), options)
           .then(r => r.ok).catch(() => false)
         if (ui.signal.aborted) return
-        $('model').textContent = health.model
-        $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
+        if (!current) {
+          $('model').textContent = health.model
+          $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
+        }
+        if (health.modelSelection && picker) {
+          $('asr-picker').hidden = false
+          updatePicker()
+        }
         $('dev').hidden = $('edition').hidden = !devReady
         if (health.active && !current) setMode('off', '另一页面已开启麦克风', '请使用之前的常驻页，或先在那一页关闭听写。')
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })

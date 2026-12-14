@@ -189,3 +189,45 @@ test('a release cannot retry indefinitely or start another retry past 30 seconds
     assert.equal(late.slice.done, true)
   }
 })
+
+test('terminal paste appends only finalized text in the same focused terminal', () => {
+  const begin = client.indexOf('  function terminalPaste(')
+  const end = client.indexOf('  function eligible(', begin)
+  assert.ok(begin >= 0 && end > begin)
+  const sent = [], written = []
+  const el = {value:'', dispatchEvent(e) { sent.push(e.clipboardData.text) }}
+  const group = {el, expected:'', terminal:{}}
+  const active = {id:'a', key:'test', group, text:'draft', version:1}
+  const env = {
+    active, session:'test', rendering:false, debug:null, deepFocus:() => el,
+    samePage:() => true, eligible:() => true, terminalScreen:() => group.terminal,
+    selection:() => [0,0], acknowledge:(_, length) => written.push(length),
+    DataTransfer:class { setData(type, text) { assert.equal(type, 'text/plain'); this.text = text } },
+    ClipboardEvent:class { constructor(type, opts) { assert.equal(type, 'paste'); Object.assign(this,opts) } }
+  }
+  runInNewContext(client.slice(begin,end), env)
+  const paste = () => env.terminalPaste(group)
+  paste()
+  assert.deepEqual(sent, [])
+  active.text = 'hello'
+  active.finalVersion = active.version = 2
+  paste()
+  paste()
+  active.text = 'hello 世界'
+  active.finalVersion = active.version = 3
+  paste()
+  for (const text of ['changed', 'hello 世界\rsubmit', 'hello 世界\nsubmit',
+    'hello 世界\u001b[1D', 'hello 世界\t', 'hello 世界\u2028']) {
+    active.text = text
+    active.finalVersion = ++active.version
+    paste()
+  }
+  active.text = 'hello 世界 stale'
+  env.deepFocus = () => null
+  paste()
+  env.deepFocus = () => el
+  active.until = 1
+  paste()
+  assert.deepEqual(sent, ['hello', ' 世界'])
+  assert.deepEqual(written, [5, 8])
+})

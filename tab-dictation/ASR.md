@@ -2,8 +2,8 @@
 
 The dashboard prefers [Qwen3-ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)
 on WebGPU with shader-f16 and native Float16Array. Both draft and final jobs
-stay in one worker. Choosing lightweight mode skips the GPU probe and Qwen
-download. Cancellation never starts a fallback. If startup fails the dashboard
+stay in one worker. Choosing SenseVoice Small skips the GPU probe and Qwen
+download. Cancellation never starts a fallback. If startup fails in Auto mode the dashboard
 terminates the worker before trying SenseVoice Small in a fresh one. Once the
 microphone opens, a failure stops recognition. No audio is replayed.
 

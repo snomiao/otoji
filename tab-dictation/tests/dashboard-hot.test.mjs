@@ -107,8 +107,9 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
   class Socket extends EventTarget {
     static OPEN = 1
     static CLOSED = 3
-    constructor() {
+    constructor(url) {
       super()
+      this.url = url?.href
       this.readyState = 1
       this.sent = []
       state.sockets.push(this)
@@ -141,9 +142,10 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     connect() {}
     disconnect() { this.disconnected = true }
   }
-  const engine = () => ({prepare:async (_progress, signal) => {
+  const engine = () => ({prepare:async (_progress, signal, mode) => {
+    state.requestedModel = mode
     signal.addEventListener('abort', () => {state.workerAborted = true})
-    return {connect:() => new Socket(), close:() => {state.workerClosed = true}}
+    return {model:mode, connect:() => new Socket(), close:() => {state.workerClosed = true}}
   }})
   let timer = 0
   const remember = (fn, delay) => {
@@ -161,7 +163,7 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     AbortController, performance, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
-      return {ok:true, json:async () => ({active:false, vocabulary:true, loader:true}),
+      return {ok:true, json:async () => ({active:false, vocabulary:true, loader:true, modelSelection:true}),
         text:async () => page}
     }
   })
@@ -395,6 +397,59 @@ test('browser worker reload closes the old engine and preserves one microphone',
   h.emit('stop')
   assert.equal(h.requests[0].readyState, 'ended')
   assert.equal(h.timers.size, 0)
+})
+
+function choose(h, mode) {
+  const selector = h.field('asr-model')
+  selector.value = mode
+  selector.dispatchEvent(new Event('change'))
+}
+
+test('browser selection waits for start, survives HMR, then switches on the next recording', async () => {
+  const h = fixture({browser:true})
+  assert.equal(h.field('asr-picker').hidden, false)
+  choose(h, 'lite')
+  assert.equal(h.requestedModel, undefined)
+  await h.start()
+  assert.equal(h.requestedModel, 'lite')
+  choose(h, 'qwen')
+  assert.equal(h.requestedModel, 'lite')
+  assert.match(h.field('asr-note').textContent, /下次开启生效/)
+  assert.equal(h.sockets.length, 1)
+  h.update('asr', 'public/index.html')
+  await flush()
+  assert.equal(h.field('asr-model').value, 'qwen')
+  assert.equal(h.requestedModel, 'lite')
+  h.sockets.at(-1).message('ready')
+  h.emit('stop')
+  await h.start()
+  assert.equal(h.requestedModel, 'qwen')
+})
+
+test('native model choice is sent only on a new connection', async () => {
+  const h = fixture()
+  await flush()
+  assert.equal(h.field('asr-picker').hidden, false)
+  choose(h,'lite')
+  await h.start()
+  assert.match(h.sockets[0].url, /live\?model=lite$/)
+  choose(h,'qwen')
+  assert.equal(h.sockets.length, 1)
+  h.emit('stop')
+  await h.start()
+  assert.match(h.sockets[1].url, /live\?model=qwen$/)
+})
+
+test('only a complete log revision signals the terminal and carries no transcript', async () => {
+  const h = fixture()
+  const signals = []
+  h.document.addEventListener('tab-dictation:final', e => signals.push(JSON.parse(e.detail)))
+  await h.start()
+  const socket = h.sockets[0]
+  socket.log({sentences:['first','second'],finalized:1})
+  assert.deepEqual(signals, [])
+  socket.log({sentences:['first','second'],finalized:2,version:2})
+  assert.deepEqual(signals, [{target:'A',version:2}])
 })
 
 test('lazy native service receives a two-minute startup budget until ready', async () => {

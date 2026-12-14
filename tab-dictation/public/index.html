@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#f5f6f1">
   <title>随页听写 · Tab Dictation</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23122f2b'/%3E%3Cpath d='M7 14v4m6-10v16m6-13v10m6-7v4' stroke='%23bbf6c3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./install.js"></script>
   <script defer src="./polish.js"></script>
   <script defer src="./app.js"></script>
 </head>
@@ -16,13 +19,29 @@
     <span class="local">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
       仅在本机识别
+      <button type="button" id="install-app" hidden>安装应用</button>
     </span>
   </header>
+  <dialog id="install-help" aria-labelledby="install-title" data-no-dictation>
+    <h2 id="install-title">安装随页听写</h2>
+    <p>在 Chrome 或 Edge 的浏览器菜单中，选择“安装应用”或“将网页安装为应用”。</p>
+    <p>在 iPhone 或 iPad 上，用 Safari 打开此页，轻点“分享”，再选择“添加到主屏幕”。</p>
+    <p>安装后仍需连接服务。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
+    <form method="dialog"><button type="submit" autofocus>知道了</button></form>
+  </dialog>
   <main>
     <div class="intro">
       <h1>常驻麦克风</h1>
       <p id="intro">保持此页打开，在其他网页点入输入框即可说话。</p>
-      <label id="liteOption" hidden><input type="checkbox" id="lite"> 下次开启使用轻量模型（SenseVoice · 228 MiB）</label>
+      <div id="asr-picker" hidden>
+        <label for="asr-model">识别模型</label>
+        <select id="asr-model" data-no-dictation aria-describedby="asr-note">
+          <option value="auto">自动 · 优先 Qwen3-ASR</option>
+          <option value="qwen">Qwen3-ASR 0.6B</option>
+          <option value="lite">SenseVoice Small</option>
+        </select>
+        <span id="asr-note" aria-live="polite"></span>
+      </div>
     </div>
     <div class="layout">
       <section class="panel" aria-labelledby="state">

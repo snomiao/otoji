@@ -38,6 +38,10 @@ PUBLIC = {
     "/meter.js": ("meter.js", "text/javascript"),
     "/polish.js": ("polish.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/install.js": ("install.js", "text/javascript"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
     "/tab-dictation.user.js": ("tab-dictation.user.js", "text/javascript"),
     "/tab-dictation.dev.user.js": ("tab-dictation.dev.user.js", "text/javascript"),
     "/__vite-plugin-monkey.install.user.js": ("tab-dictation.dev.user.js", "text/javascript"),
@@ -50,7 +54,7 @@ SHARED_HEADERS = {
     "X-Frame-Options": "DENY",
     "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 https://*.workers.dev; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
@@ -60,7 +64,7 @@ SHARED_HEADERS = {
 def reply(status, body, content_type="application/json"):
     if not isinstance(body, bytes):
         body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-    headers = Headers({**SHARED_HEADERS, "Content-Type": content_type + "; charset=utf-8",
+    headers = Headers({**SHARED_HEADERS, "Content-Type": content_type if content_type == "image/png" else content_type + "; charset=utf-8",
                        "Content-Length": str(len(body)), "Connection": "close"})
     return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden",
                              404: "Not Found", 409: "Conflict", 410: "Gone"}[status], headers, body)
@@ -94,15 +98,39 @@ def vocabulary(words):
     return tuple(result)
 
 
+def load_native(mode, threads):
+    """Only run from the selected local microphone's startup thread."""
+    from recognizer import Models
+    from setup_models import ensure, VAD, SENSE, QWEN
+
+    ensure(VAD)
+    ensure(SENSE)
+    if mode != "lite":
+        try:
+            ensure(QWEN)
+            models = Models(ROOT / "models", threads, fast_only=False)
+            if not models.precise:
+                models.close()
+                raise RuntimeError("Qwen3 ASR is missing")
+            return models
+        except Exception:
+            if mode != "auto":
+                raise
+            logging.warning("Qwen3 ASR unavailable, using SenseVoice", exc_info=True)
+    return Models(ROOT / "models", threads, fast_only=True)
+
+
 class Hub:
-    def __init__(self, models, public_url="", port=PORT, *, load_models=None, dev=False, precise=True):
+    def __init__(self, models, public_url="", port=PORT, *, load_models=None, dev=False, precise=True,
+                 model_selection=False, release_idle=True):
         self.port = port
         self.manual = ()
         self.context = False
         self.polish = False
         self.models = models
         self.load_models = load_models
-        self.lazy = models is None and load_models is not None
+        self.lazy = release_idle and models is None and load_models is not None
+        self.model_selection = model_selection
         self.idle_release = None
         self.dev = dev
         self.precise = bool(models.precise) if models is not None else precise
@@ -171,6 +199,8 @@ class Hub:
                 return reply(403, {"error": "local microphone page only"})
             if path == "/__hot":
                 return None
+            if self.model_selection and request.path.partition("?")[2] not in ("", "model=lite", "model=qwen"):
+                return reply(400, {"error": "unknown model"})
             if self.socket is not None:
                 return reply(409, {"error": "already recording"})
             return None
@@ -206,6 +236,7 @@ class Hub:
             return reply(200, {"ok": True, "service": "tab-dictation",
                                "model": "SenseVoice + Qwen3 ASR" if self.precise else "SenseVoice",
                                "active": bool(self.socket), "vocabulary": self.precise,
+                               "modelSelection": self.model_selection,
                                "loaded": self.models is not None, "dev": self.dev,
                                "loader": (ROOT / "dist/tab-dictation.dev.user.js").is_file()})
         if path not in ("/tick", "/release", "/stop"):
@@ -319,9 +350,34 @@ class Hub:
         self.socket = ws
         last_status = 0
         try:
+            mode = "auto"
+            if self.model_selection:
+                query = ws.request.path.partition("?")[2]
+                mode = {"model=lite": "lite", "model=qwen": "qwen"}.get(query, "auto")
+                if self.models and (mode != "lite") != bool(self.models.precise):
+                    # The socket reservation above prevents competing loads.
+                    self.models.close()
+                    self.models = None
             if self.models is None:
-                await ws.send(json.dumps({"type": "loading"}))
-                self.models = await asyncio.to_thread(self.load_models)
+                message = json.dumps({"type": "loading", "model": mode if self.model_selection else "lite"})
+                await ws.send(message)
+                args = (mode,) if self.model_selection else ()
+                pending = asyncio.create_task(asyncio.to_thread(self.load_models, *args))
+                # Keep the reservation until the installer exits even if the
+                # tab closes. A second thread must never write the same files.
+                while not pending.done():
+                    await asyncio.wait({pending}, timeout=30)
+                    if not pending.done():
+                        try:
+                            await ws.send(message)
+                        except ConnectionClosed:
+                            break
+                try:
+                    self.models = await pending
+                except Exception:
+                    logging.exception("Cannot prepare speech models")
+                    await ws.send(json.dumps({"type": "model-error"}))
+                    return
                 self.precise = bool(self.models.precise)
             from recognizer import Recognizer
             self.timeline = Timeline(lambda: Recognizer(self.models), log_gaps=True)
@@ -398,16 +454,14 @@ async def main():
     parser.add_argument("--fast-only", action="store_true", help="Use SenseVoice only to reduce memory use")
     parser.add_argument("--public-url", default="", help="Trusted HTTPS reverse proxy including path")
     parser.add_argument("--dev", action="store_true", help="Enable the private Vite update channel")
-    parser.add_argument("--lazy", action="store_true", help="Load on microphone connection and release models after 30 idle seconds")
+    parser.add_argument("--lazy", action="store_true", help="Release models after 30 idle seconds")
     args = parser.parse_args()
     build_client()
-    def load_models():
-        from recognizer import Models
-        return Models(ROOT / "models", args.threads, args.fast_only)
+    def load_models(mode="lite"):
+        return load_native(mode, args.threads)
 
-    models = None if args.lazy else load_models()
-    hub = Hub(models, args.public_url, args.port, load_models=load_models, dev=args.dev,
-              precise=not args.fast_only and (ROOT / "models/qwen3-asr-0.6b/decoder.int8.onnx").is_file())
+    hub = Hub(None, args.public_url, args.port, load_models=load_models, dev=args.dev,
+              precise=not args.fast_only, model_selection=not args.fast_only, release_idle=args.lazy)
     async with serve(hub.live, HOST, args.port, process_request=hub.request,
                      max_size=4096, compression=None, ping_interval=10, ping_timeout=15,
                      server_header=None):

@@ -4,9 +4,19 @@ Keep one browser tab open for the microphone. Click into an editor in another ta
 
 Choose a browser-only session or an independent local service. Both offer a Chinese dashboard and a userscript for ordinary web pages. Neither needs an account or a cloud speech API.
 
+## Install the microphone page as an app
+
+On HTTPS or loopback, open the microphone page and choose **安装应用**. Use the browser prompt or follow the instructions for your device. Launching the installed app opens that same Dictation path in its own window. Keep it open during dictation. You still need a connection to the site or local service and a userscript manager in the same browser profile for cross-tab input. Installation does not grant microphone permission.
+
+## Terminal input
+
+Update the userscript to 1.11.0 or use the development loader. Focus the visible WTX or xterm.js pane. Dictation waits for a finalized sentence and uses the terminal's paste handler once. Click **粘贴到终端** to accept the displayed preview early. Early insertion cannot be revised in place. The terminal receives only new suffixes and no Enter, escape or other control characters. Review the line before pressing Enter yourself.
+
+The client skips terminal vocabulary extraction and chat auto-send. Shell programs can interpret plain characters as actions, and the page cannot reliably identify a password prompt inside a terminal. Pause dictation before using a sensitive prompt or a full-screen interactive program.
+
 ## Use the browser edition
 
-Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start prefers Qwen3-ASR 0.6B on WebGPU with shader-f16 and Float16Array support (about 595 MiB of model files plus runtime). Select the lightweight option before starting to use SenseVoice Small (about 228 MiB). If Qwen initialization fails, the dashboard closes that worker and tries SenseVoice once. A failed download may therefore consume bandwidth for both. The browser caches model data where available. The microphone prompt follows model initialization.
+Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start prefers Qwen3-ASR 0.6B on WebGPU with shader-f16 and Float16Array support (about 595 MiB of model files plus runtime). The **识别模型** menu lets you choose Auto, Qwen3-ASR or SenseVoice Small (about 228 MiB). Only Auto falls back to SenseVoice if Qwen initialization fails. An explicit choice runs only that model. The dashboard remembers this preference when browser storage is available. A change during recording takes effect on the next microphone start. A failed download may therefore consume bandwidth for both. The browser caches model data where available. The microphone prompt follows model initialization.
 
 Both models run in a browser worker. See the [model selection and local measurements](ASR.md). It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
 
@@ -16,7 +26,7 @@ The independent service below adds Silero voice detection and Qwen3 ASR with per
 
 Install [uv](https://docs.astral.sh/uv/) and a userscript manager. Chromium with Violentmonkey is the tested combination. Some browsers require enabling “Allow User Scripts” in extension settings.
 
-Run these commands from `tab-dictation/`. The first start fetches the models and prepares the installer with its bundled common-word filter. Allow about 1.15 GiB for the models plus space for dependencies.
+Run these commands from `tab-dictation/`. The service prepares the installer with its bundled common-word filter. Starting the microphone automatically downloads missing files on the service host. SenseVoice requires about 228 MiB. Native Qwen3-ASR uses SenseVoice for drafts and Qwen for final corrections (about 1.15 GiB together). Choose **识别模型** before starting the microphone. Only Auto falls back to SenseVoice when Qwen fails.
 
 On Windows, use PowerShell.
 
@@ -29,7 +39,6 @@ On macOS or Linux, use a Python 3.13 environment with compatible wheels.
 ```sh
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python setup_models.py
 .venv/bin/python server.py
 ```
 
@@ -40,7 +49,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 To release idle model memory, run with `--lazy` or `-Lazy` on Windows. The service loads the recognizers on the first microphone connection. After 30 seconds with no microphone connection, it drops the models and closes their inference pools. A short reconnect or live update reuses the warm models. The next session after eviction waits for a fresh load. Audio and session data are cleared at disconnect, independently of the model retention window.
 
-For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both Python commands. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
+For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to `server.py` to lock the service to SenseVoice. For offline use, prefetch with `python setup_models.py` or `python setup_models.py --fast-only`. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
 
 ## Context and routing
 

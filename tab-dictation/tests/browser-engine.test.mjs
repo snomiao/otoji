@@ -11,7 +11,7 @@ const engine = source('engine.js')
 const a = 'a'.repeat(32), b = 'b'.repeat(32)
 const words = terms => Buffer.from(JSON.stringify(terms)).toString('base64')
 
-function harness(lite = false) {
+function harness(mode = 'auto') {
   const document = new EventTarget()
   document.baseURI = 'https://example.test/dictation/'
   const controller = new AbortController()
@@ -37,7 +37,7 @@ function harness(lite = false) {
   const context = { document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
-  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, lite)
+  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
   return {
     get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
     get socket() { return socket },
@@ -525,8 +525,16 @@ test('a failed WebGPU worker is terminated before using the lightweight recogniz
   ready.close()
 })
 
+test('explicit Qwen failure never silently starts another model', async () => {
+  const h = harness('qwen')
+  h.worker.emit({type:'error', message:'GPU unavailable'})
+  await assert.rejects(h.pending, /GPU unavailable/)
+  assert.deepEqual(h.modes, ['qwen'])
+  assert.equal(h.worker.terminated, true)
+})
+
 test('lightweight selection skips GPU setup and download', async () => {
-  const h = harness(true)
+  const h = harness('lite')
   assert.deepEqual(h.modes, ['lite'])
   h.worker.emit({type:'ready'})
   const ready = await h.pending

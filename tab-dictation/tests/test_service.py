@@ -61,6 +61,22 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"@connect      voice.example.test", user.body)
         self.assertNotIn(b"__COMMON_WORDS_BLOOM__", user.body)
 
+    async def test_installable_under_private_prefix(self):
+        host = "voice.example.test"
+        home = await self.get("/asr/", host)
+        self.assertIn("manifest-src 'self'", home.headers["Content-Security-Policy"])
+        self.assertIn(b'rel="manifest" href="./manifest.webmanifest"', home.body)
+        response = await self.get("/asr/manifest.webmanifest", host)
+        self.assertTrue(response.headers["Content-Type"].startswith("application/manifest+json"))
+        manifest = json.loads(response.body)
+        self.assertEqual(manifest["scope"], "./")
+        self.assertEqual(manifest["start_url"], "./")
+        for icon in manifest["icons"]:
+            png = await self.get("/asr/" + icon["src"].removeprefix("./"), host)
+            self.assertEqual(png.headers["Content-Type"], "image/png")
+            self.assertTrue(png.body.startswith(b"\x89PNG"))
+        self.assertEqual((await self.get("/asr/install.js", host)).status_code, 200)
+
     async def test_session_and_target_isolation(self):
         self.hub.capability = self.key
         self.hub.timeline = Timeline(lambda: Recognizer(self.models))

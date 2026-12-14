@@ -17,8 +17,6 @@ uv pip install --python $python -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the local ASR dependencies.' }
 $modelArgs = @()
 if ($FastOnly) { $modelArgs += '--fast-only' }
-& $python setup_models.py @modelArgs
-if ($LASTEXITCODE -ne 0) { throw 'The local speech models are missing.' }
 if ($Dev) {
     bun install --frozen-lockfile --ignore-scripts
     if ($LASTEXITCODE -ne 0) { throw 'Could not install the loader dependencies.' }
