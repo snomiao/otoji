@@ -1,27 +1,36 @@
 /* One viewport. The transcript and settings scroll independently. */
 html:has(.td-screen) { overflow: hidden; }
 body.td-screen {
-  --gap: clamp(10px, 1.5vw, 22px);
+  --gap: clamp(8px, 1vw, 14px);
   height: var(--screen-height, 100dvh);
   overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1.18fr) minmax(360px, 1fr);
-  grid-template-rows: auto 50px auto minmax(0,1fr) auto;
+  grid-template-rows: auto 44px auto minmax(0,1fr) auto;
   grid-template-areas: "head head" "mic nav" "mic settings" "log settings" "foot foot";
   gap: var(--gap);
   padding: env(safe-area-inset-top) clamp(12px, 2.5vw, 40px) env(safe-area-inset-bottom);
   max-width: 1920px;
 }
 .td-screen > * { min-width: 0; min-height: 0; }
-.td-screen > header { grid-area: head; height: 60px; }
-.td-screen > footer { grid-area: foot; padding: 0 2px 10px; }
-.td-screen > .panel { grid-area: mic; padding: 20px 24px; overflow: auto; }
-.td-screen .monitor { min-height: clamp(50px,10vh,120px); overflow: hidden; }
-.td-screen .controls { gap: 9px; }
-.td-screen #toggle { padding: 11px 22px; }
+.td-screen > header { grid-area: head; height: 50px; }
+.td-screen > footer { grid-area: foot; padding: 0 2px 6px; }
+.td-screen > .panel {
+  grid-area: mic; display: grid; grid-template-columns: minmax(0,1fr) auto;
+  align-items: center; gap: 4px 16px; padding: 15px 20px; overflow: auto;
+}
+.td-screen .panel .line { grid-area: 1 / 1; margin-left: 4px; justify-content: start; }
+.td-screen .monitor { grid-area: 2 / 1; min-width: 0; min-height: 46px; overflow: hidden; }
+.td-screen #wave { gap: 4px; justify-content: start; }
+.td-screen .controls { display: contents; }
+.td-screen #toggle { grid-area: 1 / 2 / 3 / 3; padding: 12px 18px; }
+.td-screen #detail { grid-column: 1 / -1; text-align: left; min-height: 0; }
+.td-screen .chip { font-size: 12px; padding: 3px 8px; }
+.td-screen .panel, .td-screen .guide, .td-screen .try { border-radius: 15px; }
+.td-screen h2, .td-screen .polish-heading { font-size: 16px; }
 .td-screen > .log-panel {
   grid-area: log; margin: 0; display: flex; flex-direction: column;
-  padding: 16px 20px; overflow: auto;
+  padding: 12px 18px; overflow: auto;
 }
 .td-screen #log-list { flex: 1 1 0; height: 0; min-height: 60px; max-height: none; margin-top: 6px; }
 .td-screen .log-meta { gap: 2px 8px; }
@@ -37,12 +46,17 @@ body.td-screen {
 .td-screen main .intro, .td-screen main .intro:has(#asr-picker:not([hidden])) {
   display: block; margin: 0 0 var(--gap); padding: 4px;
 }
-.td-screen .intro h1 { font-size: 23px; }
-.td-screen .intro p { margin-top: 6px; font-size: 14px; }
-.td-screen #asr-picker:not([hidden]) { margin-top: 12px; }
-.td-screen .guide, .td-screen main .try { padding: 18px; margin: 0 0 var(--gap); }
+.td-screen .intro p { margin-top: 0; font-size: 13px; }
+.td-screen #asr-picker:not([hidden]) { margin-top: 6px; gap: 4px 10px; }
+.td-screen .guide, .td-screen main .try { padding: 12px 16px; margin: 0 0 var(--gap); }
+.td-screen #words { margin: 8px 0; padding: 9px 10px; }
+.td-screen .choices { margin-top: 8px; gap: 5px 12px; }
+.td-screen .hint, .td-screen .choices p { line-height: 1.5; }
+.td-screen #reading-settings :is(#reading-form, #reading-controls, #reading-rules) { margin-top: 8px; }
+.td-screen #reading-settings p { margin-top: 5px; }
+.td-screen .polish-fields { gap: 8px; margin-top: 10px; }
+.td-screen .hint:empty { display: none; }
 .td-screen .line { flex-wrap: wrap; }
-.td-screen .guide ol { gap: 12px; padding-top: 12px; }
 .td-screen #td-catalog .td-scroll { max-height: min(42vh, 480px); }
 .td-screen #test { resize: vertical; }
 .td-screen main :is(input,select,textarea,button) { max-width: 100%; }
@@ -55,7 +69,7 @@ body.td-screen {
   border-radius: 13px; padding: 4px; min-height: 42px;
 }
 #screen-nav button {
-  flex: 1 0 auto; border: 0; border-radius: 10px; padding: 8px 12px;
+  flex: 1 0 auto; border: 0; border-radius: 10px; padding: 8px 9px;
   color: #38594b; background: transparent; font: 600 14px/1.3 system-ui,sans-serif;
   cursor: pointer; white-space: nowrap;
 }
@@ -72,24 +86,24 @@ body.td-screen {
   .td-screen > header, .td-screen > header:has(#install-app:not([hidden])) {
     height: auto; min-height: 50px; padding-block: 5px;
   }
+  body.td-screen:has(#log-empty:not([hidden])) {
+    grid-template-rows: auto auto auto auto minmax(0,1fr) auto;
+  }
+  .td-screen #log-empty:not([hidden]) { display: none; }
   .td-screen .brand { font-size: 15px; gap: 6px; }
   .td-screen .brand svg { width: 27px; height: 27px; }
   .td-screen > footer { display: block; padding-bottom: 6px; font-size: 11px; }
   .td-screen > footer span + span { margin-inline-start: 10px; }
   .td-screen main :is(input:not([type=checkbox]),select,textarea) { font-size: 16px; }
   .td-screen .log-note { display: none; }
-  .td-screen .intro h1 { font-size: 20px; }
-  .td-screen main .try, .td-screen .guide { padding: 14px; }
+  .td-screen main .try, .td-screen .guide { padding: 10px 12px; }
   #screen-nav button { padding-inline: 9px; }
 }
 @media (max-width: 880px), (max-height: 760px) {
   .td-screen > .panel {
-    display: grid; grid-template-columns: minmax(0,1fr) auto;
-    align-items: center; padding: 14px 16px; gap: 8px; border-radius: 16px;
+    padding: 10px 14px; gap: 5px;
   }
-  .td-screen .controls { display: contents; }
   .td-screen #toggle { grid-area: 1 / 2; padding: 10px 12px; font-size: 14px; }
-  .td-screen .panel .line { grid-area: 1 / 1; margin-left: 4px; }
   .td-screen #detail { grid-column: 1 / -1; text-align: left; min-height: 0; font-size: 12px; }
   .td-screen .monitor { display: none; }
   .td-screen .status { font-size: 14px; }
