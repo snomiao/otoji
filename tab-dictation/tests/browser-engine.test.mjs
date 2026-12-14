@@ -40,6 +40,7 @@ function harness(mode = 'auto', hints = {}) {
   const pending = mode === 'api' ? context.TabDictationBrowser.prepareApi(hints.api,controller.signal) :
     context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
   return {
+    engine:context.TabDictationBrowser,
     get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
     get socket() { return socket },
     get logs() { return events.filter(event => event.type === 'log') },
@@ -426,6 +427,199 @@ test('prepare, status, one-use connection, abort and immediate teardown', async 
   h.finish(0, 'late result')
   ready.close()
   assert.equal(h.errors.length, 0)
+})
+
+test('model status checks exact cache keys and never reads weights or fetches assets',async()=>{
+  const qwen = source('qwen.js')
+  const root = qwen.match(/const root = '([^']+)'/)[1]
+  const files = Array.from(qwen.matchAll(/'([^']+)':'[a-f0-9]{64}'/g),match=>root+match[1])
+  assert.equal(files.length,8)
+  const speaker = source('speaker-worker.ts').match(/const MODEL = "([^"]+)"/)[1]
+  const base = 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
+  const caches = new Map([
+    ['otoji-qwen3-asr-v1',new Set([...files.slice(1),files[0]+'?variant'])],
+    ['otoji-models-v1',new Set([base+'tokens.txt',base+'model.int8.onnx',base+'model.onnx'])],
+    ['otoji-campp-v1',new Set([speaker])]
+  ])
+  const requests=[]
+  const h = harness('lite',{
+    fetch:(...args)=>requests.push(args),
+    caches:{
+      has:name=>caches.has(name),
+      open:name=>({
+        keys:()=>[...caches.get(name)].map(url=>({url})),
+        delete:url=>caches.get(name).delete(url),
+        match:url=>requests.push(url)
+      })
+    }
+  })
+  const {modelStatus, deleteModel, setSpeakerLoaded} = h.engine
+  let info=await modelStatus()
+  assert.equal(info.lite.loading,true)
+  assert.equal(info.lite.loaded,false)
+  assert.equal(info.lite.downloaded,true)
+  assert.equal(await deleteModel('lite'),false)
+  assert.equal(info.qwen.partial,true)
+  assert.equal(info.qwen.downloaded,false)
+  assert.equal(info.campp.downloaded,true)
+  assert.deepEqual([info.qwen.mb,info.lite.mb,info.campp.mb],[624,228,28])
+  caches.get('otoji-qwen3-asr-v1').add(files[0])
+  await h.start()
+  info=await modelStatus()
+  assert.equal(info.qwen.downloaded,true)
+  assert.equal(info.lite.loaded,true)
+  assert.equal(info.lite.loading,false)
+  assert.equal(await deleteModel('lite'),false)
+  assert.equal(await deleteModel('constructor'),false)
+  assert.equal(await deleteModel('qwen'),true)
+  assert.deepEqual([...caches.get('otoji-qwen3-asr-v1')],[files[0]+'?variant'])
+  setSpeakerLoaded('loading')
+  assert.equal(await deleteModel('campp'),false)
+  setSpeakerLoaded(true)
+  assert.equal((await modelStatus()).campp.loaded,true)
+  assert.equal(await deleteModel('campp'),false)
+  setSpeakerLoaded(false)
+  assert.equal(await deleteModel('campp'),true)
+  assert.equal(caches.get('otoji-campp-v1').size,0)
+  assert.equal(await h.socket.sleep(),true)
+  assert.equal((await modelStatus()).lite.loaded,false)
+  assert.equal(await deleteModel('lite'),true)
+  assert.deepEqual([...caches.get('otoji-models-v1')],[base+'tokens.txt',base+'model.onnx'])
+  assert.equal((await modelStatus()).lite.downloaded,false)
+  const ready = h.socket.wake()
+  assert.equal((await modelStatus()).lite.loading,true)
+  h.worker.emit({type:'ready'})
+  await ready
+  assert.equal((await modelStatus()).lite.loaded,true)
+  h.socket.close()
+  assert.equal((await modelStatus()).lite.loaded,false)
+  assert.deepEqual(requests,[])
+})
+
+test('blocked browser storage leaves downloaded state unknown and deletion unavailable', async()=>{
+  const h=harness('lite')
+  await h.start()
+  const info=await h.engine.modelStatus()
+  assert.equal(info.lite.loaded,true)
+  for (const row of Object.values(info)) assert.equal(row.downloaded,null)
+  assert.equal(await h.engine.deleteModel('qwen'),false)
+  h.socket.close()
+})
+
+test('sleep preserves the session and config, wake shares a single decoder load', async () => {
+  const h = harness('qwen')
+  await h.start()
+  h.vocabulary(['ExampleTerm'],true)
+  h.query(a,1000,1000)
+  const first = h.worker
+  const stale = first.onmessage
+  assert.equal(await h.socket.sleep(),true)
+  assert.equal(await h.socket.sleep(),true)
+  assert.ok(first.terminated)
+  assert.equal(h.socket.readyState,1)
+  assert.ok(h.socket.busy())
+  h.now = 1500
+  assert.equal(h.query(a,1000,1500).status,200)
+  const pending = h.socket.wake()
+  assert.equal(h.socket.wake(),pending)
+  assert.equal(await h.socket.sleep(),false)
+  assert.notEqual(first,h.worker)
+  stale({data:{type:'error',message:'late'}})
+  assert.ok(h.socket.busy())
+  h.worker.emit({type:'ready'})
+  assert.equal(await pending,true)
+  assert.equal(h.socket.busy(),false)
+  assert.deepEqual(h.modes,['qwen','qwen'])
+  assert.equal(h.events.filter(e=>e.type==='ready').length,1)
+  h.audio(1500,5)
+  h.query(a,1000,1600,true)
+  h.finish(0,'exampleterm')
+  assert.equal(h.logs.at(-1).text,'ExampleTerm')
+  assert.equal(h.errors.length,0)
+  h.socket.close()
+})
+
+test('sleep drains aged unassigned speech before releasing the worker', async () => {
+  const h = harness('lite')
+  await h.start()
+  h.audio(1000,6)
+  assert.equal(await h.socket.sleep(),false)
+  h.now = 3000
+  assert.equal(await h.socket.sleep(),false)
+  assert.equal(h.tasks.length,1)
+  assert.ok(h.tasks[0].final)
+  assert.equal(h.worker.terminated,false)
+  h.finish(0,'Late')
+  assert.equal(h.logs.at(-1).reason,'no-target')
+  assert.equal(await h.socket.sleep(),true)
+  assert.ok(h.worker.terminated)
+  h.socket.close()
+})
+
+test('a one-frame sound before sleep cannot trip VAD with a new frame after wake',async()=>{
+  const h = harness('lite')
+  await h.start()
+  h.query(a,1000,1000)
+  h.audio(1000,1)
+  h.query(a,1000,1020)
+  h.now=2000
+  h.query(a,1000,2000)
+  h.now=3000
+  h.query(a,1000,3000)
+  assert.equal(await h.socket.sleep(),true)
+  const ready=h.socket.wake()
+  h.worker.emit({type:'ready'})
+  await ready
+  h.audio(3000,1)
+  h.query(a,1000,3020,true)
+  assert.equal(h.tasks.length,0)
+  h.socket.close()
+})
+
+test('deep sleep waits for speaker verification and retains the original gate', async () => {
+  const {h,verify,checks} = await gated()
+  h.query(a,1000,1000)
+  h.audio(1000,6)
+  h.query(a,1000,1120,true)
+  h.finish(0,'First')
+  h.now = 3000
+  assert.equal(await h.socket.sleep(),false)
+  verify(0,true)
+  assert.equal(await h.socket.sleep(),true)
+  const ready = h.socket.wake()
+  h.worker.emit({type:'ready'})
+  await ready
+  h.query(b,3000,3000)
+  h.audio(3000,6)
+  h.query(b,3000,3120,true)
+  assert.equal(checks.length,2)
+  h.finish(1,'Blocked')
+  verify(1,false)
+  assert.equal(h.logs.at(-1).text,'First')
+  h.socket.close()
+})
+
+test('aborting or failing a reload terminates the worker and settles the pending wake',async()=>{
+  for (const fail of [false,true]) {
+    const h = harness()
+    await h.start()
+    await h.socket.sleep()
+    const pending = h.socket.wake()
+    if (fail) h.worker.emit({type:'error',message:'unavailable'})
+    else h.controller.abort()
+    assert.equal(await pending,false)
+    assert.equal(await h.socket.wake(),false)
+    assert.equal(await h.socket.sleep(),false)
+    assert.ok(h.worker.terminated)
+    assert.equal(h.socket.readyState,3)
+    assert.equal(h.errors.length,Number(fail))
+  }
+  const {h,calls} = apiFixture()
+  await h.start()
+  assert.equal(h.socket.sleep,undefined)
+  assert.equal(h.socket.wake,undefined)
+  assert.equal(calls.length,0)
+  h.socket.close()
 })
 
 test('worker cancellation and startup errors reject before the microphone starts', async () => {

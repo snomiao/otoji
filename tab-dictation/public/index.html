@@ -59,6 +59,62 @@
     <small id="speaker-privacy"></small>
     <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
   </dialog>
+  <dialog id="sleep-dialog" aria-labelledby="sleep-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="sleep-title">休眠规则</h2>
+      <button type="button" id="sleep-close" autofocus>关闭</button>
+    </div>
+    <div class="line sleep-summary">
+      <span id="sleep-state" role="status"></span>
+      <button type="button" id="sleep-wake">立即唤醒</button>
+    </div>
+    <p class="hint" id="sleep-policy"></p>
+    <fieldset id="sleep-timers">
+      <legend>连续静音时长</legend>
+      <div class="sleep-options">
+        <label><span id="sleep-light-label">浅眠</span><input id="sleep-light" type="number" min="3" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+        <label id="sleep-deep-row">深眠<input id="sleep-deep" type="number" min="0" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+        <label id="sleep-off-row">关麦<input id="sleep-off" type="number" min="0" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+      </div>
+      <p class="hint" id="sleep-timer-hint">从最后一次说话起算。深眠和关麦填 0 可停用，关麦后需手动开麦。</p>
+    </fieldset>
+    <fieldset id="sleep-detector">
+      <legend>语音活动检测 · VAD</legend>
+      <div class="sleep-options">
+        <label>检测方式<select id="sleep-vad" autocomplete="off">
+          <option value="auto">自动</option><option value="energy">固定音量</option>
+        </select></label>
+        <label>音量阈值<input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output></label>
+        <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
+        <label>后缓冲<input id="sleep-post" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
+      </div>
+    </fieldset>
+    <fieldset id="sleep-triggers">
+      <legend>唤醒方式</legend>
+      <div class="sleep-options">
+        <label id="sleep-voice-row"><input id="sleep-voice" type="checkbox" autocomplete="off">检测到人声</label>
+        <label id="sleep-focus-row"><input id="sleep-focus" type="checkbox" autocomplete="off">聚焦输入框</label>
+        <label><input id="sleep-click" type="checkbox" autocomplete="off">点击徽标</label>
+      </div>
+      <label id="sleep-words-row">唤醒词<input id="sleep-words" type="text" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="sleep-words-hint"></label>
+      <p id="sleep-words-hint" class="hint">多个词用逗号分隔。仅保留在本页，刷新后恢复默认。</p>
+    </fieldset>
+    <div class="pipeline">
+        <div class="step">
+          <label><input type="checkbox" id="wake-filter" autocomplete="off">指令唤醒词</label>
+          <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
+        </div>
+      <p>用于语音指令和指名投送，与休眠唤醒分开设置。</p>
+    </div>
+    <div class="sleep-options">
+      <label><input id="sleep-tones" type="checkbox" autocomplete="off">休眠和唤醒提示音</label>
+      <label id="sleep-memory-row"><input id="sleep-memory" type="checkbox" autocomplete="off">内存紧张时提前深眠</label>
+    </div>
+    <div class="line sleep-summary">
+      <span class="hint" id="sleep-save">更改立即生效</span>
+      <button type="button" id="sleep-reset">恢复默认</button>
+    </div>
+  </dialog>
   <dialog id="reply-dialog" aria-labelledby="reply-title" data-no-dictation data-no-reading>
     <div class="line">
       <h2 id="reply-title">回信朗读</h2>
@@ -69,9 +125,19 @@
   </dialog>
   <dialog id="words-dialog" aria-labelledby="words-title" data-no-dictation data-no-reading>
     <div class="line">
-      <h2 id="words-title">热词编辑</h2>
+      <h2 id="words-title">语音识别</h2>
       <button type="button" id="words-close" autofocus>关闭</button>
     </div>
+    <p id="asr-note"></p>
+    <div class="pipeline"><div class="step">
+          <label for="words-rule">热词规则</label>
+          <select id="words-rule">
+            <option id="words-auto-label" value="site" selected>自动</option>
+            <option id="words-page-label" value="page">仅激活页</option>
+            <option value="viewport">仅可见区域</option>
+            <option value="manual">仅自定义</option>
+          </select>
+    </div></div>
     <p class="hint">当前模型不支持热词，切换到支持的模型后生效。</p>
   </dialog>
   <dialog id="wake-dialog" aria-labelledby="wake-title" data-no-dictation data-no-reading>
@@ -90,43 +156,40 @@
     <div class="intro">
       <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
       <div class="pipeline" data-no-dictation data-no-reading>
-        <div class="step">
-          <label><small>1</small><input type="checkbox" id="wake-filter" autocomplete="off">唤醒词</label>
-          <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
-        </div>
         <div id="asr-picker" class="step" hidden>
-          <label title="听写必须开启语音识别"><small>2a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
+          <label title="听写必须开启语音识别"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
           <select id="asr-model" aria-label="ASR 识别模型" data-no-dictation aria-describedby="asr-note">
             <option value="auto">自动 · 优先 Qwen3-ASR</option>
             <option value="qwen">Qwen3-ASR 0.6B</option>
             <option value="lite">SenseVoice Small</option>
           </select>
-          <button type="button" id="asr-help" aria-label="模型下载与内存说明" aria-controls="asr-note" aria-expanded="false"><b>?</b></button>
-          <span id="asr-note" hidden></span>
+          <button type="button" id="words-config" aria-label="配置语音识别和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
         </div>
         <div class="step">
-          <label for="words-rule"><small>2b</small>热词规则</label>
-          <select id="words-rule">
-            <option id="words-auto-label" value="site" selected>自动</option>
-            <option id="words-page-label" value="page">仅激活页</option>
-            <option value="viewport">仅可见区域</option>
-            <option value="manual">仅自定义</option>
-          </select>
-          <button type="button" id="words-config" aria-label="热词规则详细设置" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">详细</button>
-        </div>
-        <div class="step">
-          <label><small>2c</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
+          <label><small>1b</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
           <select id="speaker-model" aria-label="声纹模型"><option value="auto">自动 · CAM++</option><option value="campp">CAM++ · 中英</option></select>
           <button id="speaker-record" type="button" aria-haspopup="dialog" aria-controls="speaker-dialog">录音</button>
         </div>
+        <div class="step" id="sleep-step">
+          <label><small>1c</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">休眠规则</label>
+          <select id="sleep-mode" aria-label="休眠模式" autocomplete="off">
+            <option value="auto">自动</option>
+            <option value="always">常驻听写</option>
+            <option value="eco">省电</option>
+            <option value="wake">唤醒词</option>
+            <option value="privacy">隐私</option>
+          </select>
+          <button id="sleep-config" type="button" aria-haspopup="dialog" aria-controls="sleep-dialog" aria-expanded="false" aria-label="配置休眠规则">配置</button>
+          <span id="sleep-status" role="status"></span>
+        </div>
         <div id="polish-picker" class="step" hidden>
-          <label><small>3</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
+          <label><small>2a</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
           <select id="polish-model" aria-label="润稿模型" aria-describedby="polish-model-info">
             <option value="auto">自动</option>
             <option value="api">API · DeepSeek V4.1 Flash</option>
           </select>
           <input type="checkbox" hidden id="polish-context" autocomplete="off" checked>
-          <label for="polish-range"><small>3b</small>润稿范围</label>
+          <label for="polish-range"><small>2b</small>润稿范围</label>
           <select id="polish-range" aria-label="润稿范围">
             <option value="auto">自动 · 同源近期上下文</option>
             <option value="page">整页 · 本页已写入内容和词汇</option>
@@ -136,7 +199,7 @@
           <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
         </div>
         <div class="step guide connect-row" id="capabilities">
-          <label for="capability-trigger"><small>4</small>收发能力</label>
+          <label for="capability-trigger"><small>3</small>收发能力</label>
           <button type="button" id="capability-trigger" class="model-trigger" aria-expanded="false" aria-controls="capability-list">Userscript</button>
           <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="连接网页与脚本安装"><span id="installed" data-ready="false">等待安装</span></button>
           <div id="capability-list" role="group" aria-label="收发能力，可多选" hidden>
@@ -147,21 +210,21 @@
             <label><input type="checkbox" id="capability-webhooks" value="webhooks" autocomplete="off" disabled><strong>Webhooks</strong><span>连接外部服务</span><small>Coming soon</small></label>
             <p class="capability-note">可多选，全部取消则仅在本页记录。5 输入与投送、6 回信朗读适用于 Userscript、Extension 和 Otoji App。本地 App 将通过 UI Automation 无障碍树定位输入框和读取回复。</p>
           </div>
-          <span id="connect-hint" role="status">5、6 区需要收发连接。请安装并启用 Userscript。</span>
+          <span id="connect-hint" role="status">4、5 区需要收发连接。请安装并启用 Userscript。</span>
         </div>
         <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
           <div class="delivery-cell">
-            <label><small>5a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
+            <label><small>4a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
             <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell">
-            <label><small>5a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
+            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
             <label><input id="command-speak" type="checkbox" autocomplete="off">播报确认口令</label>
           </div>
         </div>
         <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
           <div class="delivery-cell">
-            <label><small>5b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
+            <label><small>4b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
           </div>
           <select id="name-style" aria-label="指名投送自动命名">
             <option value="zh">四字中文</option>
@@ -173,20 +236,20 @@
             <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell naming-send">
-            <label><small>5b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
+            <label><small>4b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
           </div>
           <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
-          <label><small>5c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
-          <label><small>5c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
+          <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
+          <label><small>4c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
         <div class="step" id="reply-step">
-          <label><small>6a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
+          <label><small>5a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
           <select id="reply-mode" aria-label="回信朗读模式">
             <option value="auto">自动发现</option>
             <option value="rules">仅手动规则</option>
@@ -194,7 +257,7 @@
           <button type="button" id="reply-config" aria-haspopup="dialog" aria-expanded="false" aria-controls="reply-dialog">配置</button>
         </div>
         <div class="step">
-          <label for="reply-priority"><small>6b</small>朗读打断</label>
+          <label for="reply-priority"><small>5b</small>朗读打断</label>
           <select id="reply-priority" aria-describedby="reply-policy">
             <option value="interrupt">打断</option>
             <option value="queue" selected>排队</option>
@@ -388,7 +451,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.14</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.15</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

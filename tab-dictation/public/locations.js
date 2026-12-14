@@ -84,11 +84,11 @@
       if(button.textContent!==caption)button.textContent=caption
       button.title=names.join('、')||caption
       button.setAttribute('aria-label',title.textContent+' · '+caption)
-      button.disabled=select.disabled||(!required&&gate.disabled)
+      button.disabled=stage!=='speaker' && (select.disabled||(!required&&gate.disabled))
       if(button.disabled&&open())panel.hidePopover()
       for(const input of list.querySelectorAll('input')){
         input.checked=values.includes(input.value)
-        input.disabled=!!options().find(o=>o.value===input.value)?.disabled ||
+        input.disabled=select.disabled || !!options().find(o=>o.value===input.value)?.disabled ||
           required&&input.checked&&values.length===1
       }
     }
@@ -108,7 +108,72 @@
       }finally{applying=false}
       paint()
     }
+    const inventory = new Map()
+    let revision = 0, timer
+    async function refreshModels(){
+      if (!inventory.size || signal.aborted || !open()) return
+      const generation=++revision
+      const status=await window.TabDictationLocations.inventory?.().catch(()=>null)
+      if(signal.aborted || generation!==revision || !open())return
+      for(const [id,controls] of inventory){
+        const model=status?.[id]
+        if(!model)continue
+        const {info,release,remove}=controls
+        const disk=model.downloaded===true?'已下载':model.partial?'部分下载':model.downloaded===false?'未下载':'缓存未知'
+        const ram=model.loading?'加载中':model.loaded?'已加载':'未加载'
+        info.textContent='约 '+model.mb+' MB · '+(model.shared?(model.loaded?'此会话已加载':'服务端管理'):disk+' · '+ram)
+        release.hidden=remove.hidden=!!model.shared
+        release.disabled=!model.loaded || model.loading
+        remove.disabled=!!model.loading || (!model.downloaded&&!model.partial)
+      }
+      position()
+    }
+    function inventoryRow(row,o){
+      if (o.disabled)return
+      const id=o.value
+      const bar=make('div','model-resources')
+      const info=make('span','','')
+      bar.append(info)
+      if(cloud(id)) info.textContent='API · 无需本地下载'
+      else if(stage==='wake') info.textContent='复用语音识别 · 额外 0 MB'
+      else if(stage==='polish') info.textContent='已安装 · 由本机服务管理'
+      else if(['qwen','lite','campp'].includes(id)){
+        const release=make('button','','释放'), remove=make('button','','删除')
+        release.type=remove.type='button'
+        release.disabled=remove.disabled=true
+        release.title='释放内存，保留下载和勾选。下次需要时自动加载。'
+        remove.title='删除此模型的浏览器缓存，保留勾选。下次需要时自动重新下载。'
+        const hint=make('span','model-action-hint')
+        for(const btn of [release,remove]){
+          btn.setAttribute('aria-description',btn.title)
+          for(const type of ['pointerenter','focus']) btn.addEventListener(type,()=>{hint.textContent=btn.title;position()})
+          for(const type of ['pointerleave','blur']) btn.addEventListener(type,()=>{hint.textContent=''})
+          btn.addEventListener('click',async e=>{
+            if(!e.isTrusted || btn.disabled)return
+            if(btn===remove && !window.confirm('删除 '+o.textContent+' 的浏览器缓存？勾选保持不变，下次使用将重新下载。'))return
+            btn.disabled=true
+            try {
+              const model=(await window.TabDictationLocations.inventory())[id]
+              if(model.loaded && !await window.TabDictationLocations.unload(id)){
+                hint.textContent='请在静音 3 秒后重试。使用声纹时请先关麦。'
+                return
+              }
+              if(btn===remove && !await window.TabDictationBrowser.deleteModel(id)){
+                hint.textContent='模型正在使用或缓存不可访问。'
+                return
+              }
+              hint.textContent=btn===remove?'缓存已删除，勾选不变。':'内存已释放，勾选不变。'
+            } catch { hint.textContent='操作失败，请稍后重试。' }
+            finally { void refreshModels() }
+          })
+        }
+        bar.append(release,remove,hint)
+        inventory.set(id,{info,release,remove})
+      }else return
+      row.append(bar)
+    }
     function render(){
+      inventory.clear()
       const active=document.activeElement
       const focused=list.contains(active)?active:null
       list.replaceChildren()
@@ -127,7 +192,7 @@
         const only=make('button','model-only',o.textContent)
         only.type='button'
         only.value=o.value
-        only.disabled=o.disabled
+        only.disabled=o.disabled || select.disabled
         only.title='只选此项'
         only.setAttribute('aria-label','只选 '+o.textContent)
         const input=document.createElement('input')
@@ -137,6 +202,7 @@
         input.setAttribute('aria-label','多选 '+o.textContent)
         label.append(input)
         row.append(label,only)
+        inventoryRow(row,o)
         list.append(row)
         only.addEventListener('click',e=>choose(e,true))
         input.addEventListener('change',e=>choose(e,false))
@@ -166,6 +232,7 @@
       }
       paint()
       position()
+      void refreshModels()
       const target=focused&&[...list.querySelectorAll('input:enabled,button:enabled')].find(el=>
         el.tagName===focused.tagName&&el.value===focused.value)
       target?.focus({preventScroll:true})
@@ -177,7 +244,10 @@
     on(document,'change',e=>{
       if(e.target===gate||e.target===select)queueMicrotask(paint)
     })
+    signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
     on(panel,'toggle',()=>{
+      clearInterval(timer)
+      if(open() && ['asr','speaker'].includes(stage)) timer=setInterval(refreshModels,1800)
       button.setAttribute('aria-expanded',String(open()))
       if(open()){
         render()
