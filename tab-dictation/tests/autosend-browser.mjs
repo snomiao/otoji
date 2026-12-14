@@ -180,6 +180,19 @@ try {
         return r?.width ? [r.x+r.width/2,r.y+r.height/2] : null
       }
     }
+    f.discover = () => {
+      const feed=document.createElement('div')
+      document.body.append(feed)
+      f.answers=[]
+      f.appendMessage=text=>{
+        const row=document.createElement('div')
+        row.textContent=text
+        feed.append(row)
+      }
+      f.appendMessage('Older history')
+      hub.addEventListener('tab-dictation:read',e=>f.answers.push(JSON.parse(e.detail).text))
+      hub.dispatchEvent(new CustomEvent('tab-dictation:reading-config',{detail:JSON.stringify({enabled:true,auto:true,rules:[]})}))
+    }
     f.scope = level=>{f.level=level;advertise()}
     f.beacon = flag=>set('tab-dictation.foreground.v1',flag?{tab:'other',tag:'1'.repeat(12),at:Date.now()}:null)
     f.setting = mode=>{f.mode=mode;advertise()}
@@ -210,6 +223,7 @@ try {
     document.querySelector('button').addEventListener('click',()=>{
       const field = document.querySelector('#message')
       f.sent.push(field.value)
+      f.appendMessage?.(field.value)
       if (!f.skipClear) {
         field.value=''
         field.dispatchEvent(new InputEvent('input',{bubbles:true}))
@@ -499,6 +513,7 @@ try {
       throw err
     })
   }
+  await page.evaluate(()=>window.fixture.discover())
   await voice('Otoji Otoji skip over','未启用')
   await page.evaluate(()=>window.fixture.enableWakeSend())
   await voice('Otoji Otoji bind orbit over','已绑定')
@@ -514,6 +529,10 @@ try {
   assert.equal(await field.inputValue(),'')
   assert.equal(await second.inputValue(),'')
   assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  await page.evaluate(()=>window.fixture.appendMessage('Only the new answer'))
+  await wait(()=>window.fixture.answers.length>0)
+  assert.deepEqual(await page.evaluate(()=>window.fixture.answers),['Only the new answer'])
+  console.log('Two confirmed voice sends located their shared history and only the new reply was queued')
   await voice('orbit draft only over','已写入')
   assert.equal(await field.inputValue(),'draft only')
   assert.equal((await sent()).length,7)

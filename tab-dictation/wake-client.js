@@ -1,5 +1,5 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,bindSelection,enableTransform,seal,openBox,keyFor}) {
+    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
@@ -319,12 +319,14 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (!ready() || sendButton(el) !== button) return false
     // A click is never retried, even if the page fails to acknowledge it.
     writing = el
+    const confirmed = beforeSend?.(msg.text)
     dest.clicked = true
     try { button.click() } finally { writing = null }
     for (let i=0;i<8 && value(el) && valid(n);i++) await wait(80)
     dest.clicked = false
     if (!same() || value(el)) return 'uncertain'
     for (const item of fields.values()) if (item.el === el) item.previous = ''
+    confirmed?.()
     return 'sent'
   }
   function foreground() {

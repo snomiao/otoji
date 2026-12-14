@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.7
+// @version      1.19.8
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -637,7 +637,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.7'
+      document.documentElement.dataset.tabDictationVersion = '1.19.8'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -2387,6 +2387,8 @@ SOFTWARE.
       l.consumed = slice.text.slice(0,end)
       // A click alone is inconclusive. Sound once only after this same
       // editor has cleared, before advancing the per-sentence index.
+      l.confirmReading?.()
+      l.confirmReading = null
       receipt(l,'sent')
       l.index++
       l.ready.shift()
@@ -2459,6 +2461,7 @@ SOFTWARE.
       // site leaves the message in place or replaces the underlying editor.
       l.clicked = true
       l.clickedAt = now()
+      l.confirmReading = typeof syncReading==='function' && syncReading.beforeSend?.(reply.text) || null
       try { button.click() }
       catch { return stopLock(l,'无法确认已发送，请手动核对') }
       receipt(l,'clicked')
@@ -2987,6 +2990,7 @@ SOFTWARE.
     session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
     sendButton:el=>inputAllowed() ? sendControl(el,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
+    beforeSend:text=>syncReading?.beforeSend?.(text),
     bindSelection:()=>syncReading?.bindSelection?.()})
   /*__reading-client__*/
   // Remember manually submitted chat text only for the current local reader.

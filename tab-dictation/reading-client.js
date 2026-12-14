@@ -23,9 +23,16 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
   // Keep a short-lived comparison set in this page only. Never relay a
   // composer's value to the hub to determine whether a message is ours.
   const own = new Map()
+  let automatic = false, history, anchor, discovery
+  function resetDiscovery() {
+    discovery?.()
+    history?.observer.disconnect()
+    clearTimeout(history?.timer)
+    anchor = history = null
+  }
   const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'')
   function remember(text) {
-    if (local || !enabled || !watches.length || !token || token !== current() || !text || text.length > 4096 || sensitive.test(text)) return
+    if (local || !enabled || (!watches.length && !automatic) || !token || token !== current() || !text || text.length > 4096 || sensitive.test(text)) return
     const key = normalize(text)
     if (!key) return
     own.delete(key)
@@ -88,7 +95,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       if (msg.picked && typeof msg.selector === 'string' && msg.selector.length <= 256)
         return emit('reading-picked', {origin:msg.origin, selector:msg.selector})
       if (typeof msg.id !== 'string' || typeof msg.text !== 'string' || !msg.text || msg.text.length > 1200) return
-      if (msg.id.startsWith('manual-') || rules.some(r => r.origin === msg.origin && r.id === msg.id))
+      if ((automatic && msg.id.startsWith('auto-')) || msg.id.startsWith('manual-') || rules.some(r => r.origin === msg.origin && r.id === msg.id))
         emit('read', {text:msg.text, origin:msg.origin, id:msg.id})
     }).catch(() => {})
   }
@@ -222,6 +229,8 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
   function configure(msg) {
     enabled = msg?.enabled === true
     rules = enabled && Array.isArray(msg.rules) ? msg.rules.filter(validRule).slice(0,32) : []
+    automatic = enabled && msg.auto === true
+    if (!automatic || rules.some(r=>r.origin===origin)) resetDiscovery()
     if (!enabled) {
       generation++
       own.clear()
@@ -240,6 +249,8 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     configRound++
     if (local) clearOwned(config, mine)
     mine = null
+    resetDiscovery()
+    automatic = false
     token = next
     rules = []
     watches = []
@@ -258,7 +269,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       if (!token || current() !== token) return
       try {
         configure(JSON.parse(event.detail))
-        publish(config, {enabled, rules:rules.map(({id,origin,selector,initial}) =>
+        publish(config, {enabled, auto:automatic, rules:rules.map(({id,origin,selector,initial}) =>
           ({id,origin,selector,initial:initial === true,enabled:true}))})
       } catch { /* invalid local UI message */ }
     })
@@ -269,6 +280,106 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       return false
     }
     sync.remember = remember
+    const canDiscover = () => automatic && !paused && available() && !manual && !watches.length
+    // A send receipt and a newly rendered, matching bubble are both required.
+    // Keep DOM references in this document only, never save inferred selectors.
+    function follow(feed, bubble) {
+      if (!canDiscover() || !safe(feed) || feed.matches('html,body,main,[role="main"],nav,aside,form') ||
+          feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')) return
+      let row = bubble
+      while (row && row.parentElement !== feed) row = row.parentElement
+      if (!row) return
+      resetDiscovery()
+      const url = location.href
+      const rule = {id:'auto-'+id()}
+      const prior = new Map()
+      const seen = new Set()
+      const active = history = {feed,url,observer:new MutationObserver(()=>{
+        if (active!==history || active.timer) return
+        active.timer=setTimeout(()=>{
+          active.timer=null
+          if (active!==history) return
+          if (!canDiscover() || url!==location.href || !safe(feed) || row.parentElement!==feed) return resetDiscovery()
+          collect(true)
+        },450)
+      })}
+      function collect(speak) {
+        let item=row, steps=0
+        while ((item=item.nextElementSibling) && ++steps<=100) {
+          if (!smallRegion(item,true)) continue
+          const text=snapshot(item)
+          if (!text) continue
+          const last=prior.get(item)
+          if (last===text) continue
+          prior.set(item,text)
+          const key=normalize(text)
+          if (speak && !seen.has(key) && !own.has(key)) {
+            if (!last) say(rule,text)
+            else if (text.startsWith(last)) say(rule,text.slice(last.length))
+          }
+          seen.add(key)
+        }
+        if (steps>100 || prior.size>160 || seen.size>512) resetDiscovery()
+      }
+      collect(false)
+      if (history===active) active.observer.observe(feed,{subtree:true,childList:true,characterData:true})
+    }
+    function matchBubble(el) {
+      const previous=anchor
+      anchor={el,href:location.href,at:now()}
+      const known=el.closest('[role="log"],[data-message-list],.c-virtual_list__scroll_container,[data-qa="message_list"],[data-testid="conversation-turns"]')
+      if (known && known!==el) return follow(known,el)
+      if (!previous || previous.href!==location.href || now()-previous.at>300000 ||
+          !safe(previous.el) || previous.el===el || previous.el.contains(el)) return
+      let feed=el.parentElement
+      while (feed && !feed.contains(previous.el)) feed=feed.parentElement
+      if (feed && feed!==previous.el) follow(feed,el)
+    }
+    sync.beforeSend = text => {
+      remember(text)
+      if (!canDiscover() || !text || text.length>4096 || sensitive.test(text)) return
+      if (history && (!history.feed?.isConnected || history.url!==location.href)) resetDiscovery()
+      if (history) return
+      const key=normalize(text)
+      if (!key || !own.has(key)) return
+      discovery?.()
+      const href=location.href
+      let confirmed=false, bubble, expiry
+      const probe=new MutationObserver(records=>{
+        if (discovery!==cancel || href!==location.href || !canDiscover()) return cancel()
+        let budget=160
+        for (const record of records) for (const node of record.type==='characterData'?[record.target]:record.addedNodes) {
+          const first=node.nodeType===3?node.parentElement:node
+          if (first?.nodeType!==1 || !safe(first)) continue
+          const stack=[first]
+          while (stack.length && --budget>0) {
+            const el=stack.pop()
+            if (!safe(el)) continue
+            if (el.childElementCount<=12 && normalize(el.textContent||'')===key && smallRegion(el)) {
+              bubble=el
+              if (confirmed) finish()
+              return
+            }
+            for(let c=el.lastElementChild; c && stack.length<160; c=c.previousElementSibling) stack.push(c)
+          }
+          if (budget<=0) return
+        }
+      })
+      function cancel(){
+        clearTimeout(expiry)
+        probe.disconnect()
+        if (discovery===cancel) discovery=null
+      }
+      function finish(){
+        if (discovery!==cancel || !bubble) return
+        cancel()
+        if (canDiscover() && location.href===href && safe(bubble)) matchBubble(bubble)
+      }
+      discovery=cancel
+      probe.observe(document,{subtree:true,childList:true,characterData:true})
+      expiry=setTimeout(cancel,10000)
+      return ()=>{confirmed=true;finish()}
+    }
     function bindRegion(target) {
       if (!safe(target) || !enabled || !token || token !== current()) return false
       const path = []
@@ -285,6 +396,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       const selector = path.join(' > ')
       if (selector.length > 256 || document.querySelector(selector) !== target) return false
       paused = false
+      resetDiscovery()
       manual = {id:'manual-' + id(), selector, initial:false, origin, manual:true}
       publish(out, {picked:true, origin, selector})
       rebind({selector,last:snapshot(target)})
@@ -301,11 +413,12 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       say({id:'manual-' + id()}, snapshot(el, range))
     })
     const available = () => !!token && token === current() && enabled
-    sync.monitoring = () => available() && !paused && watches.length > 0
+    sync.monitoring = () => available() && !paused && (!!history || watches.length > 0)
     sync.paused = () => paused
     sync.setPaused = next => {
       if (!available() || typeof next !== 'boolean') return false
       if (paused !== next) {
+        if (next) resetDiscovery()
         paused = next
         generation++
         rebind()
@@ -452,6 +565,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     GM_registerMenuCommand('选择区域并朗读更新', () => ready() && sync.pick())
     GM_registerMenuCommand('停止本页朗读监控', () => {
       paused = true
+      resetDiscovery()
       generation++
       own.clear()
       disconnect()
