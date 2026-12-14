@@ -1,12 +1,12 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames}) {
+    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
-  let sequence = Promise.resolve()
-  let frame, answer, managing, reporting = false
+  let sequence = Promise.resolve(), queued = 0
+  let frame, firstCall, answer, managing, reporting = false
   const option = name => document.getElementById?.(name)?.checked
   const commandsOn = () => option('command-input') !== false
   const namedOn = () => option('named-input') !== false
@@ -172,12 +172,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   function reset(keepCursor = false) {
     epoch++
     clearTimeout(frame?.timer)
-    frame = answer = null
+    frame = firstCall = answer = null
     reporting = false
     if (local && !keepCursor) node('chat')?.replaceChildren()
     pending?.finish(false)
     managing?.finish(stale)
     sequence = Promise.resolve()
+    queued = 0
     composing = null
     assigned = new WeakSet()
     fields.clear()
@@ -519,7 +520,8 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     on(document,'input',event => {
       for (const [ref,dest] of fields) {
         if (dest.el !== writing && event.composedPath().includes(dest.el)) {
-          if (dest.clicked && !value(dest.el)) dest.previous = ''
+          if (ownInput?.(dest.el)) dest.previous=value(dest.el)
+          else if (dest.clicked && !value(dest.el)) dest.previous = ''
           else detach([ref])
         }
       }
@@ -585,8 +587,23 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const word=/^[a-z]{2,16}$/i.test(nickname)?nickname:'Otoji'
     const name=!draft && [...bindings.keys()].sort((a,b)=>b.length-a.length)
       .find(w=>nameLength(line,w))
-    return {word,name,head:commandHead(word,line,!!(draft||name),msg,draft)}
+    // A pause can finalize the first half of a double wake word alone.
+    const previous = firstCall && now()-firstCall.at<=12000 ? firstCall : null
+    const head = commandHead(word,line,!!(draft||name),msg,draft||previous)
+    const single = !head && !frame && !draft && !name &&
+      (line==='小音' || /^otoji$/i.test(line) || line.toLowerCase()===word.toLowerCase())
+    return {word,name,head,single}
   }
+  // Only the mic owner has the complete set of bindings and open commands.
+  // Never release a failed/stale command or a cancelled draft to the editor.
+  function claimed(line,msg) {
+    if (!line || frame || command.test(line) || /^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞]/u.test(line)) return true
+    const draft = composing && now()-composing.at<=30000 ? composing : null
+    const {name,head,single} = prefix(line,msg,draft)
+    return !!(head || single || draft || (namedOn() && name))
+  }
+  sync.shouldSuppress=msg=>!local || !valid(epoch) || queued>0 ||
+    typeof msg?.text!=='string' || claimed(trim(msg.text),msg)
   sync.preview=msg=>{
     if(!local||!valid(epoch)||typeof msg?.text!=='string')return ''
     const line=trim(msg.text)
@@ -607,7 +624,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const end = trim(node('end')?.value || '') || '完毕'
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
     if (composing && now()-composing.at > 30000) composing = null
-    const {name,head,word}=prefix(line,msg,composing)
+    const {name,head,word,single}=prefix(line,msg,composing)
+    if (single) {
+      firstCall = {at:now(),last:line,target:msg.target,start:msg.start}
+      return
+    }
     let op = command.exec(line)
     // Turning off command execution must not turn the same reserved phrase
     // into the rest of a named draft. Consume it and abandon both buffers.
@@ -788,16 +809,29 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (!valid(n)) return
       let msg
       try { msg = JSON.parse(event.detail) } catch { return }
-      if (!Array.isArray(msg?.sentences) || !Number.isSafeInteger(msg.finalized) ||
+      if (typeof msg?.target !== 'string' || !msg.target || !Number.isFinite(msg.start) ||
+          !Array.isArray(msg.sentences) || !Number.isSafeInteger(msg.finalized) ||
           msg.finalized > msg.sentences.length || ['sensitive','paused','edited','cancelled'].includes(msg.reason)) return
       const token = msg.target + '/' + msg.start
       const from = seen.get(token) || 0
       if (msg.finalized <= from) return
       seen.set(token,msg.finalized)
       if (seen.size > 1024) seen.delete(seen.keys().next().value)
-      for (const raw of msg.sentences.slice(from,msg.finalized)) {
+      for (let index=from; index<msg.finalized; index++) {
+        const raw = msg.sentences[index]
         if (typeof raw !== 'string' || !raw || raw.length > 2048) continue
-        sequence = sequence.then(()=>route(raw,msg,n)).catch(()=>{ if (valid(n)) status('无法写入，请重新绑定') })
+        queued++
+        // Earlier sentences may still be awaiting a cross-tab bind. Decide
+        // here, in finalization order, before route mutates the open frame.
+        sequence = sequence.then(async()=>{
+          if (!valid(n)) return
+          const suppress = claimed(trim(raw),msg)
+          onDecision?.(msg,index,suppress)
+          const previous = firstCall
+          if (suppress) await route(raw,msg,n)
+          if (firstCall===previous) firstCall = null
+        }).catch(()=>{ if (valid(n)) status('无法写入，请重新绑定') })
+          .finally(()=>{ if (epoch===n) queued-- })
       }
     })
     on(document,'click',event => {
