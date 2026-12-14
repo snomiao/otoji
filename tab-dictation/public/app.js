@@ -224,7 +224,7 @@
       const times = (entry.timing || []).map((v,i)=>Number.isFinite(v)
         ? ['聚焦','失焦','开始说话','停止说话','识别完成'][i]+' '+new Date(v).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}) : '')
       view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段', ...times].filter(Boolean).join(' · ')
-      view.note={key:entry.key,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
+      view.note={key:entry.key,start:entry.start,session:entry.session,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
       refreshNotes()
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
@@ -1700,7 +1700,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.28', latestLoader = '1.4.2'
+    const latestClient = '1.19.29', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

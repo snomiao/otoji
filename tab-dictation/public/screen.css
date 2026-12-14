@@ -561,3 +561,9 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
 .asr-preset small { flex:none; color:#18614c; }
 .model-menu .asr-preset:enabled:is(:hover,:focus-visible) { background:#e7f5ec; }
 .model-menu .asr-preset:disabled, .asr-preset:disabled small { cursor:default; color:#65766d; opacity:1; }
+
+#notes-options { background:white; color:#163e32; border:1px solid #c5d7ce; border-radius:14px; box-shadow:0 8px 30px #173b3026; font:14px/1.5 system-ui,sans-serif; inset:0; margin:auto; width:min(330px,92vw); height:fit-content; box-sizing:border-box; padding:16px; }
+#notes-options p { margin:8px 0 12px; color:#496458; }
+#notes-options small { display:block; margin-top:6px; }
+#notes-options::backdrop { background:#102f2426; }
+.note-actions { flex-wrap:wrap; }
