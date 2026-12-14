@@ -909,6 +909,22 @@
         }).catch(()=>{if(valid()) $('wake-status').textContent='唤醒检测服务不可用，本句已跳过。'})
       }
     }
+    const nameStyle=$('name-style'), namingHelp=$('naming-help')
+    if (nameStyle) {
+      try {
+        const saved=localStorage.getItem('otoji.nameStyle')
+        if (['zh','kana','en'].includes(saved)) nameStyle.value=saved
+      } catch {}
+      listen(nameStyle,'change',()=>{
+        try { localStorage.setItem('otoji.nameStyle',nameStyle.value) } catch {}
+        if (current?.key) announce(current.key)
+      })
+    }
+    if(namingHelp) listen(namingHelp,'click',()=>{
+      const tip=$('naming-tip')
+      tip.hidden=!tip.hidden
+      namingHelp.setAttribute('aria-expanded',String(!tip.hidden))
+    })
     const wakeSend = $('wake-send'), commands=$('command-input'), named=$('named-input')
     const echoCommand=$('command-echo'), speakCommand=$('command-speak'), namedSend=$('named-send')
     function syncRoutes(reset=false) {
@@ -1069,7 +1085,7 @@
         detail: JSON.stringify({ key, old, at: Date.now(),
           focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
           autoInput:writing() || !!wake?.checked, focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
+          wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -1149,7 +1165,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.8', latestLoader = '1.4.2'
+    const latestClient = '1.19.9', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
