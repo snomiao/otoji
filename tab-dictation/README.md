@@ -128,6 +128,8 @@ Levels 3 and 4 use the **延时发送** checkbox. Background throttling or a sus
 
 **网页朗读** queues updates on the microphone page using installed local voices. Choose a region in the userscript menu or save an exact origin and CSS selector. Initial text is optional for saved rules. Stop the microphone to clear playback. Browser echo cancellation depends on the device, so use headphones when needed.
 
+Automatic input names use three unrelated components (4,096 combinations per language). The microphone page filters candidates against the offline common-word list, current hotwords and the last 16,384 UTF-16 units of notebook text. The check runs locally when a new name is assigned. Existing bindings and user-selected names are unchanged.
+
 **语音指令** takes priority over named delivery and ordinary dictation. Focus an editor and say **小音小音绑定输入框小林立即执行**, then speak **小林，明天见，完毕完毕** from another page. Say **小音小音解绑小林立即执行** to remove the binding. Listen for the name cue, dictate across sentences, then finish with 立即发送, 完毕完毕 or “over over”. With 4b2 off this only writes a draft. With 4b2 on, “tata hello over over” requests delivery to an empty bound chat field. It requires one identifiable Send button and an unchanged chat. A click without a confirmed clear is never retried. Closing the mode clears the bindings.
 
 Select ordinary page text and hover over the Otoji pill to choose **绑定选区朗读**, or enable voice routing and say “Otoji Otoji 绑定选区朗读 over” or “小音小音绑定选区朗读立即执行”. Enable webpage reading first.
