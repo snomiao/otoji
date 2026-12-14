@@ -18,6 +18,8 @@ header { height: 84px; border-bottom: 1px solid #dce2d9; }
 h1, h2, p, ol { margin: 0; }
 .intro { margin: 46px 0 25px; }
 h1 { font-size: clamp(30px, 4vw, 39px); font-weight: 680; letter-spacing: -.8px; }
+#liteOption:not([hidden]) { display:flex; align-items:center; gap:6px; margin-top:10px; color:#39594e; font-size:13px; }
+#liteOption input { accent-color:#153731; }
 .intro p { font-size: 15px; color: #597067; margin-top: 10px; line-height: 1.65; }
 .layout { display: grid; grid-template-columns: 1.38fr 1fr; gap: 20px; }
 .panel, .guide, .try { border-radius: 22px; }

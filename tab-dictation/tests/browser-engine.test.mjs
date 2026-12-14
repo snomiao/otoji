@@ -11,11 +11,11 @@ const engine = source('engine.js')
 const a = 'a'.repeat(32), b = 'b'.repeat(32)
 const words = terms => Buffer.from(JSON.stringify(terms)).toString('base64')
 
-function harness() {
+function harness(lite = false) {
   const document = new EventTarget()
   document.baseURI = 'https://example.test/dictation/'
   const controller = new AbortController()
-  const events = [], tasks = [], progress = [], errors = []
+  const events = [], tasks = [], progress = [], errors = [], modes = []
   let worker, socket, now = 1000, counter = 0
   class Worker {
     constructor(url, options) {
@@ -26,7 +26,7 @@ function harness() {
     }
     postMessage(message, transfer = []) {
       assert.equal(this.terminated, false)
-      if (message.type === 'prepare') return
+      if (message.type === 'prepare') return modes.push(message.mode)
       assert.equal(message.type, 'decode')
       assert.equal(transfer[0], message.samples.buffer)
       tasks.push(structuredClone(message, {transfer}))
@@ -37,9 +37,9 @@ function harness() {
   const context = { document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
-  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal)
+  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, lite)
   return {
-    worker, tasks, pending, controller, events, progress, errors,
+    get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
     get socket() { return socket },
     get logs() { return events.filter(event => event.type === 'log') },
     polish(enabled) { socket.send(JSON.stringify({ type:'polish', enabled })) },
@@ -113,6 +113,8 @@ test('worker cancellation and startup errors reject before the microphone starts
   await assert.rejects(stopped.pending, {name:'AbortError'})
   assert.ok(stopped.worker.terminated)
   const failed = harness()
+  failed.worker.emit({ type:'error', message:'模型不可用' })
+  await new Promise(resolve => setImmediate(resolve))
   failed.worker.emit({ type:'error', message:'模型不可用' })
   await assert.rejects(failed.pending, /模型不可用/)
   assert.ok(failed.worker.terminated)
@@ -488,7 +490,7 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   const self = { postMessage: message => sent.push(message) }
   let seen
   // Replace just the external provider import with a deterministic test double.
-  runInNewContext(source('worker.js').replace(/^import .*$/m, ''), {
+  runInNewContext(source('worker.js').replace(/^import .*$/gm, ''), {
     self,
     warmSenseVoice:async (_id, notify) => notify({stage:'ready'}),
     sttRecognize:async samples => {
@@ -507,4 +509,47 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   assert.ok(seen.subarray(0, 2560).every(x => x === 0))
   assert.ok(seen.subarray(-2560).every(x => x === 0))
   assert.ok(seen.subarray(2560, -2560).every(x => x === .25))
+})
+
+test('a failed WebGPU worker is terminated before using the lightweight recognizer', async () => {
+  const h = harness()
+  const first = h.worker
+  assert.deepEqual(h.modes, ['qwen'])
+  first.emit({ type:'error', message:'GPU unavailable' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(first.terminated)
+  assert.deepEqual(h.modes, ['qwen', 'lite'])
+  h.worker.emit({type:'ready'})
+  const ready = await h.pending
+  assert.equal(ready.model, 'lite')
+  ready.close()
+})
+
+test('lightweight selection skips GPU setup and download', async () => {
+  const h = harness(true)
+  assert.deepEqual(h.modes, ['lite'])
+  h.worker.emit({type:'ready'})
+  const ready = await h.pending
+  assert.equal(ready.model, 'lite')
+  ready.close()
+})
+
+test('Qwen byte-level BPE joins UTF-8 split between adjacent tokens', async () => {
+  const {detokenizer} = await import('../browser/qwen.js')
+  const decode = detokenizer({'ĠAlice':1, 'Ġä':2, '½ł':3, 'å¥½':4})
+  assert.equal(decode([1,2,3,4]), 'Alice 你好')
+})
+
+test('log-mel drops the final centered frame and clamps silent input', async () => {
+  const {logMel} = await import('../browser/qwen.js')
+  const filters = Array(128).fill(new Float32Array(201).fill(1))
+  const mel = logMel(new Float32Array(1600), filters)
+  assert.equal(mel.length, 128 * 10)
+  assert.ok(mel.every(n => n === -1.5))
+})
+
+test('Qwen rejects corrupted assets before creating a model session', async () => {
+  const context = { crypto:webcrypto, fetch:async () => new Response('corrupt') }
+  runInNewContext(source('qwen.js').replace(/^export /gm, ''), context)
+  await assert.rejects(context.asset('tokenizer.json'), /Invalid model checksum/)
 })

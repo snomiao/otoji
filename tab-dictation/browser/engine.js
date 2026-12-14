@@ -493,7 +493,21 @@
     }
   }
 
-  function prepare(progress = () => {}, signal) {
+  async function prepare(progress = () => {}, signal, lite = false) {
+    if (!lite) {
+      try {
+        return await startWorker(progress, signal, 'qwen')
+      } catch (error) {
+        if (signal?.aborted || error.name === 'AbortError') throw error
+        // The failed worker was terminated. Release its GPU and WASM allocations
+        // before starting the fallback. Never retry once recording has begun.
+        progress('Qwen3-ASR 不可用，正在切换到轻量模型…')
+      }
+    }
+    return startWorker(progress, signal, 'lite')
+  }
+
+  function startWorker(progress, signal, mode) {
     return new Promise((resolve, reject) => {
       const aborted = () => new DOMException('录音已取消', 'AbortError')
       if (signal?.aborted) return reject(aborted())
@@ -568,11 +582,11 @@
         if (data.type === 'progress') progress(data.message)
         if (data.type === 'ready' && !ready) {
           ready = true
-          resolve({ connect, close:abort })
+          resolve({ connect, close:abort, model:mode })
         }
         if (data.type === 'result') timeline?.queue.result(data)
       }
-      worker.postMessage({ type:'prepare' })
+      worker.postMessage({ type:'prepare', mode })
     })
   }
 

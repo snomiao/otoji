@@ -574,13 +574,16 @@
             setMode('starting', '正在准备浏览器模型', detail)
             $('action').textContent = '取消准备'
           }
-          progress('首次使用约需下载 228 MiB，准备完成后再请求麦克风权限。')
+          const lite = $('lite').checked
+          progress(lite ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
-            const prepared = await engine.prepare(progress, s.abort.signal)
+            const prepared = await engine.prepare(progress, s.abort.signal, lite)
             if (s !== current) { prepared.close(); return }
             s.engine = prepared
+            $('model').textContent = prepared.model === 'qwen'
+              ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
             return fail('浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
           }
@@ -697,8 +700,9 @@
     listen(document, 'tab-dictation:stop', () => stop())
     reflectInstallation()
     if (inBrowser) {
-      $('model').textContent = 'SenseVoice Small · 浏览器本地识别'
-      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。首次开启下载约 228 MiB，录音留在浏览器。'
+      $('liteOption').hidden = false
+      $('model').textContent = current?.engine?.model === 'lite' ? 'SenseVoice Small · WebAssembly' : 'Qwen3-ASR 0.6B · WebGPU 优先'
+      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。首次开启下载约 595 MiB，WebGPU 不可用时改用轻量模型。录音留在浏览器。'
       $('vocabulary').hidden = false
       $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看实际采用的词表。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'

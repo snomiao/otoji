@@ -1,5 +1,6 @@
+import { prepareQwen } from './qwen.js'
 // Bundled as an independent module worker in the Otoji web build.
-// The shared provider downloads the model once and runs inference in WASM.
+// Each worker owns only one model for the entire recording session.
 import { warmSenseVoice, sttRecognize } from '../../web/src/providers/stt/sensevoice'
 
 function progress({ stage, received, total }) {
@@ -16,11 +17,13 @@ function progress({ stage, received, total }) {
   lastProgress = message
 }
 
-let lastProgress
+let qwen, lastProgress
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'prepare') {
-      await warmSenseVoice(undefined, progress)
+      if (data.mode === 'qwen') {
+        qwen = await prepareQwen(message => self.postMessage({type:'progress', message}))
+      } else await warmSenseVoice(undefined, progress)
       self.postMessage({ type:'ready' })
     } else if (data.type === 'decode') {
       // Silence around a clipped utterance helps recognize its edge sounds.
@@ -28,7 +31,7 @@ self.onmessage = async ({ data }) => {
       const pad = data.final ? 2560 : 0
       const samples = new Float32Array(data.samples.length + 2 * pad)
       samples.set(data.samples, pad)
-      const { text, event } = await sttRecognize(samples)
+      const { text, event } = qwen ? {text:await qwen(samples)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
       self.postMessage({ type:'result', id:data.id, text:speech ? text.trim() : '' })
     }

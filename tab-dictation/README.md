@@ -6,9 +6,9 @@ Choose a browser-only session or an independent local service. Both offer a Chin
 
 ## Use the browser edition
 
-Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start downloads about 228 MiB of model data and the WebAssembly runtime. The browser caches model data where available. The microphone prompt follows model initialization.
+Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start prefers Qwen3-ASR 0.6B on WebGPU with shader-f16 and Float16Array support (about 595 MiB of model files plus runtime). Select the lightweight option before starting to use SenseVoice Small (about 228 MiB). If Qwen initialization fails, the dashboard closes that worker and tries SenseVoice once. A failed download may therefore consume bandwidth for both. The browser caches model data where available. The microphone prompt follows model initialization.
 
-This edition runs Otoji's SenseVoice recognizer in a browser worker. It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
+Both models run in a browser worker. See the [model selection and local measurements](ASR.md). It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
 
 The independent service below adds Silero voice detection and Qwen3 ASR with per-utterance vocabulary hints. It also works with a private HTTPS host and includes an optional development loader.
 

@@ -135,6 +135,7 @@ test("Vite routes JS, worker and HTML changes through the hot module without ful
     ["../tab-dictation/client.user.js", "client.user.js"],
     ["../tab-dictation/browser/relay.js", "browser/relay.js"],
     ["../tab-dictation/public/polish.js", "public/polish.js"],
+    ["../tab-dictation/browser/qwen.js", "browser/worker.js"],
     ["./src/providers/stt/sensevoice.ts", "browser/worker.js"],
     ["../tab-dictation/public/index.html", "public/index.html"],
   ]) {

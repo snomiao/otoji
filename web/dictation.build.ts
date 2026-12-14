@@ -44,6 +44,8 @@ for (const input of [
   "lib/fbank.ts", "lib/onnx-meta.ts", "lib/backoff.ts", "lib/mic-vad.ts",
 ]) watchFiles.set(normalize(join(web, "src", input)), "browser/worker.js");
 
+watchFiles.set(normalize(join(root, "browser/qwen.js")), "browser/worker.js");
+
 function devDashboard() {
   const html = inject(dashboard(), "<html ", '<html data-dev="true" ');
   // Our middleware returns raw HTML before Vite can transform it.
@@ -107,6 +109,7 @@ function installer(hub: string) {
 async function worker() {
   const result = await build({
     entryPoints: [join(root, "browser/worker.js")],
+    nodePaths: [join(web, "node_modules")],
     bundle: true,
     platform: "browser",
     format: "esm",
