@@ -26,6 +26,174 @@
       '\n请在目标页确认 CAM++ 可用并重新登记。不会自动开麦、传送录音或声纹。'))
       window.open(url.href,'_blank','noopener,noreferrer')
   }
+  // The select remains the runtime's single/auto mode control. Only checked
+  // candidates participate in automatic selection, never the entire inventory.
+  function mountMenu(entry,signal,configure,forget) {
+    const {select,stage}=entry
+    if (!select.showPopover) return
+    const gate=$({wake:'wake-filter',asr:'asr-enabled',speaker:'speaker-filter',polish:'polish-enabled'}[stage])
+    const required=stage==='asr'
+    const make=(tag,cls,text)=>{
+      const node=document.createElement(tag)
+      node.className=cls
+      if(text)node.textContent=text
+      return node
+    }
+    const button=make('button','model-trigger'), panel=make('div','model-menu')
+    const title=make('strong','',select.getAttribute('aria-label'))
+    const hint=make('span','model-help',required?'多选自动 · 至少选一项':'多选自动 · 不选即关闭')
+    if(stage==='polish')hint.textContent='本机多选自动 · 云端需单独授权'
+    const list=make('div','model-list')
+    button.type='button'
+    button.id=select.id+'-trigger'
+    panel.id=select.id+'-menu'
+    panel.popover='auto'
+    panel.setAttribute('role','group')
+    panel.setAttribute('aria-label',title.textContent)
+    panel.setAttribute('data-no-dictation','')
+    panel.setAttribute('data-no-reading','')
+    button.setAttribute('aria-controls',panel.id)
+    button.setAttribute('aria-expanded','false')
+    button.popoverTargetElement=panel
+    panel.append(title,hint,list)
+    select.hidden=true
+    select.after(button,panel)
+    let picked, applying=false
+    const options=()=>[...select.options].filter(o=>o.value!=='auto'&&!o.hidden)
+    const link=value=>stage==='speaker'&&Object.hasOwn(places,value)
+    const cloud=value=>value==='byok'||value==='api'
+    const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)).map(o=>o.value)
+    const selected=()=>select.value==='auto'?picked||defaults():[select.value]
+    const enabled=()=>required||gate.checked
+    const open=()=>panel.matches(':popover-open')
+    const on=(el,type,fn)=>el.addEventListener(type,fn,{signal})
+    function position(){
+      if(!open())return
+      const r=button.getBoundingClientRect()
+      const above=r.top-10, below=innerHeight-r.bottom-10
+      const up=below<Math.min(330,panel.scrollHeight)&&above>below
+      panel.style.maxHeight=Math.max(100,up?above:below)+'px'
+      panel.style.left=Math.max(6,Math.min(r.right-panel.offsetWidth,innerWidth-panel.offsetWidth-6))+'px'
+      panel.style.top=Math.max(5,up?r.top-panel.offsetHeight-4:r.bottom+4)+'px'
+    }
+    function paint(){
+      const values=enabled()?selected():[]
+      const names=values.map(v=>options().find(o=>o.value===v)?.textContent||v)
+      const caption=names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭')
+      if(button.textContent!==caption)button.textContent=caption
+      button.title=names.join('、')||caption
+      button.setAttribute('aria-label',title.textContent+' · '+caption)
+      button.disabled=select.disabled||(!required&&gate.disabled)
+      if(button.disabled&&open())panel.hidePopover()
+      if(!open())return
+      for(const input of list.querySelectorAll('input')){
+        input.checked=values.includes(input.value)
+        input.disabled=!!options().find(o=>o.value===input.value)?.disabled ||
+          required&&input.checked&&values.length===1
+      }
+    }
+    function apply(values){
+      if(!values.length){
+        if(!required&&gate.checked)gate.click()
+        if(entry.config)forget()
+        picked=undefined
+      }else picked=values
+      const mode=values.length===1?values[0]:'auto'
+      if(!values.includes('byok')&&entry.config)forget()
+      applying=true
+      try{
+        select.value=mode
+        select.dispatchEvent(new Event('change',{bubbles:true}))
+        if(values.length&&!enabled()&&!(stage==='polish'&&cloud(mode)))gate.click()
+      }finally{applying=false}
+      paint()
+    }
+    function render(){
+      const focused=document.activeElement?.value
+      list.replaceChildren()
+      for(const o of options()){
+        if(link(o.value)){
+          const go=make('button','model-link',o.textContent)
+          go.type='button'
+          go.addEventListener('click',e=>{
+            if(e.isTrusted&&!select.disabled){panel.hidePopover();openSpeakerSite(o.value)}
+          })
+          list.append(go)
+          continue
+        }
+        const label=make('label','model-option')
+        const input=document.createElement('input')
+        input.type='checkbox'
+        input.value=o.value
+        input.autocomplete='off'
+        label.append(input,make('span','',o.textContent))
+        list.append(label)
+        input.addEventListener('change',e=>{
+          if(!e.isTrusted||o.disabled||select.disabled||button.disabled)return paint()
+          const values=new Set(enabled()?selected():[])
+          if(input.checked){
+            if(stage==='polish'&&cloud(o.value)){
+              // Each cloud provider requires its own explicit consent.
+              panel.hidePopover()
+              apply([o.value])
+              return
+            }
+            if(o.value==='byok'&&!entry.config){
+              panel.hidePopover()
+              configure(entry,values.size>0,()=>apply([...values,'byok']))
+              paint()
+              return
+            }
+            if(stage==='polish')for(const v of values)if(cloud(v))values.delete(v)
+            values.add(o.value)
+          }else values.delete(o.value)
+          if(required&&!values.size)return paint()
+          apply([...values])
+        })
+      }
+      paint()
+      position()
+      const target=[...list.querySelectorAll('input:not(:disabled)')].find(el=>el.value===focused)
+      target?.focus({preventScroll:true})
+    }
+    entry.allowed=()=>select.value==='auto'?picked:undefined
+    entry.sync=paint
+    entry.resetMenu=()=>{picked=undefined;paint()}
+    on(select,'change',()=>{if(!applying)picked=undefined;paint()})
+    on(document,'change',e=>{
+      if(e.target===gate||e.target===select)queueMicrotask(paint)
+    })
+    on(panel,'toggle',()=>{
+      button.setAttribute('aria-expanded',String(open()))
+      if(open()){
+        render()
+        if(stage==='polish')select.dispatchEvent(new Event('focus'))
+      }
+    })
+    on(button,'keydown',e=>{
+      if(e.key!=='ArrowDown')return
+      e.preventDefault()
+      if(!open())panel.showPopover()
+      render()
+      list.querySelector('input:enabled')?.focus()
+    })
+    on(panel,'keydown',e=>{
+      if(!['ArrowDown','ArrowUp'].includes(e.key))return
+      e.preventDefault()
+      const fields=[...list.querySelectorAll('input:enabled,button:enabled')]
+      const index=fields.indexOf(document.activeElement)
+      fields[(index+(e.key==='ArrowDown'?1:-1)+fields.length)%fields.length]?.focus()
+    })
+    on(window,'resize',position)
+    document.addEventListener('scroll',e=>{
+      if(open()&&!panel.contains(e.target))position()
+    },{capture:true,signal})
+    const observer=new MutationObserver(()=>open()?render():paint())
+    observer.observe(select,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled']})
+    observer.observe(gate,{attributes:true,attributeFilter:['disabled']})
+    signal.addEventListener('abort',()=>{observer.disconnect();button.remove();panel.remove();select.hidden=false},{once:true})
+    paint()
+  }
   let decorate
   function mount(signal,changed) {
     const on=(el,event,fn,options)=>el.addEventListener(event,fn,{...options,signal})
@@ -43,9 +211,9 @@
       configuring=null
       if(modal.open)modal.close()
     }
-    function configure(entry,auto) {
+    function configure(entry,auto,accept) {
       reset()
-      configuring={entry,auto}
+      configuring={entry,auto,accept}
       const [title,warning]=info[entry.stage]
       $('provider-title').textContent=title+' · 自带密钥'
       $('provider-warning').textContent=warning+(!browser?' 私网版仅允许 *.workers.dev。':'')
@@ -55,7 +223,7 @@
     on($('provider-cancel'),'click',reset)
     on($('provider-apply'),'click',event=>{
       if(!event.isTrusted || !modal.open || !configuring)return
-      const {entry,auto}=configuring
+      const {entry,auto,accept}=configuring
       const endpoint=$('provider-url').value.trim(),token=$('provider-key').value.trim(),model=$('provider-model').value.trim()
       let url
       try {url=new URL(endpoint)} catch {}
@@ -69,10 +237,10 @@
         return
       }
       entry.config={endpoint:url.href,token,model}
-      entry.api.checked=true
       entry.select.value=auto?'auto':'byok'
       entry.consent.textContent='已授权 '+url.hostname+' · '+model
       reset()
+      if(accept)return accept()
       entry.select.dispatchEvent(new Event('change',{bubbles:true}))
     })
     const option=(select,value,text,disabled=false)=>{
@@ -81,22 +249,10 @@
       o.dataset.added='1'
       select.add(o)
     }
-    function checkbox(row,id,text,checked=false,disabled=false) {
-      const label=document.createElement('label'), input=document.createElement('input')
-      input.type='checkbox'
-      input.autocomplete='off'
-      input.id=id
-      input.checked=checked
-      input.disabled=disabled
-      label.append(input,text)
-      row.append(label)
-      return input
-    }
     decorate=(select,stage)=>{
       if(!select?.options)return
       const local=stage==='wake'||browser && stage!=='polish'
       const device=stage==='speaker'?currentPlace:local || browser?'浏览器':location.hostname.split('.')[0]
-      const available=stage!=='polish'||!browser
       const apiAvailable=browser || stage==='wake' || stage==='polish'
       const previous=select.value
       for(const o of [...select.options]){
@@ -117,46 +273,24 @@
       }
       select.value=previous
       if(entries.has(stage)){entries.get(stage).update();return}
-      const row=document.createElement('div')
-      row.className='location-options'
-      row.id=stage+'-locations'
-      row.setAttribute('role','group')
-      row.setAttribute('aria-label','自动选择范围')
-      const native=checkbox(row,stage+'-native',device,available,!available)
-      if(stage!=='speaker' && !local && !browser)checkbox(row,stage+'-browser','浏览器',false,true)
-      const api=checkbox(row,stage+'-api','API · BYOK',false,!apiAvailable)
-      if(stage!=='speaker')for(const [key,name] of [['app','本机 App'],['server','远端服务']])
-        checkbox(row,stage+'-'+key,name+'（即将推出）',false,true)
       const consent=document.createElement('small')
       consent.className='provider-status'
       const insert=stage==='speaker'?$('speaker-record'):select
-      insert.after(row,consent)
-      const entry={select,stage,native,api,consent,previous}
+      insert.after(consent)
+      const entry={select,stage,consent,previous}
       entries.set(stage,entry)
-      signal.addEventListener('abort',()=>{row.remove();consent.remove();entry.config=null},{once:true})
+      signal.addEventListener('abort',()=>{consent.remove();entry.config=null},{once:true})
       const update=entry.update=()=>{
-        row.hidden=select.value!=='auto'
+        entry.sync?.()
         consent.hidden=!entry.config
         entry.previous=select.value
       }
       const forget=entry.forget=()=>{
         entry.config=null
-        api.checked=false
         consent.textContent=''
-        if(available)native.checked=true
+        consent.hidden=true
       }
-      on(native,'change',()=>{
-        if(!native.checked && !api.checked)native.checked=true
-        changed()
-      })
-      on(api,'change',event=>{
-        if(!event.isTrusted || !api.checked){forget();changed();return}
-        api.checked=false
-        if(stage==='polish'){
-          select.value='byok'
-          select.dispatchEvent(new Event('change',{bubbles:true}))
-        } else configure(entry,true)
-      })
+      mountMenu(entry,signal,configure,forget)
       on(select,'change',event=>{
         if(stage==='speaker' && Object.hasOwn(places,select.value)){
           const target=select.value
@@ -181,19 +315,18 @@
     const config=key=>entries.get(key)?.config
     const apiOnly=key=>{
       const item=entries.get(key)
-      return !!item?.config && (item.select.value==='byok'||item.select.value==='auto'&&!item.native.checked)
+      return !!item?.config && (item.select.value==='byok'||item.select.value==='auto'&&item.allowed?.()?.every(v=>v==='byok'))
     }
     const active=busy=>{
       for(const [name,item] of entries) {
         if(name==='polish')continue
-        item.native.disabled=busy
-        item.api.disabled=busy||(!browser && name!=='wake')
         if(name==='wake')item.select.disabled=busy
         if(name==='asr'){
           item.select.disabled=busy && !!item.config
           for(const o of item.select.options)if(o.value==='byok')o.disabled=busy||!browser
         }
         if(!busy){
+          if(item.config)item.resetMenu?.()
           item.forget()
           if(item.select.value==='byok')item.select.value='auto'
           item.update()
@@ -202,7 +335,7 @@
       if(!busy)reset()
     }
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
-    return {config,apiOnly,active,refresh(){for(const e of entries.values())e.update()}}
+    return {config,apiOnly,active,allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
   window.TabDictationLocations={mount,decorate(...args){decorate?.(...args)}}
 })()
