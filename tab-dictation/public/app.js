@@ -1291,13 +1291,13 @@
     // suggestion-only polish) must not overwrite the user's preferences.
     function routeSetting(field) {
       try {
-        const saved=localStorage.getItem('otoji.route.'+field.id)
+        const saved=localStorage.getItem('otoji.route.'+(field.id==='local-polish'?'timed-send':field.id))
         if (saved==='on' || saved==='off') return saved==='on'
       } catch {}
       return field.defaultChecked
     }
     function saveRoute(field) {
-      try { localStorage.setItem('otoji.route.'+field.id,field.checked?'on':'off') } catch {}
+      try { localStorage.setItem('otoji.route.'+(field.id==='local-polish'?'timed-send':field.id),field.checked?'on':'off') } catch {}
     }
     for (const field of [commands,named,echoCommand,speakCommand,namedSend]) if (field) {
       field.checked=routeSetting(field)
@@ -1383,7 +1383,7 @@
           $('send-phrase-note').textContent='请至少输入 4 个字，已保留原口令'
           return
         }
-        $('send-phrase-note').textContent='句末说出口令可跳过倒计时'
+        $('send-phrase-note').textContent='句末说出口令即可发送，口令不会写入'
         phraseField.value=sendPhrase=next
         try{localStorage.setItem('otoji.sendPhrase',next)}catch{}
         if(current?.key)announce(current.key)
@@ -1401,6 +1401,14 @@
         delay.value=String(sendDelay())
         try { localStorage.setItem('otoji.sendDelayMs',delay.value) } catch {}
         if (current?.key) announce(current.key)
+      })
+    }
+    const phrase = $('phrase-send')
+    if (phrase) {
+      phrase.checked = routeSetting(phrase)
+      listen(phrase,'change',()=>{
+        saveRoute(phrase)
+        if(current?.key) announce(current.key)
       })
     }
     const local = $('local-polish')
@@ -1467,7 +1475,7 @@
     })
     function sendMode() {
       if (!writing() || suggestionsOnly()) return ''
-      return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
+      return polish?.isEnabled?.() ? 'cloud' : (local?.checked || phrase?.checked) ? 'local' : ''
     }
     let activation
     function showActivePage(snapshot) {
@@ -1498,7 +1506,9 @@
       if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:current?.choice==='browser-lite',
-          sendPhrase, focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
+          sendPhrase:phrase?.checked ? sendPhrase : '',
+          phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
+          focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
           sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
@@ -1661,7 +1671,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.21', latestLoader = '1.4.2'
+    const latestClient = '1.19.22', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

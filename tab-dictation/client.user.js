@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.21
+// @version      1.19.22
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -124,10 +124,11 @@
     const same = status.key && status.key === previous?.key
     const since = same ? (enabled && previous.autoInput === false ? status.at : previous.inputSince || 0) : 0
     const ordinary = enabled && (!status.wake || status.ordinary === true)
-    const focusSend = ordinary && status.focusSend === true
-    const focusSince = focusSend && same && previous.focusSend && previous.sendMode === status.sendMode
+    const phraseOnly = ordinary && status.phraseSend === true && status.focusSend !== true
+    const focusSend = ordinary && (status.focusSend === true || phraseOnly)
+    const focusSince = focusSend && same && previous.focusSend && !!previous.phraseOnly === phraseOnly && previous.sendPhrase === status.sendPhrase && previous.sendMode === status.sendMode
       ? previous.focusSince : focusSend ? status.at : 0
-    return {ordinary, autoInput:enabled, inputSince:since, autoSend:enabled && status.autoSend === true, focusSend, focusSince,
+    return {ordinary, autoInput:enabled, inputSince:since, autoSend:enabled && status.autoSend === true, phraseOnly, focusSend, focusSince,
       nameStyle:['kana','en'].includes(status.nameStyle) ? status.nameStyle : 'zh',
       autoNames:enabled && status.autoNames === true, wake:enabled && status.wake === true, wakeSend:enabled && status.wake === true && status.wakeSend === true}
   }
@@ -674,7 +675,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.21'
+      document.documentElement.dataset.tabDictationVersion = '1.19.22'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -1035,7 +1036,7 @@
     const state = GM_getValue(STATE,null)
     if (!inputAllowed(state) || state.focusSend !== true || (state.wake && !state.ordinary) || state.sendMode !== sendMode) return
     const button = sendControl(el,false,true)
-    if (button) return {button,since:state.focusSince,phrase:state.sendPhrase}
+    if (button) return {button,since:state.focusSince,phraseOnly:state.phraseOnly,phrase:state.sendPhrase}
   }
 
   function newGroup(el) {
@@ -2643,8 +2644,8 @@ SOFTWARE.
       l.confirmReading?.()
       l.confirmReading = null
       receipt(l,'sent')
-      l.index++
-      l.ready.shift()
+      l.index+=l.batch
+      l.ready.splice(0,l.batch)
       if(l.marker){l.marker=false;l.ready.shift();l.index++}
       l.waiting = 0
       l.busy = l.clicked = false
@@ -2686,7 +2687,7 @@ SOFTWARE.
     const g = slice.group
     const skip = unsentOffset(slice.text,l.consumed)
     const explicit=withoutPhrase(reply.raw,l)!==reply.raw
-    const marker=l.ready?.[1]
+    const marker=!reply.batch && l.ready?.[1]
     const separate=!!marker && withoutPhrase(marker.raw,l)===''
     if(explicit){
       const text=withoutPhrase(reply.text,l)
@@ -2743,6 +2744,7 @@ SOFTWARE.
         end+=marker.raw.length
         l.marker=true
       }
+      l.batch=reply.batch || 1
       completeSend(slice,l,end)
     }
   }
@@ -2769,7 +2771,7 @@ SOFTWARE.
       if (!slice.text.startsWith(l.consumed)) return stopLock(l,'识别结果已变化，已停止自动发送')
       for (const item of l.ready) {
         if (cursor && slice.text[cursor] === ' ') cursor++
-        if (!slice.text.startsWith(item.raw,cursor) || Math.abs(now()-item.at) > 30000)
+        if (!slice.text.startsWith(item.raw,cursor) || (!l.phraseOnly && Math.abs(now()-item.at) > 30000))
           return stopLock(l,'润稿已过期或内容已变化，保留草稿')
         cursor += item.raw.length
       }
@@ -2778,7 +2780,16 @@ SOFTWARE.
       const name = envelope(l.nonce,index)
       const packet = index==null ? null : GM_getValue(name,null)
       if (cursor === slice.text.length) {
-        if (!packet && l.ready.length) preview(slice,l,l.ready[0])
+        if (packet || !l.ready.length) return
+        if (!l.phraseOnly) return preview(slice,l,l.ready[0])
+        // A phrase authorizes the complete verified draft, never a timed prefix.
+        l.waiting=0
+        const last=l.ready.at(-1)
+        const raw=slice.text.slice(unsentOffset(slice.text,l.consumed))
+        if (!l.phrase || withoutPhrase(last.raw,l)===last.raw || !withoutPhrase(raw,l)) return
+        if (withoutPhrase(raw,l)===raw) return
+        const text=l.ready.map(item=>item.text).join(' ')
+        preview(slice,l,{...last,raw,text,batch:l.ready.length})
         return
       }
       if (!packet) return

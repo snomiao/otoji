@@ -124,7 +124,7 @@ Use the microphone page to choose the scope before double-clicking an empty inpu
 | 3 | Accept speech while a tab using this userscript profile reports focus. |
 | 4 | Accept speech even when the browser is in the background. |
 
-Levels 3 and 4 use the **自动发送** checkbox. Background throttling or a suspended tab can interrupt capture. Changing scope starts a new interval. Existing drafts require manual review.
+Levels 3 and 4 use the **延时发送** checkbox. Background throttling or a suspended tab can interrupt capture. Changing scope starts a new interval. Existing drafts require manual review.
 
 **网页朗读** queues updates on the microphone page using installed local voices. Choose a region in the userscript menu or save an exact origin and CSS selector. Initial text is optional for saved rules. Stop the microphone to clear playback. Browser echo cancellation depends on the device, so use headphones when needed.
 
@@ -156,7 +156,7 @@ Update both the production script and the Dev loader to enable automatic handoff
 
 ## Lock a chat editor for automatic sending
 
-Automatic sending starts enabled on new profiles. Turn it off to keep drafts for review. A dashboard by itself cannot arm a target. Install client 1.13.0 or newer and turn on the microphone. Manage **自动发送** on the microphone page. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
+Focused input and phrase sending start enabled. Say 立即发送 at the end of a draft to send it. Timed sending requires a separate opt-in. A dashboard by itself cannot arm a target. Install client 1.19.22 or newer and turn on the microphone. Manage **延时发送** on the microphone page. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
 1. Double-click an empty input to pin the destination. Double-clicking text still selects words. Without a provider the pin only writes drafts. For the keyboard shortcut, focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
 2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It waits for 1.5 seconds of inactivity by default, adjustable from 0.5 to 5 seconds. New speech, edits or a pending revision interrupt the countdown. The script keeps the sentences in order.
