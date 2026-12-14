@@ -82,7 +82,7 @@
     return ''
   }
 
-  function conversations(endpoint, token, report, onPolish, localRequest) {
+  function conversations(endpoint, token, report, onPolish, localRequest, {model='auto',includeContext=true}={}) {
     const offline = typeof localRequest === 'function'
     const pages = new Map()
     const seen = new Map()
@@ -133,7 +133,7 @@
       // or cancelled request breaks the chain of comparable completions.
       const plan = historyPlan(page)
       page.completedAt = null
-      const history = page.history = page.history.slice(-plan.limit)
+      const history = page.history = includeContext ? page.history.slice(-plan.limit) : []
       let body = JSON.stringify({text, context, history})
       const bytes = new TextEncoder()
       while (history.length && bytes.encode(body).length > 32768) {
@@ -155,7 +155,7 @@
         if (offline) {
           // Use only the already authorized microphone connection. Never
           // forward local failures, context or credentials to a cloud provider.
-          result = await localRequest(JSON.parse(body), controller.signal)
+          result = await localRequest({...JSON.parse(body),model,includeContext,origin:job.trace.origin}, controller.signal)
           if (result?.error) {
             finish({note:result.error === 'memory' ? '内存不足，已跳过本机润稿并保留原句' :
               result.error === 'busy' ? '本机润稿繁忙，已保留原句' : '本机润稿不可用，请检查 Ollama 和已安装的 Qwen 模型'})
@@ -186,7 +186,7 @@
         if (offline && typeof result.model === 'string' && /^[\p{L}\p{N}._:/ +()-]{1,96}$/u.test(result.model))
           job.trace.provider = '本机 · ' + result.model
         const cacheInfo = offline ? '' : recordUsage(page,plan,history.length,result.usage)
-        history.push({user:text, assistant:edit})
+        if (includeContext) history.push({user:text, assistant:edit})
         if (history.length > 6) history.shift()
         finish({text:edit,cacheInfo})
       } catch {
@@ -229,7 +229,7 @@
       pages.delete(name)
       pages.set(name,page)
       seen.set(key,count)
-      const context = publicTerms(msg.context)
+      const context = includeContext ? publicTerms(msg.context) : []
       for (let i=offset; i<count && open; i++) {
         const job = item(i)
         Object.assign(job.trace,{conversation:page.conversation,turn:++page.turn,
@@ -260,7 +260,7 @@
     return {update,close}
   }
 
-  function mount({root,send,state,onPolish,localRequest}) {
+  function mount({root,send,state,onPolish,localRequest,localModels}) {
     const available = typeof localRequest === 'function' && document.documentElement?.dataset?.browser !== 'true'
     const lifetime = new AbortController()
     const slots = new Map()
@@ -280,9 +280,73 @@
     const marker = build('span',document.querySelector('header .local'),'polish-live','云端润稿已开启')
     marker.hidden = true
     let offlineToggle, offline = false
+    const field = id => document.getElementById?.(id)
+    const picker = field('polish-picker'), model = field('polish-model')
+    const context = field('polish-context'), reload = field('polish-refresh')
+    const modelInfo = field('polish-model-info'), localStatus = field('polish-local-status')
+    let selected = 'auto', includeContext = state.includeContext !== false
+    let installed = new Set()
+    function describeModels() {
+      modelInfo.textContent = selected !== 'auto'
+        ? installed.has(selected) ? '使用所选本机模型。' : '所选模型不可用，请重新选择。'
+        : installed.size ? '自动模式按可用内存选择已安装的模型。' : '未找到可用模型，请先在本机安装 Qwen。'
+    }
+    async function refreshModels() {
+      if (!model || typeof localModels !== 'function' || reload.disabled) return
+      reload.disabled = true
+      modelInfo.textContent = '正在查询本机模型…'
+      try {
+        const models = await localModels()
+        if (lifetime.signal.aborted) return
+        if (!Array.isArray(models)) throw new Error('Invalid inventory')
+        installed = new Set()
+        model.replaceChildren()
+        build('option',model,'','自动 · 本机 Qwen').value = 'auto'
+        for (const item of models) {
+          const {name,size} = item || {}
+          if (typeof name !== 'string' || !/^qwen[\w.:-]{1,90}$/i.test(name) ||
+              !Number.isSafeInteger(size) || size <= 0 || installed.has(name)) continue
+          installed.add(name)
+          const label = name + ' · ' + (size / 1073741824).toFixed(1) + ' GiB'
+          build('option',model,'',label).value = name
+        }
+        // Do not silently substitute a different model if an installed tag disappears.
+        if (selected !== 'auto' && !installed.has(selected)) {
+          build('option',model,'',selected + ' · 不可用').value = selected
+        }
+        describeModels()
+        model.value = selected
+      } catch {
+        if (!lifetime.signal.aborted) modelInfo.textContent = '未能获取本机模型，请稍后刷新。'
+      } finally {
+        if (!lifetime.signal.aborted) reload.disabled = false
+      }
+    }
+    if (picker) picker.hidden = !available
+    if (available && picker) {
+      model.value = selected
+      context.checked = includeContext
+      model.addEventListener('change',() => {
+        if (model.value !== 'auto' && !installed.has(model.value)) {
+          model.value = selected
+          return
+        }
+        selected = model.value
+        describeModels()
+        if (offline) restartLocal()
+      },{signal:lifetime.signal})
+      context.addEventListener('change',() => {
+        state.includeContext = includeContext = context.checked
+        if (offline) restartLocal()
+      },{signal:lifetime.signal})
+      reload.disabled = false
+      reload.hidden = typeof localModels !== 'function'
+      reload.addEventListener('click',refreshModels,{signal:lifetime.signal})
+      void refreshModels()
+    }
     if (available) {
-      build('p',form,'polish-info','本机 Qwen 按可用内存自动选择模型。仅用已写入的定稿、最多 16 个可见词和同源最近 2 轮对话。仅显示建议，不回写、不自动发送、不转到云端。')
-      offlineToggle = build('button',build('div',form,'polish-fields'),'','开启本机润稿')
+      build('p',form,'polish-info','在模型设置中选择本机 Qwen 并开启润稿。只为已写入的定稿提供建议，不回写、不自动发送、不转到云端。')
+      offlineToggle = build('button',field('polish-local-controls') || build('div',form,'polish-fields'),'','开启本机润稿')
       offlineToggle.id = 'polish-offline-toggle'
       offlineToggle.type = 'button'
       build('h3',form,'polish-info','云端 · DeepSeek')
@@ -393,7 +457,17 @@
         for (const node of section.querySelectorAll('.polish-trace[open]')) node.ontoggle?.()
     }
 
+    function route(modelName) {
+      const path = field('polish-path')
+      if (!path) return
+      const device = field('asr-location')?.textContent.trim() || '本机'
+      path.textContent = offline
+        ? device + ' 润稿 · ' + (modelName || (selected === 'auto' ? 'Qwen 自动' : selected)) + '（仅建议）'
+        : agent ? '云端 Worker 润稿 · DeepSeek V4.1 Flash' : '未开启润稿'
+    }
     function report(key,index,result) {
+      if (offline && result.trace?.provider?.startsWith('本机 · '))
+        route(result.trace.provider.slice(5))
       if (!entries.has(key)) entries.set(key,new Map())
       entries.get(key).set(index,result)
       const section = slots.get(key)
@@ -402,11 +476,14 @@
     }
 
     function reflect() {
+      route()
       const active = !!agent
       marker.hidden = !active
       marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
       status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · 按来源共享' : '已关闭'
       if (offlineToggle) {
+        if (localStatus) localStatus.textContent = offline ? '已开启 · 仅建议，不发送' :
+          active ? '请先关闭云端润稿。' : '未开启 · 只提供建议，不发送'
         offlineToggle.disabled = active && !offline
         offlineToggle.textContent = offline ? '关闭本机润稿' : '开启本机润稿'
         offlineToggle.setAttribute('aria-pressed',String(offline))
@@ -430,8 +507,14 @@
     }
 
     const createAgent = () => offline
-      ? conversations('', '', report, undefined, localRequest)
+      ? conversations('', '', report, undefined, localRequest,{model:selected,includeContext})
       : conversations(endpoint, token, report, onPolish)
+
+    function restartLocal() {
+      clearPending()
+      agent = createAgent()
+      reflect()
+    }
 
     offlineToggle?.addEventListener('click',event => {
       if (!event.isTrusted || (agent && !offline)) return
@@ -500,6 +583,7 @@
         disable()
         lifetime.abort()
         marker.remove()
+        offlineToggle?.remove()
         slots.clear()
       }
     }

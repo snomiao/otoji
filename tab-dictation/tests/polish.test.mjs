@@ -535,8 +535,10 @@ function dashboardUI() {
       this[type] = (isTrusted = true) => { if (!signal.aborted) listener({ isTrusted }) }
     },
   })
+  for (const id of ['polish-picker','polish-model','polish-refresh','polish-model-info','polish-context',
+    'polish-local-controls','polish-local-status']) byId.set(id,node())
   const ui = {
-    root: node(), state: {}, document: { createElement: node, querySelector: node },
+    root: node(), state: {}, document: { createElement: node, querySelector: node, getElementById:id=>byId.get(id) },
     send(value) { sent.push({ ...value }) },
   }
   return { ui, byId, sent, rendered, node }
@@ -567,7 +569,7 @@ test('local suggestions need a supported private server, trusted opt-in and a re
   dashboard.update(log('hello'), node(), 'first')
   await flush()
   assert.equal(requests.length, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), { text:'hello', context:['Otoji'], history:[] })
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].body)), { text:'hello', context:['Otoji'], history:[], model:'auto', includeContext:true, origin:'' })
   requests[0].resolve({text:'Hello.', model:'Qwen3-0.6B'})
   await flush()
   assert.ok(rendered.some(el => el.textContent === '本机 · Qwen3-0.6B 建议'))
@@ -594,11 +596,73 @@ test('local suggestions need a supported private server, trusted opt-in and a re
   assert.ok(!rendered.some(el => el.textContent === 'Late.'))
 })
 
+test('installed model selection is local, opt-in and never exports disabled context', async () => {
+  const {ui,byId,node,rendered,sent} = dashboardUI()
+  const requests = []
+  const tag = 'qwen3.5:2b'
+  let models = [{name:tag,size:2**31},{name:'other',size:2**31},{name:'qwen<script>',size:42}]
+  ui.localModels = async () => models
+  ui.localRequest = async (body,signal) => {
+    requests.push({body,signal})
+    return {text:'Hello.',model:tag}
+  }
+  const dashboard = session(null,ui)
+  const model = byId.get('polish-model'), context = byId.get('polish-context')
+  assert.equal(byId.get('polish-picker').hidden,false)
+  assert.equal(context.checked,true)
+  await flush()
+  assert.equal(model.value,'auto')
+  assert.ok(rendered.some(child => child.textContent === tag + ' · 2.0 GiB'))
+  assert.ok(!rendered.some(child => child.value === 'other' || child.value === 'qwen<script>'))
+  model.value = 'uninstalled'
+  model.change()
+  assert.equal(model.value,'auto')
+  model.value = tag
+  model.change()
+  assert.equal(dashboard.isEnabled(),false)
+  assert.equal(requests.length,0)
+  assert.equal(sent.length,0)
+  dashboard.ready()
+  byId.get('polish-offline-toggle').click()
+  const origin = 'https://private.example:8443'
+  dashboard.update(log('hello',{origin}),node(),'one')
+  await flush()
+  assert.equal(requests[0].body.model,tag)
+  assert.equal(requests[0].body.origin,origin)
+  assert.equal(requests[0].body.includeContext,true)
+  context.checked = false
+  context.change()
+  for (const key of ['two','three']) {
+    dashboard.update(log('hello',{origin:'https://different.example'}),node(),key)
+    await flush()
+    const {body} = requests.at(-1)
+    assert.equal(body.includeContext,false)
+    assert.equal(body.origin,'')
+    assert.equal(body.context.length,0)
+    assert.equal(body.history.length,0)
+  }
+  assert.equal(requests.length,3)
+  models = []
+  byId.get('polish-refresh').click()
+  await flush()
+  assert.equal(model.value,tag)
+  assert.match(byId.get('polish-model-info').textContent,/不可用/)
+  model.value = 'auto'
+  model.change()
+  dashboard.update(log('hello',{origin}),node(),'four')
+  await flush()
+  assert.equal(requests[3].body.model,'auto')
+  assert.equal(dashboard.calls.length,0)
+  assert.equal(dashboard.events.length,0)
+  dashboard.dispose()
+})
+
 test('browser mode hides the local provider even with a transport', () => {
   const { ui, byId } = dashboardUI()
   ui.document.documentElement = { dataset:{browser:'true'} }
-  ui.localRequest = () => assert.fail()
+  ui.localRequest = ui.localModels = () => assert.fail()
   session(null, ui)
+  assert.equal(byId.get('polish-picker').hidden,true)
   assert.equal(byId.has('polish-offline-toggle'), false)
 })
 

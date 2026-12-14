@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from offline_polish import MIB, MODELS, suggest
+from offline_polish import MIB, MODELS, available_models, suggest
 
 BODY = {"text": "你好", "context": ["你好"], "history": [{"user": "go", "assistant": "Go."}]}
 BIG, SMALL = "qwen3.5:4b", "qwen3.5:2b"
@@ -95,3 +95,46 @@ class LocalTests(unittest.TestCase):
                      {**BODY, "history": [{"instruction": "untrusted"}]}, {**BODY, "context": [42]}]:
             self.assertEqual(suggest(body, sample), {"error": "unavailable"})
         self.conn.assert_not_called()
+
+    def test_model_listing_only_reads_valid_installed_tags(self):
+        self.responses = [{"models": [tag(SMALL, 1300), tag(BIG), tag(SMALL, 1300), None,
+                                      {**tag("qwen3:4b"), "cloud": True},
+                                      {**tag("qwen3:1.7b"), "digest": 42},
+                                      {**tag("qwen3:0.6b"), "model": "other"},
+                                      {**tag(BIG), "name": "qwen3.5:latest"}]}]
+        self.assertEqual(available_models(), [{"name": BIG, "size": 2600*MIB},
+                                              {"name": SMALL, "size": 1300*MIB}])
+        self.assertEqual([c.args[:2] for c in self.calls], [("GET", "/api/tags")])
+        self.conn.return_value.getresponse.side_effect = TimeoutError()
+        self.assertEqual(available_models(), [])
+
+    def test_explicit_model_never_falls_back(self):
+        tags = {"models": [tag(BIG), tag(SMALL, 1300)]}
+        self.responses = [tags, {"models": [tag(SMALL)]}, tags, info(SMALL), chat(SMALL)]
+        self.assertEqual(suggest({**BODY, "model": BIG}, lambda: (4500*MIB, 5000*MIB, None)),
+                         {"error": "memory"})
+        self.assertEqual(suggest({**BODY, "model": BIG}, sample), {"error": "unavailable"})
+        self.assertEqual(suggest({**BODY, "model": SMALL}, sample)["model"], SMALL)
+        self.assertEqual([json.loads(c.args[2])["model"] for c in self.calls if c.args[0] == "POST"],
+                         [SMALL, SMALL])
+
+    def test_recent_and_context_are_bounded_without_mutating_input(self):
+        for extra in [{"model": "qwen3:cloud"}, {"model": None}, {"recent": ["x"]*5},
+                      {"recent": ["x"*257]}, {"recent": "x"}, {"context": ["x"]*33}]:
+            self.assertEqual(suggest({**BODY, **extra}, sample), {"error": "unavailable"})
+        self.conn.assert_not_called()
+        for size in [1, 32]:
+            self.responses = [{"models": [tag(BIG)]}, info(BIG), chat(BIG)]
+            body = {**BODY, "model": "auto", "context": ["词"*size]*32,
+                    "recent": [str(i)+"页"*(size*7) for i in range(4)]}
+            self.assertEqual(suggest(body, sample)["model"], BIG)
+            content = json.loads(self.calls[-1].args[2])["messages"][1]["content"]
+            request = json.loads(content)
+            self.assertLessEqual(len(content.encode()), 2700)
+            self.assertEqual(request["text"], BODY["text"])
+            self.assertEqual(request["recent"][-1], body["recent"][-1])
+            self.assertEqual(len(body["context"]), 32)
+            self.assertEqual(len(body["recent"]), 4)
+            if size == 1:
+                self.assertEqual(request["context"], body["context"])
+                self.assertEqual(request["recent"], body["recent"])
