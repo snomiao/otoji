@@ -26,15 +26,21 @@ function dashboard() {
   const version = source("client.user.js").match(/^\/\/ @version\s+([\d.]+)/m)?.[1];
   const app = '<script defer src="./app.js"></script>';
   const html = inject(source("public/index.html"), "<html ", '<html data-browser="true" data-version="' + version + '" data-updated-at="' + updatedAt + '" ');
-  return inject(html, app, `<script defer src="./engine.js"></script>\n  ${app}`);
+  const linked = inject(html, "</header>", '  <a class="graph-link" href="/graph/">Graph</a>\n  </header>');
+  return inject(linked, app, `<script defer src="./engine.js"></script>\n  ${app}`);
 }
+
+function home(html: string) {
+  return inject(html, "<head>", '<head>\n  <base href="/dictation/">\n  <script src="/graph/legacy.js"></script>');
+}
+const browserHome = "|| (location.origin + '/dictation' === HUB && ['/', '/index.html'].includes(location.pathname))";
 
 const normalize = (file: string) => resolve(file).replaceAll("\\", "/");
 const web = fileURLToPath(new URL("./", import.meta.url));
 const bridge = normalize(join(web, "dictation.hot.js"));
 const watchFiles = new Map<string, string>();
 for (const name of [
-  "client.user.js", "loader.js", "edition.js", "wake-client.js", "reading-client.js", "public/identity.js", "common-words.bloom",
+  "client.user.js", "loader.js", "edition.js", "wake-client.js", "reading-client.js", "public/identity.js", "public/locations.js", "public/latency.js", "public/speaker-api.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js", "browser/speaker-worker.ts",
   "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/screen.js", "public/screen.css", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
@@ -72,7 +78,7 @@ function devDashboard(dev: ReturnType<typeof revisions>) {
 }
 
 function devLoader(hub: string) {
-  const loader = inject(inject(source("loader.js"), "/*__TD_EDITION__*/", source("edition.js")), "__TAB_DICTATION_BASE__", hub);
+  const loader = inject(inject(inject(source("loader.js"), "/*__browser_home__*/", browserHome.replace("HUB", "base")), "/*__TD_EDITION__*/", source("edition.js")), "__TAB_DICTATION_BASE__", hub);
   const version = JSON.parse(source("package.json")).version;
   if (!/^\d+(?:\.\d+){1,3}$/.test(version)) throw new Error("Invalid dictation loader version");
   return `// ==UserScript==
@@ -111,7 +117,7 @@ function installer(hub: string) {
   }
   const filter = readFileSync(join(root, "common-words.bloom"));
   if (filter.length !== 256 * 1024) throw new Error("Invalid dictation word filter");
-  let client = source("client.user.js");
+  let client = inject(source("client.user.js"), "/*__browser_home__*/", browserHome);
   client = inject(client, "/*__edition__*/", source("edition.js"));
   client = inject(client, "/*__badge-panel__*/", source("badge-panel.js"));
   client = inject(client, "/*__badge-data__*/", source("badge-data.js"));
@@ -152,6 +158,8 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "install.js": () => source("public/install.js"),
   "icon-192.png": () => readFileSync(join(root, "public/icon-192.png")),
   "icon-512.png": () => readFileSync(join(root, "public/icon-512.png")),
+  "latency.js": () => source("public/latency.js"),
+  "locations.js": () => source("public/locations.js"),
   "identity.js": () => source("public/identity.js"),
   "app.js": () => source("public/app.js"),
   "polish.js": () => source("public/polish.js"),
@@ -163,6 +171,7 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "style.css": () => source("public/style.css"),
   "engine.js": () => source("browser/engine.js"),
   "worker.js": () => worker("browser/worker.js"),
+  "speaker-api.js": () => source("public/speaker-api.js"),
   "speaker-worker.js": () => worker("browser/speaker-worker.ts"),
   // The single-threaded WASM backend uses the installed runtime's own module.
   // This plugin emits it after the main app drops its oversized GPU backend.
@@ -187,7 +196,8 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
       res.writeHead(301, { Location: "/dictation/" + url.slice(path.length) });
       return res.end();
     }
-    if (!path.startsWith("/dictation/")) return next();
+    const rootPage = path === "/" || path === "/index.html";
+    if (!rootPage && !path.startsWith("/dictation/")) return next();
     const file = path.slice("/dictation/".length) || "index.html";
     const devLoaderRequest = !preview && file === "tab-dictation.dev.user.js";
     const devAsset = dev && (file === "dictation.hot.js" || file === "revisions.json");
@@ -209,7 +219,7 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
       else if (devLoaderRequest) body = devLoader(hub);
       else if (file === "dictation.hot.js") body = readFileSync(bridge, "utf8");
       else if (file === "revisions.json") body = JSON.stringify(dev);
-      else if (file === "index.html") body = devDashboard(dev);
+      else if (file === "index.html") body = rootPage ? home(devDashboard(dev)) : devDashboard(dev);
       else body = await assets[file](hub);
       const mime = file.endsWith(".wasm") ? "application/wasm" : file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
         file.endsWith(".webmanifest") ? "application/manifest+json" :
@@ -226,6 +236,7 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
 export const dictationPages: Plugin = {
   name: "dictation-pages",
   async generateBundle() {
+    this.emitFile({ type: "asset", fileName: "index.html", source: home(dashboard()) });
     for (const [name, render] of Object.entries(assets)) {
       this.emitFile({ type: "asset", fileName: "dictation/" + name, source: await render(production) });
     }
