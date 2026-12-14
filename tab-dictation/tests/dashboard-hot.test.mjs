@@ -51,7 +51,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({activity, storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -168,6 +168,7 @@ function fixture({storage, multiSession = false, dev = true, loader = false, bro
     }
   })
 
+  if (activity) context.window.TabDictationReading = {mount:()=>({activity,start(){},stop(){}})}
   if (polish) context.window.TabDictationPolish = module()
   document.head.append = tag => {
     document.head.appendChild(tag)
@@ -228,14 +229,14 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.17\.0/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.17\.1/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.17\.0 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.17\.1 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.17.0'
+  data.tabDictationVersion = '1.17.1'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
   data.tabDictationVersion = '1.18.0'
@@ -253,7 +254,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.17.0'
+  data.tabDictationVersion = '1.17.1'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -922,4 +923,31 @@ test('speaker enrollment blocks commands and extra frames until the private serv
   h.emit('stop')
   assert.equal(check.disabled,false)
   assert.match(h.field('speaker-path').textContent,/待登记/)
+})
+
+test('microphone frames duck queued reading before ASR, tolerate a gap and resume once', async ()=>{
+  const changes=[]
+  const h=fixture({activity:v=>changes.push(v)})
+  await h.start()
+  const feed=(amp,count)=>{
+    for(let n=0;n<count;n++) {
+      const frame=new ArrayBuffer(648)
+      const pcm=new Int16Array(frame,8)
+      for(let i=0;i<320;i++) pcm[i]=Math.sin(i*.1)*amp
+      h.nodes[0].port.onmessage({data:{frame,start:0,peak:.1}})
+    }
+  }
+  feed(75,10)
+  feed(5000,1)
+  feed(0,2)
+  assert.deepEqual(changes,[])
+  feed(1500,2)
+  assert.deepEqual(changes,[true])
+  feed(0,17)
+  feed(1500,4)
+  feed(0,17)
+  assert.deepEqual(changes,[true])
+  feed(0,12)
+  assert.deepEqual(changes,[true,false])
+  h.emit('stop')
 })

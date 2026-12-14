@@ -10,7 +10,7 @@ function fixture(data = {}) {
   let now = 1800000000000
   const document = new EventTarget()
   const timers = new Map()
-  const dataset = {version:'1.17.0',updatedAt:String(now - 30000),...data}
+  const dataset = {version:'1.17.1',updatedAt:String(now - 30000),...data}
   document.documentElement = {dataset}
   document.getElementById = name => name === 'identity' ? document.node : null
   document.node = {}
@@ -33,7 +33,7 @@ function fixture(data = {}) {
 test('identity uses local build time, compact elapsed units and one aligned timer',()=>{
   const {document,timers,tick,fire} = fixture()
   const node = document.node
-  assert.equal(node.textContent,'OTOJI.org v1.17.0 · 30s 前更新')
+  assert.equal(node.textContent,'OTOJI.org v1.17.1 · 30s 前更新')
   assert.equal(node.title,'更新于 ' + new Date(1799999970000).toLocaleString('zh-CN',{hour12:false}))
   tick(30000)
   assert.match(node.textContent,/1m 前更新$/)
@@ -52,16 +52,16 @@ test('identity uses local build time, compact elapsed units and one aligned time
 
 test('hot reload uses the replacement footer and accepts only version and timestamp metadata',()=>{
   const {document,dataset,timers,fire,tick} = fixture({version:'<b>',updatedAt:'invalid'})
-  assert.equal(document.node.textContent,'OTOJI.org v1.17.0')
+  assert.equal(document.node.textContent,'OTOJI.org v1.17.1')
   assert.equal(timers.size,0)
   document.node = {}
-  dataset.version = '1.17.1'
+  dataset.version = '1.17.2'
   dataset.updatedAt = '1799999995000'
   fire('tab-dictation:ready')
-  assert.equal(document.node.textContent,'OTOJI.org v1.17.1 · 5s 前更新')
+  assert.equal(document.node.textContent,'OTOJI.org v1.17.2 · 5s 前更新')
   document.node = {}
   fire('tab-dictation:updated')
-  assert.equal(document.node.textContent,'OTOJI.org v1.17.1 · 刚刚更新')
+  assert.equal(document.node.textContent,'OTOJI.org v1.17.2 · 刚刚更新')
   tick(1000)
   assert.match(document.node.textContent,/1s 前更新$/)
 })

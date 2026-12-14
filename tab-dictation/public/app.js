@@ -373,6 +373,24 @@
   function activate(ui, carry, revision, history) {
     const listen = (target, name, handler) => target.addEventListener(name, handler, {signal:ui.signal})
     const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
+    // The capture clock is independent of ASR, network latency and routing.
+    // Two loud frames interrupt playback. Bridge short pauses within words.
+    function readingDetector() {
+      let noise = .002, attack = 0, quiet = 0, speaking = false
+      return frame => {
+        if (!reading?.activity) return
+        const pcm = new Int16Array(frame,8)
+        let sum = 0, power = 0
+        for (const n of pcm) { sum += n; power += n*n }
+        const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
+        const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
+        if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
+        attack = loud ? attack+1 : 0
+        quiet = loud ? 0 : quiet+1
+        if (!speaking && attack >= 2) reading.activity(speaking = true)
+        else if (speaking && quiet >= 18) reading.activity(speaking = false)
+      }
+    }
     const engine = globalThis.TabDictationBrowser
     const toggle = $('toggle')
     const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
@@ -688,7 +706,14 @@
       draw()
     }
     mountAdapters()
-    const wake = $('wake-enabled')
+    const wake = $('wake-enabled'), wakeFilter = $('wake-filter')
+    if (wakeFilter && wake) {
+      wakeFilter.checked = false
+      listen(wakeFilter,'change',()=>{
+        wake.checked = wakeFilter.checked
+        wake.dispatchEvent(new Event('change'))
+      })
+    }
     const focusTime = $('focus-time'), endpointMs = $('endpoint-ms')
     const normalizeMs = value => value && Number.isFinite(Number(value))
       ? Math.max(100,Math.min(1500,Math.round(Number(value) / 20) * 20)) : 200
@@ -772,6 +797,7 @@
     if (wake) {
       wake.checked = false
       listen(wake,'change',() => {
+        if (wakeFilter) wakeFilter.checked = wake.checked
         if (wakeSend) {
           wakeSend.disabled = !wake.checked
           wakeSend.checked = false
@@ -871,7 +897,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.17.0', latestLoader = '1.4.1'
+    const latestClient = '1.17.1', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -967,6 +993,7 @@
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
       if (wake) wake.checked = false
+      if (wakeFilter) wakeFilter.checked = false
       if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       reading?.stop()
       if (s.key) announce('', s.key)
@@ -1230,6 +1257,7 @@
             node.onprocessorerror = () => fail('音频处理已停止，请重新开启。')
             let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
             let last = 0
+            const senseSpeech = readingDetector()
             node.port.onmessage = ({ data }) => {
               if (current !== s || ws.readyState !== WebSocket.OPEN) return
               if (ws.bufferedAmount > 64000) return fail('连接拥堵，已关闭麦克风。')
@@ -1241,6 +1269,7 @@
               const stamp = origin + data.start
               if (now - stamp > 1000) return
               new DataView(data.frame).setFloat64(0, stamp, true)
+              if (!s.registering) senseSpeech(data.frame)
               if (s.registering) {
                 if (s.frames >= 300) return
                 if (inBrowser) {
