@@ -630,3 +630,27 @@ test('a homophone cannot steal a name across pages, including polyphonic Han and
   await sleep(8)
   assert.equal(hub.ui.bindings.textContent,'小林')
 })
+
+test('telegram cues once during preview and sends across final boundaries',async()=>{
+  for(const end of [['完畢。','完毕。'],['OVER','over'],['overover'],['立即發送']]){
+    const {hub,first,log}=fixture({wakeSend:true})
+    first.el.value=''
+    hub.ui.end={value:'完毕完毕'}
+    await first.sync.manage('bind','青山白云',first.el)
+    const sent=[]
+    first.ui.button={click(){sent.push(first.el.value);first.el.value=''}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    const msg={target:'target',start:1,text:'青山，白云'}
+    hub.sync.preview(msg,true)
+    hub.sync.preview(msg,true)
+    assert.deepEqual(hub.ui.cues,['route'])
+    const lines=[msg.text,'第一句。','第二句',...end]
+    log(lines.slice(0,-1))
+    await sleep(10)
+    assert.deepEqual(sent,[])
+    log(lines)
+    await sleep(10)
+    assert.deepEqual(sent,['第一句。第二句'])
+    assert.deepEqual(hub.ui.cues,['route','named','send'])
+  }
+})

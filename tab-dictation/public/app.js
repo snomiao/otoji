@@ -1269,6 +1269,7 @@
         reflectInstallation()
       })
     }
+    if ($('telegram-open')) listen($('telegram-open'),'click',()=>$('telegram-guide').showModal())
     const nameStyle=$('name-style'), namingHelp=$('naming-help')
     if (nameStyle) {
       try {
@@ -1671,7 +1672,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.22', latestLoader = '1.4.2'
+    const latestClient = '1.19.23', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
