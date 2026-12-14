@@ -708,10 +708,7 @@
         if (!current) $('model').textContent = locations.config('asr').model
         return
       }
-      const estimate = choice === 'lite' ? '228 MiB' : inBrowser ? '595 MiB' : '1.15 GiB'
-      const hint = current && choice !== current.choice ? '下次开启生效。' : ''
-      $('asr-note').textContent = hint + '开启时自动下载缺少的文件，首次约 ' + estimate + '。' +
-        (choice === 'auto' ? '内存紧张或不可用时改用 SenseVoice。' : '')
+      $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
         $('model').textContent = choice === 'lite' ? 'SenseVoice Small'
           : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
@@ -1438,7 +1435,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.17', latestLoader = '1.4.2'
+    const latestClient = '1.19.18', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

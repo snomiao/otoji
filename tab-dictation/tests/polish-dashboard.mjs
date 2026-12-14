@@ -137,6 +137,7 @@ try {
   assert.equal(await page.locator('#wake-enabled').isChecked(),false)
   assert.equal(await page.locator('#reading-enabled').isChecked(),false)
   await page.locator('#screen-nav').waitFor()
+  assert.equal(await page.locator('#asr-note').textContent(),'')
   assert.ok(await page.locator('#asr-enabled').isChecked())
   assert.ok(await page.locator('#asr-enabled').isDisabled())
   assert.ok(await page.locator('#asr-model').isEnabled())
