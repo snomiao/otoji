@@ -1303,17 +1303,11 @@
           (snapshot.changed && snapshot.target!==activation?.target))) return
       activation=snapshot
       const title=snapshot?.title || ''
-      const suffix=title ? '（'+title+'）' : ''
-      for (const [id,label] of [['words-auto-label','自动'],['words-page-label','仅激活页'],['scope-page-label','激活页']]) {
-        const option=$(id)
-        if (option) option.textContent=label+suffix
-      }
       const line=$('active-page-title')
       if (line) {
         line.hidden=!title
         line.textContent=title?'激活页 · '+title:''
       }
-      if ($('words-rule')) $('words-rule').title=title?'激活页 · '+title:'热词规则'
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
     if (local) listen(local,'change',() => {
@@ -1437,7 +1431,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.15', latestLoader = '1.4.2'
+    const latestClient = '1.19.16', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

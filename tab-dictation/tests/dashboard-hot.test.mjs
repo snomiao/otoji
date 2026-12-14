@@ -250,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.15/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.16/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.15 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.16 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.15'
+  data.tabDictationVersion = '1.19.16'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.16'
+  data.tabDictationVersion = '1.19.17'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.15'
+  data.tabDictationVersion = '1.19.16'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1136,16 +1136,21 @@ for (const browser of [false,true]) test('refresh restores only a live microphon
   assert.equal(map.size,0)
 })
 
-test('hotword selector follows active titles without relabeling history or reviving stale titles',async()=>{
+test('hotword options stay short while page details and history retain separate titles',async()=>{
   const h=fixture()
   await h.start()
   const ids={tab:'a'.repeat(16),page:'b'.repeat(32),target:'c'.repeat(32)}
+  h.field('words-auto-label').textContent='自动'
+  h.field('words-page-label').textContent='仅激活页'
+  h.field('scope-page-label').textContent='激活页'
   h.emit('title',{...ids,title:'First',at:101})
-  assert.equal(h.field('words-auto-label').textContent,'自动（First）')
+  assert.equal(h.field('words-auto-label').textContent,'自动')
   h.emit('title',{...ids,title:'Updated',at:102,changed:true})
   h.sockets[0].log({...ids,site:'unit.test',field:'textarea',text:'ok',reason:'written'})
   assert.equal(find(h.field('log-list').childNodes[0],'destination').textContent,'First')
-  assert.equal(h.field('words-page-label').textContent,'仅激活页（Updated）')
+  assert.equal(h.field('words-page-label').textContent,'仅激活页')
+  assert.equal(h.field('scope-page-label').textContent,'激活页')
+  assert.ok(!h.field('words-rule').title)
   h.emit('title',{...ids,target:'e'.repeat(32),title:'New page',at:103})
   h.emit('title',{...ids,title:'Late',at:100})
   assert.equal(h.field('active-page-title').textContent,'激活页 · New page')
