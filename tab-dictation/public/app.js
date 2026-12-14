@@ -475,22 +475,47 @@
     preferences()
     const sendHint = $('send-hint')
     const sendGuide = sendHint?.textContent
+    // These versions ship with this dashboard. Never fetch or run another
+    // userscript just to display its version.
+    const latestClient = '1.13.1', latestLoader = '1.4.1'
+    function showVersion(row, name, version, latest, installed) {
+      if (!row) return false // A live update may still have the previous HTML.
+      const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
+      const parts = valid ? version.split('.').map(Number) : []
+      const target = latest.split('.').map(Number)
+      let diff = 0
+      for (let i = 0; i < 4 && !diff; i++) diff = (parts[i] || 0) - (target[i] || 0)
+      const value = !installed ? '未检测到' : valid ? '当前 ' + version : '当前版本未知，建议更新'
+      const status = !installed || !valid ? '' : diff < 0 ? ' · 有更新' : diff > 0 ? ' · 高于本站版本' : ' · 已是最新'
+      row.dataset.status = !installed || !valid ? 'unknown' : diff < 0 ? 'outdated' : diff > 0 ? 'newer' : 'current'
+      row.textContent = name + ' · ' + value + ' · 最新 ' + latest + status
+      return row.dataset.status === 'outdated'
+    }
     function reflectInstallation() {
       const ready = scriptReady()
       const oldClient = ready && document.documentElement.dataset.tabDictationAuto !== '1'
       if (sendHint) sendHint.textContent = oldClient ? '锁定发送需要 1.9.0 或更新版脚本。普通听写仍然可用。' : sendGuide
       if (local) local.disabled = oldClient
       const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
-      $('installed').textContent = ready ? '脚本已连接' : legacy ? '请更新脚本' : '等待安装'
+      const data = document.documentElement.dataset
+      const clientUpdate = showVersion($('script-version'), '用户脚本', data.tabDictationVersion, latestClient, ready || legacy)
+      const loader = $('loader-version')
+      const hasLoader = data.tabDictationDev === '1'
+      if (loader) loader.hidden = !hasLoader && data.dev !== 'true' && $('dev').hidden
+      const loaderUpdate = showVersion(loader, '开发版加载器', data.tabDictationLoaderVersion, latestLoader, hasLoader)
+      const update = clientUpdate || loaderUpdate || legacy
+      $('installed').dataset.status = update ? 'outdated' : ''
+      $('installed').textContent = update ? '有更新' : ready ? '脚本已连接' : '等待安装'
+      $('dev').textContent = loaderUpdate ? '更新开发版加载器' : '开发版加载器'
       $('installed').dataset.ready = String(ready)
       const fewerWords = ready && document.documentElement.dataset.tabDictationWords !== '128'
       $('install').textContent = fewerWords ? '更新脚本以启用 128 个热词' :
-        ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
+        clientUpdate ? '更新用户脚本' : ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
       if (legacy) $('detail').textContent = '当前脚本缺少敏感内容保护协议，请先更新用户脚本。'
       $('test').disabled = !ready
       if (!current) toggle.disabled = !ready
       if (ready && !current && document.body.dataset.mode === 'off')
-        $('detail').textContent = '脚本已就绪。开启后，切到需要听写的输入框。'
+        $('detail').textContent = '开启后，切到目标输入框。'
     }
 
     function setMode(mode, title, tip) {
@@ -792,9 +817,9 @@
     if (inBrowser) {
       if (picker) $('asr-picker').hidden = false
       updatePicker()
-      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。录音留在浏览器。'
+      $('intro').textContent = '保持此页打开。录音留在浏览器。'
       $('vocabulary').hidden = false
-      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看网页候选词。'
+      $('budget').textContent = '自定义词优先，最多 128 词、1024 字符。点听写标记查看候选词。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}
@@ -811,6 +836,7 @@
           updatePicker()
         }
         $('dev').hidden = $('edition').hidden = !devReady
+        if (devReady && $('loader-version')) $('loader-version').hidden = false
         if (!health.multiSession && health.active && !current) setMode('off', '另一页面已开启麦克风', '点击开启即可接管同一浏览器配置中的麦克风。')
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }

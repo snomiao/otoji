@@ -19,7 +19,7 @@
 </head>
 <body data-mode="off">
   <header>
-    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#153731"/><path d="M8 16v4m6-11v18m7-15v12m7-8v4" stroke="#bdf5c6" stroke-width="3" stroke-linecap="round"/></svg>随页听写</div>
+    <h1 class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#153731"/><path d="M8 16v4m6-11v18m7-15v12m7-8v4" stroke="#bdf5c6" stroke-width="3" stroke-linecap="round"/></svg>随页听写</h1>
     <span class="local">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
       仅在本机识别
@@ -35,8 +35,7 @@
   </dialog>
   <main>
     <div class="intro">
-      <h1>常驻麦克风</h1>
-      <p id="intro">保持此页打开，在其他网页点入输入框即可说话。</p>
+      <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
       <div id="asr-picker" hidden>
         <label for="asr-model">识别模型</label>
         <select id="asr-model" data-no-dictation aria-describedby="asr-note">
@@ -61,7 +60,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
             <span id="action">开启麦克风</span>
           </button>
-          <p id="detail">首次使用请先安装脚本，再打开常驻页。</p>
+          <p id="detail">安装用户脚本后即可开启。</p>
         </div>
       </section>
       <section class="guide" aria-labelledby="guide-title">
@@ -69,14 +68,16 @@
           <h2 id="guide-title">连接网页</h2>
           <span id="installed" data-ready="false">等待安装</span>
         </div>
-        <ol>
-          <li><strong>安装全站脚本</strong><p>先启用 Tampermonkey 或 Violentmonkey，再安装下方脚本。</p>
-            <div class="installs"><a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
-            <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a></div>
-            <p id="edition" hidden>二选一。开发版收到 Vite 更新后会自动替换代码，保留网页和草稿。</p></li>
-          <li><strong>在这里开启麦克风</strong><p>只需授权这个页面。关闭此页即可停止收音。</p></li>
-          <li><strong>切到目标标签页</strong><p>光标决定文字去向。没有输入框时只在本页记录。密码和支付栏会跳过听写。</p></li>
-        </ol>
+        <div class="script-versions" aria-live="polite">
+          <div id="script-version"></div>
+          <div id="loader-version" hidden></div>
+        </div>
+        <p class="setup-tip">先启用 Tampermonkey 或 Violentmonkey，再安装脚本。</p>
+        <div class="installs">
+          <a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
+          <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a>
+        </div>
+        <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
     </div>
     <section class="try log-panel" aria-labelledby="log-title" data-no-dictation>
@@ -84,16 +85,16 @@
         <div class="log-heading"><h2 id="log-title">听写记录</h2><span id="log-count">0 句</span></div>
         <button type="button" id="log-clear" disabled>清除记录</button>
       </div>
-      <p class="log-note">未投递的语音也会显示在这里。记录只保留在当前页，刷新或关闭页面后清空。</p>
-      <p id="log-empty">开始说话后，可在这里核对每句话的去向。</p>
+      <p class="log-note">含未写入的内容。刷新或关闭本页即清空。</p>
+      <p id="log-empty">等待听写</p>
       <div id="log-list" role="region" tabindex="0" aria-label="按时间排列的听写记录" hidden></div>
       <p id="log-notice" role="status" aria-live="polite"></p>
     </section>
     <section class="try" id="vocabulary" hidden>
       <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
       <input type="text" id="words" maxlength="1024" autocomplete="off" spellcheck="false" data-no-dictation
-        placeholder="输入专名，用逗号分开，例如 Otoji，Tailscale，随页听写">
-      <label class="switch"><input type="checkbox" id="context" checked>自动提取人名和罕见词，包括无障碍标签</label>
+        placeholder="用逗号分隔，如 Otoji，随页听写">
+      <label class="switch"><input type="checkbox" id="context" checked>从网页及无障碍标签提取人名和罕见词</label>
       <div class="choices" id="choices" hidden>
         <label>词表范围
           <select id="scope" data-no-dictation>
@@ -105,7 +106,7 @@
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
         <p id="scope-info"></p>
       </div>
-      <p class="hint" id="budget">自定义词优先，合计最多 128 个词、1024 个字符。Qwen3 还会为语音和输出预留空间。点听写标记可查看网页候选词和用量。</p>
+      <p class="hint" id="budget">自定义词优先，上限 128 个词、1024 个字符。点听写标记查看候选词。</p>
     </section>
     <section id="polish-settings" data-no-dictation></section>
     <section class="try send-settings" data-no-dictation>
@@ -120,22 +121,22 @@
         </select>
       </label>
       <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">自动发送已定稿的消息</label>
-      <p class="hint" id="send-hint">双击空白输入框锁定，Esc 解除。先在浮窗预览，定稿才写入。只有明确的发送按钮才能自动发送。开启 DeepSeek 时使用润稿结果，否则在本机整理标点。</p>
+      <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。启用 DeepSeek 后发送润稿结果。</p>
       <p class="hint" id="lock-note"></p>
     </section>
     <section class="try" id="wake-settings" data-no-dictation>
-      <div class="line"><h2>唤醒词路由</h2><button id="wake-clear" type="button">清空绑定</button></div>
+      <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和自动发送</label>
-      <p class="hint">聚焦目标输入框说「绑定唤醒词小林」。切到其他页面后说「小林，明天见，完毕」。说「解绑唤醒词小林」取消。只写入草稿，关闭后清空绑定。</p>
+      <p class="hint">在输入框说「绑定唤醒词小林」。跨页说「小林，明天见，完毕」写入草稿。「解绑唤醒词小林」取消，关闭后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
     </section>
     <section id="reading-settings" class="try" data-no-dictation></section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
-      <textarea id="test" disabled rows="3" placeholder="开启后点这里，说一句话。你也可以选中一段文字，用语音替换它。" autocomplete="off" spellcheck="false"></textarea>
+      <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="model">正在连接本机服务</span><span>录音不落盘。听写记录只保存在当前页面。</span></footer>
+  <footer><span id="model">正在连接本机服务</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
 </body>
 </html>
