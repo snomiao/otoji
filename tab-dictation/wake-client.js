@@ -51,6 +51,18 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (!local || !node('bindings')) return
     node('bindings').textContent = bindings.size ? [...bindings.keys()].join('、') : '暂无绑定'
   }
+  const badges = !local && typeof requestAnimationFrame === 'function' &&
+    wakeBadges(fields,dest=>unchanged(dest),(...args)=>sync.manage(...args))
+  function dropField(ref) {
+    const deleted=fields.delete(ref)
+    if (deleted) badges?.refresh?.()
+    return deleted
+  }
+  function remember(msg,dest) {
+    fields.set(msg.ref,{...dest,name:msg.name})
+    if (fields.size > 64) fields.delete(fields.keys().next().value)
+    badges?.refresh?.()
+  }
   function reset(keepCursor = false) {
     epoch++
     clearTimeout(frame?.timer)
@@ -62,6 +74,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     sequence = Promise.resolve()
     composing = null
     fields.clear()
+    badges?.refresh?.()
     bindings.clear()
     if (!keepCursor) seen.clear()
     received.clear()
@@ -108,7 +121,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const stale = '页面、输入框或听写会话已改变，请重新打开面板'
   const busy = '正在处理其他命令，请稍后重试'
   if (!local) {
-    sync.manage = async (action,name = '',el) => {
+    sync.manage = async (action,name = '',el,source) => {
       sync()
       const n = epoch
       if (!valid(n)) {
@@ -116,10 +129,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         throw new Error('请先在麦克风页开启唤醒词模式')
       }
       if (managing) throw new Error(busy)
-      if (!['list','bind','unbind'].includes(action)) throw new Error('不支持此操作')
+      if (!['list','bind','rename','unbind'].includes(action)) throw new Error('不支持此操作')
+      const existing=fields.get(source)
+      if ((source || action==='rename') && (!existing || existing.el!==el ||
+          !unchanged(existing) || existing.previous!==value(el))) throw new Error(stale)
       if (action === 'bind' && !safe(el)) throw new Error('请选择普通输入框')
       const ticket = id(), page = pageId(), href = location.href
-      const dest = action === 'bind' ? capture(el) : null
+      const dest = action === 'bind' || action === 'rename' ? capture(el) : null
       return new Promise((resolve,reject) => {
         const finish = (error,names) => {
           if (managing?.ticket !== ticket) return
@@ -130,8 +146,8 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
           else resolve(names)
         }
         const timer = setTimeout(()=>finish('麦克风页未响应，请刷新列表'),5500)
-        managing = {ticket,action,page,href,dest,finish}
-        void publish(panel,{action,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
+        managing = {ticket,action,page,href,dest,finish,source,existing}
+        void publish(panel,{action,source,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
       })
     }
     listen(panel + '.' + tabId,msg => {
@@ -157,14 +173,18 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         if (Math.abs(now()-msg.at) > 3800) return reply(stale)
         if (action === 'list') return reply()
         if (frame || (composing && now()-composing.at <= 30000)) return reply(busy)
-        if (!['bind','unbind'].includes(action) || !/^[\p{L}\p{N}]{1,24}$/u.test(msg.name))
+        if (!['bind','rename','unbind'].includes(action) || !/^[\p{L}\p{N}]{1,24}$/u.test(msg.name))
           return reply('请使用 1 至 24 个汉字、字母或数字')
         const lower = msg.name.toLowerCase()
-        const name = [...bindings.keys()].find(w=>w.toLowerCase() === lower) || msg.name
-        const old = bindings.get(name)
-        if (old && !own(old)) return reply('此名称不可用')
+        const existing = [...bindings.keys()].find(w=>w.toLowerCase() === lower)
+        const rename = action === 'rename'
+        const name = rename ? msg.name : existing || msg.name
+        const previous = rename ? [...bindings.keys()].find(w=>bindings.get(w).ref===msg.source) : name
+        const old = bindings.get(previous)
+        if ((old && !own(old)) || (rename && existing && existing!==previous)) return reply('此名称不可用')
+        if ((rename || msg.source) && (!old || old.ref!==msg.source)) return reply(stale)
         if (action === 'unbind' && !old) return reply('此页没有该绑定')
-        if (action === 'bind') {
+        if (action !== 'unbind') {
           const end = trim(node('end')?.value || '') || '完毕'
           if (/^(otoji|小音小音|小音小[输輸]入框|over)$/i.test(name) ||
               lower === node('name')?.value?.trim().toLowerCase() || lower === end.toLowerCase())
@@ -172,15 +192,16 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
           if (!old && bindings.size >= 32) return reply('最多绑定 32 个唤醒词')
         }
         const dest = {tab,page,ref:id()}
-        const ok = await call({...dest,action:'confirm-'+action,request:ticket},n)
+        const ok = await call({...dest,name,action:'confirm-'+action,request:ticket},n)
         if (!valid(n)) return
         if (ok !== true || Math.abs(now()-msg.at) >= 5000) {
           forget(dest)
           return reply(stale)
         }
         forget(old)
-        if (action === 'bind') bindings.set(name,dest)
-        else bindings.delete(name)
+        if (rename) bindings.delete(previous)
+        if (action === 'unbind') bindings.delete(name)
+        else bindings.set(name,dest)
         draw()
         return reply()
       }).catch(()=>reply(stale)).catch(()=>{})
@@ -189,15 +210,16 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const maySend = () => !!current() && GM_getValue('tab-dictation.live.v1',null)?.wakeSend === true
   const wait = ms => new Promise(resolve=>setTimeout(resolve,ms))
   async function apply(msg,n) {
-    if (msg.action === 'forget') return fields.delete(msg.ref)
+    if (msg.action === 'forget') return dropField(msg.ref)
     if (msg.page !== pageId()) return false
-    if (msg.action === 'confirm-bind' || msg.action === 'confirm-unbind') {
+    if (msg.action === 'confirm-bind' || msg.action === 'confirm-rename' || msg.action === 'confirm-unbind') {
       if (!managing || managing.ticket !== msg.request || managing.page !== msg.page ||
           managing.href !== location.href || msg.action !== 'confirm-'+managing.action) return false
-      const {dest} = managing
+      const {dest,source,existing} = managing
+      if (source && fields.get(source)!==existing) return false
       if (dest) {
         if (!unchanged(dest) || value(dest.el) !== dest.previous) return false
-        fields.set(msg.ref,dest)
+        remember(msg,dest)
       }
       return true
     }
@@ -205,8 +227,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       const slice = active(), el = slice?.group?.el
       if (!slice || slice.id !== msg.target || slice.mode || slice.until || slice.group.dead ||
           slice.group.terminal || !safe(el) || deepFocus() !== el || !eligible(el)) return false
-      fields.set(msg.ref,capture(el))
-      if (fields.size > 64) fields.delete(fields.keys().next().value)
+      remember(msg,capture(el))
       return true
     }
     const dest = fields.get(msg.ref)
@@ -333,7 +354,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       for (const [ref,dest] of fields) {
         if (dest.el !== writing && event.composedPath().includes(dest.el)) {
           if (dest.clicked && !value(dest.el)) dest.previous = ''
-          else fields.delete(ref)
+          else dropField(ref)
         }
       }
     },true)
@@ -503,9 +524,9 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (!msg.tab || !msg.page || !msg.target || !['input','textarea','rich'].includes(msg.field))
         return status('请先聚焦要绑定的普通输入框')
       const dest = {ref:id(),tab:msg.tab,page:msg.page}
-      const ok = await call({...dest,target:msg.target,action:'bind'},n)
+      const ok = await call({...dest,name,target:msg.target,action:'bind'},n)
       if (!valid(n)) return
-      if (!ok) return status('未绑定，请确认焦点和输入框没有变化')
+      if (!ok) { forget(dest); return status('未绑定，请确认焦点和输入框没有变化') }
       forget(bindings.get(name))
       bindings.set(name,dest)
       draw()
@@ -604,4 +625,141 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   hot?.dispose(()=>{ disposed = true; sync() })
   return sync
+}
+
+// Closed shadow UI outside the editor, with one badge for all its aliases.
+function wakeBadges(fields,unchanged,manage) {
+  const overlays=new Map()
+  let raf=0, nextCheck=0
+  function overlay(el,items) {
+    const host=document.createElement('div')
+    for(const attr of ['data-otoji-bound','data-no-dictation','data-no-reading','data-private'])host.setAttribute(attr,'')
+    host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483646!important;width:24px!important;height:24px!important;pointer-events:none!important;visibility:hidden!important'
+    const root=host.attachShadow({mode:'closed'})
+    function add(parent,tag,id,text) {
+      const node=document.createElement(tag)
+      if(id)node.id=id
+      if(tag==='button')node.type='button'
+      if(text)node.textContent=text
+      parent.append(node)
+      return node
+    }
+    add(root,'style','',`
+      *{box-sizing:border-box;pointer-events:auto;font:13px/1.4 system-ui,sans-serif;color:#14382c}
+      button,input{border:1px solid #c0d9ce;border-radius:7px;background:white;padding:4px 7px;min-width:0}
+      button{cursor:pointer;white-space:nowrap}
+      button:hover,button:focus-visible{background:#dcf3e7}
+      #td-bound-icon{display:block;padding:1px;width:24px;height:24px;border-radius:50%;box-shadow:0 1px 4px #122c2026}
+      img{display:block;width:20px;height:20px;pointer-events:none}
+      section{position:absolute;background:#fff;border:1px solid #c0d9ce;border-radius:10px;box-shadow:0 4px 16px #17372a2b;padding:6px;width:min(272px,94vw);overflow:auto;overscroll-behavior:contain}
+      div{display:flex;align-items:center;gap:4px;padding:3px}
+      [hidden]{display:none!important}
+      span,input{flex:1;min-width:0;overflow-wrap:anywhere}
+      #td-bound-remove,output{color:#963925}
+    `)
+    const icon=add(root,'button','td-bound-icon')
+    icon.setAttribute('aria-label','管理 OTOJI 唤醒词')
+    const image=add(icon,'img')
+    image.alt='音'
+    image.src='data:image/png;base64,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'
+    const menu=add(root,'section')
+    const notice=add(menu,'output')
+    notice.setAttribute('role','status')
+    let timer
+    const show=open=>{
+      clearTimeout(timer)
+      menu.hidden=!open
+      icon.setAttribute('aria-expanded',String(open))
+    }
+    show(false)
+    host.onmouseenter=()=>show(true)
+    host.onmouseleave=()=>{timer=setTimeout(()=>{if(!root.activeElement)show(false)},160)}
+    root.addEventListener('focusin',()=>show(true))
+    root.addEventListener('focusout',()=>queueMicrotask(()=>{if(!root.activeElement&&!host.matches(':hover'))show(false)}))
+    root.addEventListener('keydown',e=>{
+      e.stopPropagation()
+      if(e.key==='Escape'){root.activeElement?.blur();show(false)}
+    })
+    icon.onclick=e=>{if(e.isTrusted)show(true)}
+    for(const [i,[ref,dest]] of items.entries()){
+      const suffix=i?'-'+i:''
+      const row=add(menu,'div')
+      add(row,'span','td-bound-name'+suffix,dest.name)
+      const rename=add(row,'button','td-bound-rename'+suffix,'改名')
+      const remove=add(row,'button','td-bound-remove'+suffix,'解绑')
+      const edit=add(menu,'div')
+      edit.hidden=true
+      const input=add(edit,'input','td-bound-input'+suffix)
+      input.setAttribute('aria-label','新唤醒词')
+      input.autocomplete='off'
+      const save=add(edit,'button','td-bound-save'+suffix,'保存')
+      const cancel=add(edit,'button',null,'取消')
+      rename.onclick=e=>{
+        if(!e.isTrusted)return
+        row.hidden=true
+        edit.hidden=false
+        input.value=dest.name
+        input.focus()
+        input.select()
+      }
+      cancel.onclick=e=>{if(e.isTrusted){edit.hidden=true;row.hidden=false;rename.focus()}}
+      async function change(e,action){
+        if(!e.isTrusted||!host.isConnected||fields.get(ref)!==dest)return
+        notice.textContent='处理中…'
+        try{
+          await manage(action,action==='rename'?input.value:dest.name,el,ref)
+          notice.textContent=''
+        }catch(error){notice.textContent=error.message}
+      }
+      remove.onclick=e=>change(e,'unbind')
+      save.onclick=e=>change(e,'rename')
+      input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)void change(e,'rename')}
+    }
+    document.documentElement.append(host)
+    let clipped=false, prior=''
+    const visible=typeof IntersectionObserver==='function'?new IntersectionObserver(([entry])=>{
+      clipped=!entry.isIntersecting
+    }):null
+    visible?.observe(el)
+    return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(){
+      const r=el.getBoundingClientRect()
+      const above=r.bottom+26>innerHeight
+      const x=Math.max(0,Math.min(innerWidth-24,r.left))
+      const y=above?r.top-26:r.bottom+2
+      const hide=clipped||!r.width||!r.height||y<0||y+24>innerHeight||r.right<0||r.left>innerWidth
+      const pos=[hide,x,y,above,innerWidth,innerHeight].join()
+      if(pos===prior)return
+      prior=pos
+      host.style.setProperty('visibility',hide?'hidden':'visible','important')
+      host.style.setProperty('left',x+'px','important')
+      host.style.setProperty('top',y+'px','important')
+      menu.style.left=Math.max(-x,Math.min(0,innerWidth-x-272))+'px'
+      const up=y>innerHeight/2
+      menu.style.bottom=up?'100%':'auto'
+      menu.style.top=up?'auto':'100%'
+      menu.style.maxHeight=(up?y:innerHeight-y-24)+'px'
+    }}
+  }
+  function refresh(){
+    const groups=new Map()
+    for(const [ref,dest] of fields){
+      if(!dest.name||!unchanged(dest))continue
+      if(!groups.has(dest.el))groups.set(dest.el,[])
+      groups.get(dest.el).push([ref,dest])
+    }
+    for(const [el,item] of overlays){
+      const group=groups.get(el)
+      if(group?.length===item.items.length&&group.every(([ref],i)=>item.items[i][0]===ref))continue
+      item.remove()
+      overlays.delete(el)
+    }
+    for(const [el,items] of groups)if(!overlays.has(el))overlays.set(el,overlay(el,items))
+    if(!raf&&overlays.size)raf=requestAnimationFrame(update)
+  }
+  function update(time){
+    if(time>=nextCheck){nextCheck=time+400;refresh()}
+    for(const item of overlays.values())item.place()
+    raf=overlays.size?requestAnimationFrame(update):0
+  }
+  return {refresh}
 }
