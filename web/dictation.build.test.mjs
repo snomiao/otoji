@@ -133,13 +133,16 @@ test("production emits only the static allowlist, with no development grants or 
   const assets = {};
   await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
   assert.deepEqual(Object.keys(assets).sort(), [
-    "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
+    "dictation-sw.js", "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
     "dictation/identity.js", "dictation/index.html", "dictation/install.js", "dictation/latency.js", "dictation/locations.js", "dictation/manifest.webmanifest", "dictation/meter.js",
-    "dictation/ort-wasm-simd-threaded.mjs", "dictation/ort-wasm-simd-threaded.wasm",
-    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/speaker-api.js", "dictation/speaker-worker.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/offline-model.js", "dictation/ort-wasm-simd-threaded.asyncify.mjs", "dictation/ort-wasm-simd-threaded.mjs", "dictation/ort-wasm-simd-threaded.wasm",
+    "dictation/polish.js", "dictation/qwen-runtime.bin", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/speaker-api.js", "dictation/speaker-worker.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
     "index.html",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
+  assert.doesNotMatch(assets["dictation-sw.js"], /__OTOJI_/);
+  assert.doesNotMatch(assets["dictation/worker.js"], /cdn\.jsdelivr\.net\/npm\/onnxruntime|ort-wasm-simd-threaded\.jsep/);
+  assert.ok(assets["dictation/qwen-runtime.bin"].length < 25*1024*1024);
   const page = assets["dictation/index.html"];
   assert.ok(assets["index.html"].includes('<base href="/dictation/">'));
   assert.ok(assets["index.html"].includes('href="/graph/"'));

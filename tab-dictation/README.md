@@ -22,7 +22,11 @@ With filtering on, recognition and verification process the same complete segmen
 
 ## Install the microphone page as an app
 
-On HTTPS or loopback, open the microphone page and choose **安装应用**. Use the browser prompt or follow the instructions for your device. Launching the installed app opens that same Dictation path in its own window. Keep it open during dictation. You still need a connection to the site or local service and a userscript manager in the same browser profile for cross-tab input. Installation does not grant microphone permission.
+On HTTPS or loopback, open the microphone page and choose **安装应用**. Use the browser prompt or follow the instructions for your device. Launching the installed app opens that same Dictation path in its own window. Keep it open during dictation. Installation does not grant microphone permission. Cross-tab input requires the matching userscript in the same browser profile.
+
+On the public homepage, /dictation/ and the private Rust /otoji/ page, **可离线** means the dashboard and browser runtime have been cached. For offline speech recognition, first use **语音识别 → 配置 → 下载离线模型** while online, or use an already downloaded browser model. Each origin and browser profile needs its own copy. The private offline fallback records transcripts only in the microphone tab. Server recognition and API features require connectivity.
+
+Navigation prefers the network. An outage or 5xx can fall back to the last complete snapshot. Updating does not refresh an open microphone tab. The service worker only stores fixed frontend assets. Model weights have a separate cache. The offline cache excludes sessions, audio, user vocabulary and userscripts. Clearing site data or browser storage eviction removes offline access.
 
 ## Terminal input
 

@@ -1,5 +1,5 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor}) {
+    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
@@ -140,7 +140,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const removed=refs.filter(ref=>fields.delete(ref))
     if(!removed.length)return
     GM_setValue(revokeBus,{refs:removed,at:now()})
-    badges?.refresh?.()
+    refreshNames()
   }
   function lost(names){
     if(!names.length)return
@@ -152,9 +152,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   const badges = !local && typeof requestAnimationFrame === 'function' &&
     wakeBadges(fields,dest=>unchanged(dest),(...args)=>sync.manage(...args))
+  function refreshNames() {
+    badges?.refresh?.()
+    onNames?.()
+  }
   function dropField(ref) {
     const deleted=fields.delete(ref)
-    if (deleted) badges?.refresh?.()
+    if (deleted) refreshNames()
     return deleted
   }
   let assigned = new WeakSet(), scanning = false
@@ -163,7 +167,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     assigned.add(dest.el)
     fields.set(msg.ref,{...dest,name:msg.name})
     if (fields.size > 64) fields.delete(fields.keys().next().value)
-    badges?.refresh?.()
+    refreshNames()
   }
   function reset(keepCursor = false) {
     epoch++
@@ -177,7 +181,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     composing = null
     assigned = new WeakSet()
     fields.clear()
-    badges?.refresh?.()
+    refreshNames()
     bindings.clear()
     if (!keepCursor) seen.clear()
     received.clear()
@@ -261,6 +265,18 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const stale = '页面、输入框或听写会话已改变，请重新打开面板'
   const busy = '正在处理其他命令，请稍后重试'
   if (!local) {
+    // Only the owning document can resolve a binding. Do not infer an alias
+    // from the editor's placeholder, accessible name, or other page content.
+    sync.focusName = (el,hint) => {
+      if (!fields.size || !valid(epoch) || deepFocus()!==el || !foreground()) return ''
+      const live=GM_getValue('tab-dictation.live.v1',null)
+      if (!live?.autoNames && !live?.wakeSend) return ''
+      for (const dest of fields.values()) {
+        if (dest.el!==el || !dest.name || !unchanged(dest) || value(el)!==dest.previous) continue
+        if (!hint || hint==='指名投送 · '+dest.name) return dest.name
+      }
+      return ''
+    }
     sync.manage = async (action,name = '',el,source,auto=false) => {
       sync()
       const n = epoch

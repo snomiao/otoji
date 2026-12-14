@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.17
+// @version      1.19.18
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -666,7 +666,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.17'
+      document.documentElement.dataset.tabDictationVersion = '1.19.18'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1695,7 +1695,10 @@ SOFTWARE.
         if(target){
           if(token===session&&n===received&&Math.abs(now()-at)<3000&&
              active?.id===target&&!active.mode&&inputAllowed()&&foreground()){
-            if(wakeMode)active.routeHint=text
+            if(wakeMode){
+              active.routeHint=text
+              debug?.refreshCaption()
+            }
             if(typeof draft==='string' && draft && Number.isSafeInteger(version) && !active.until &&
                version>Math.max(active.seen??-1,active.version??-1,active.pushed??-1)){
               active.pushed=version
@@ -1882,8 +1885,11 @@ SOFTWARE.
     const resize = () => { if (!drag) place() }
     for (const target of [window,viewport]) target?.addEventListener('resize',resize,{signal:lifetime.signal})
     viewport?.addEventListener('scroll',resize,{signal:lifetime.signal})
+    // Keep a right-aligned or dragged pill on screen as aliases change width.
+    const size = typeof ResizeObserver==='function' && new ResizeObserver(resize)
+    if (size) size.observe(tag)
     place()
-    return () => lifetime.abort()
+    return () => { if (size) size.disconnect(); lifetime.abort() }
   }
 
   function showBadge(visible, selectionOnly = false) {
@@ -2010,16 +2016,32 @@ SOFTWARE.
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
     })
-    const caption=tag.firstChild
-    const listening=caption.data
-    function showSleep(sleeping) {
-      const text=sleeping ? (selectionOnly?'🌙 OTOJI':'🌙 休眠中') : listening
-      if (caption.data!==text) caption.data=text
+    const listening=tag.firstChild.data
+    const caption=document.createElement('span')
+    caption.style.cssText='display:inline-block;vertical-align:bottom;max-width:min(22em,calc(100vw - 122px));overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+    tag.firstChild.replaceWith(caption)
+    let sleeping=false
+    function refreshCaption() {
+      let text=listening
+      if (sleeping) text=selectionOnly?'🌙 OTOJI':'🌙 休眠中'
+      else if (!selectionOnly && wakeMode && active && !active.mode && !active.until &&
+               !active.group.dead && !active.group.lock && !remoteNonce && lock.hidden && samePage()) {
+        const name=syncWake?.focusName?.(active.group.el,active.routeHint)
+        if (name) text='🎙 → '+name+(active.routeHint?'':' · 需叫名')
+      }
+      if (caption.textContent!==text) {
+        caption.textContent=text
+        caption.title=text
+      }
+    }
+    function showSleep(asleep) {
+      sleeping=asleep
+      refreshCaption()
     }
     showSleep(!!GM_getValue(STATE,null)?.sleeping)
     document.documentElement.appendChild(host)
     const stopPosition = installBadgePosition(host, tag, stack, menu, pop, updateMenu)
-    debug = {selectionOnly, showSleep, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
+    debug = {selectionOnly, showSleep, refreshCaption, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     if (active) refreshDebug(active)
   }
@@ -2309,6 +2331,7 @@ SOFTWARE.
     if (debug.lock.textContent === message) return
     debug.lock.textContent = message
     debug.lock.hidden = !message
+    debug.refreshCaption()
     debug.lock.style.background = l ? '#863714' : '#254541'
   }
 
@@ -3105,6 +3128,7 @@ SOFTWARE.
     session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
   /*__wake-client__*/
   syncWake = installWake({local,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+    onNames:()=>debug?.refreshCaption(),
     session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
     sendButton:el=>inputAllowed() ? sendControl(el,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},

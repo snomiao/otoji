@@ -20,15 +20,53 @@ fn asset(path: &str) -> Option<(&str, &'static str)> {
     Some((&path[1..], mime))
 }
 
-// Canonicalize both the public directory and its direct children. In
-// particular, a junction named public must not expose an unrelated tree.
-async fn read_asset(root: &Path, name: &str, remote: bool) -> Option<Vec<u8>> {
+// Only the packaged browser runtime is served from .run. Never map a
+// directory, arbitrary extension, model weights, or a userscript here.
+fn offline_asset(path: &str) -> Option<(&str, &'static str)> {
+    let mime = match path {
+        "/offline.html" => "text/html; charset=utf-8",
+        "/offline-model.js"
+        | "/dictation-sw.js"
+        | "/engine.js"
+        | "/worker.js"
+        | "/speaker-worker.js"
+        | "/speaker-api.js"
+        | "/ort-wasm-simd-threaded.mjs"
+        | "/ort-wasm-simd-threaded.asyncify.mjs" => "text/javascript; charset=utf-8",
+        "/ort-wasm-simd-threaded.wasm" => "application/wasm",
+        // The worker inflates this gzip payload itself. Do not attach Content-Encoding.
+        "/qwen-runtime.bin" => "application/octet-stream",
+        _ => return None,
+    };
+    Some((&path[1..], mime))
+}
+
+// A worker has its own CSP. Permit local WASM modules and blob workers, but
+// no external models, custom transcription endpoints, or remote polish APIs.
+// The service worker's default scope remains its own directory.
+const OFFLINE_CSP: &str = "default-src 'none'; manifest-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self'; img-src 'self' data:; \
+    worker-src 'self' blob:; connect-src 'self' blob:; \
+    frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+// Reject symlinks and junctions in each component of either asset directory.
+async fn read_asset(root: &Path, name: &str, remote: bool, offline: bool) -> Option<Vec<u8>> {
     let root = fs::canonicalize(root).await.ok()?;
-    let public = fs::canonicalize(root.join("public")).await.ok()?;
-    if public != root.join("public") {
-        return None;
+    let dirs: &[&str] = if offline {
+        &[".run", "offline"]
+    } else {
+        &["public"]
+    };
+    let mut directory = root.clone();
+    for dir in dirs {
+        directory.push(dir);
+        if !fs::symlink_metadata(&directory).await.ok()?.is_dir()
+            || fs::canonicalize(&directory).await.ok()? != directory
+        {
+            return None;
+        }
     }
-    let file = public.join(name);
+    let file = directory.join(name);
     if !fs::symlink_metadata(&file).await.ok()?.is_file()
         || fs::canonicalize(&file).await.ok()? != file
     {
@@ -50,7 +88,7 @@ async fn read_asset(root: &Path, name: &str, remote: bool) -> Option<Vec<u8>> {
             .then_some(value)
     })?;
     let mut updated = fs::metadata(file).await.ok()?.modified().ok()?;
-    for (dir, extra) in [(&root, "py"), (&public, "css")] {
+    for (dir, extra) in [(&root, "py"), (&directory, "css")] {
         let mut entries = fs::read_dir(dir).await.ok()?;
         while let Some(entry) = entries.next_entry().await.ok()? {
             let path = entry.path();
@@ -81,7 +119,13 @@ async fn read_asset(root: &Path, name: &str, remote: bool) -> Option<Vec<u8>> {
 }
 
 pub async fn serve(root: &Path, host: &str, path: &str) -> Option<Response<Full<Bytes>>> {
-    let (name, mime) = asset(path)?;
+    let (name, mime, offline) = match offline_asset(path) {
+        Some((name, mime)) => (name, mime, true),
+        None => {
+            let (name, mime) = asset(path)?;
+            (name, mime, false)
+        }
+    };
     // An authority cannot append additional CSP sources or directives.
     let authority = host.parse::<hyper::http::uri::Authority>().ok()?;
     if host.contains('@')
@@ -93,13 +137,20 @@ pub async fn serve(root: &Path, host: &str, path: &str) -> Option<Response<Full<
     }
     let remote = !matches!(authority.host(), "127.0.0.1" | "localhost" | "[::1]");
     let ws = if remote { "wss" } else { "ws" };
-    let csp = format!(
-        "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-         worker-src 'self'; connect-src 'self' {ws}://{host} https://*.workers.dev; \
-         frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-    );
+    let csp = if name == "offline-model.js" {
+        // This explicit-download worker has no mic or session access.
+        "default-src 'none'; connect-src https://huggingface.co https://*.huggingface.co https://*.hf.co".to_owned()
+    } else if offline {
+        OFFLINE_CSP.to_owned()
+    } else {
+        format!(
+            "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+             worker-src 'self'; connect-src 'self' {ws}://{host} https://*.workers.dev; \
+             frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        )
+    };
     // Missing or unsafe allowlisted assets must never fall through to the proxy.
-    let (status, kind, body) = match read_asset(root, name, remote).await {
+    let (status, kind, body) = match read_asset(root, name, remote, offline).await {
         Some(bytes) => (200, mime, Bytes::from(bytes)),
         None => (
             404,
@@ -150,6 +201,108 @@ mod tests {
             assert!(asset(path).is_none(), "{path}");
         }
         assert_eq!(asset("/icon-192.png").unwrap().1, "image/png");
+    }
+
+    #[test]
+    fn offline_allowlist_excludes_private_and_dynamic_paths() {
+        for path in [
+            "/.run/offline/worker.js",
+            "/offline/worker.js",
+            "/../worker.js",
+            "/%2e%2e/engine.js",
+            "/engine.js:secret",
+            "/worker.js.map",
+            "/custom.wasm",
+            "/ort-wasm-simd-threaded.asyncify.wasm",
+            "/ort-wasm-simd-threaded.jsep.wasm",
+            "/ort-wasm-simd-threaded.jsep.mjs",
+            "/model.bin",
+            "/tab-dictation.user.js",
+            "/__hot",
+            "/live",
+            "/private.json",
+            "/campp.onnx",
+        ] {
+            assert!(offline_asset(path).is_none(), "{path}");
+        }
+        for path in ["/app.js", "/screen.css", "/", "/icon-192.png"] {
+            assert!(offline_asset(path).is_none());
+            assert!(asset(path).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn packaged_inference_is_local_only_and_never_falls_back_to_public() {
+        let root = std::env::temp_dir().join(format!(
+            "otoji-offline-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let public = root.join("public");
+        let run = root.join(".run");
+        let bundle = run.join("offline");
+        fs::create_dir_all(&public).await.unwrap();
+        fs::create_dir_all(&bundle).await.unwrap();
+        let host = "jr.example.test";
+        fs::write(public.join("worker.js"), "not staged")
+            .await
+            .unwrap();
+        assert_eq!(
+            serve(&root, host, "/worker.js").await.unwrap().status(),
+            404
+        );
+        for path in [
+            "/offline.html",
+            "/dictation-sw.js",
+            "/engine.js",
+            "/worker.js",
+            "/speaker-worker.js",
+            "/speaker-api.js",
+            "/ort-wasm-simd-threaded.mjs",
+            "/ort-wasm-simd-threaded.wasm",
+            "/ort-wasm-simd-threaded.asyncify.mjs",
+            "/qwen-runtime.bin",
+        ] {
+            let file = bundle.join(&path[1..]);
+            fs::write(&file, path).await.unwrap();
+            let reply = serve(&root, host, path).await.unwrap();
+            assert_eq!(reply.status(), 200);
+            let mime = if path.ends_with(".wasm") {
+                "application/wasm"
+            } else if path.ends_with(".bin") {
+                assert!(!reply.headers().contains_key("content-encoding"));
+                "application/octet-stream"
+            } else if path.ends_with(".html") {
+                "text/html; charset=utf-8"
+            } else {
+                "text/javascript; charset=utf-8"
+            };
+            assert_eq!(reply.headers()["content-type"], mime);
+            assert!(!reply.headers().contains_key("service-worker-allowed"));
+            let csp = reply.headers()["content-security-policy"].to_str().unwrap();
+            assert!(csp.contains("connect-src 'self' blob:;"));
+            assert!(csp.contains("'wasm-unsafe-eval'"));
+            assert!(!csp.contains("https:") && !csp.contains("wss:"));
+            assert_eq!(reply.into_body().collect().await.unwrap().to_bytes(), path);
+            fs::remove_file(file).await.unwrap();
+        }
+        fs::remove_dir(&bundle).await.unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&public, &bundle).unwrap();
+            assert_eq!(
+                serve(&root, host, "/worker.js").await.unwrap().status(),
+                404
+            );
+            fs::remove_file(&bundle).await.unwrap();
+        }
+        fs::remove_dir(run).await.unwrap();
+        fs::remove_file(public.join("worker.js")).await.unwrap();
+        fs::remove_dir(public).await.unwrap();
+        fs::remove_dir(root).await.unwrap();
     }
 
     #[tokio::test]
