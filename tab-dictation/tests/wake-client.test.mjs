@@ -654,3 +654,28 @@ test('telegram cues once during preview and sends across final boundaries',async
     assert.deepEqual(hub.ui.cues,['route','named','send'])
   }
 })
+
+test('a hydrated composer is relabeled, manual edits block delivery',async()=>{
+  const {first,hub,live,log}=fixture()
+  first.el.id='mobile-composer-prompt'
+  first.el.value=''
+  first.doc.querySelectorAll=()=>[first.el]
+  live.autoNames=true
+  first.sync()
+  await sleep(15)
+  const before=hub.ui.bindings.textContent
+  first.el.parentElement={}
+  first.sync()
+  await sleep(15)
+  const after=hub.ui.bindings.textContent
+  assert.notEqual(after,before)
+  assert.match(after,/^\p{Script=Han}{4}$/u)
+  first.el.value='manual'
+  const event=new Event('input')
+  event.composedPath=()=>[first.el]
+  first.doc.dispatchEvent(event)
+  assert.equal(hub.ui.bindings.textContent,after)
+  log([after+' hello over'])
+  await sleep(15)
+  assert.equal(first.el.value,'manual')
+})

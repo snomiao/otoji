@@ -721,6 +721,24 @@ try {
   assert.ok(names.every(Boolean))
   assert.equal(await page.evaluate(()=>document.activeElement.id),'message')
   console.log('Visible distinct labels on all four fields including unfocused controls')
+  await page.evaluate(()=>{
+    const el=document.createElement('textarea')
+    el.id='mobile-composer-prompt'
+    el.style='display:block;width:619px;height:24px'
+    document.body.prepend(el)
+  })
+  await wait(()=>document.querySelectorAll('[data-otoji-bound]').length>=5)
+  await page.evaluate(()=>{
+    const el=document.createElement('div')
+    window.fixture.beforeSwap=new Set(document.querySelectorAll('[data-otoji-bound]'))
+    el.id='prompt-textarea'
+    el.className='ProseMirror'
+    el.contentEditable='true'
+    el.style='width:500px;height:30px'
+    document.querySelector('#mobile-composer-prompt').replaceWith(el)
+  })
+  await wait(()=>[...document.querySelectorAll('[data-otoji-bound]')].some(el=>!window.fixture.beforeSwap.has(el)&&getComputedStyle(el).visibility==='visible'))
+  console.log('Late mobile textarea and rich composer discovery passed')
   await voice('Otoji Otoji stop over','已关闭')
   assert.ok(await page.evaluate(()=>window.fixture.stopped))
   assert.equal((await sent()).length,8)
