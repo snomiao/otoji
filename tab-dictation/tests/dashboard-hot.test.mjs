@@ -55,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({privateBrowser=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://'+host+'/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -168,7 +168,11 @@ function fixture({fresh=false, host='unit.test', locations, activity, sessionSto
     Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
     navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
-    TabDictationBrowser:browser ? engine() : undefined,
+    TabDictationBrowser:browser || privateBrowser ? engine() : undefined,
+    Worker:class {
+      constructor(url){state.workerURL=url.href;queueMicrotask(()=>this.onmessage?.({data:{done:true}}))}
+      terminate(){}
+    },
     AbortController, performance:{timeOrigin:performance.timeOrigin,now:()=>performance.now(),getEntriesByType:()=>[{type:navigation}]}, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
@@ -1266,5 +1270,33 @@ test('ASR off retains the track without delivering audio and reuses it on re-ena
   await change(true)
   assert.equal(h.requests.length,1)
   assert.equal(h.sockets.length,2)
+  h.emit('stop')
+})
+
+test('private dashboard can select the browser worker without a native ASR connection',async()=>{
+  const h=fixture({privateBrowser:true})
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  const model=h.field('asr-model')
+  model.value='browser-lite'
+  model.dispatchEvent(new Event('change'))
+  assert.equal(h.workerURL,undefined)
+  await h.start()
+  assert.match(h.workerURL,/offline-model.js$/)
+  assert.equal(h.requestedModel,'lite')
+  assert.equal(h.sockets[0].url,undefined)
+  assert.equal(h.field('service-local').hidden,false)
+  h.emit('stop')
+})
+test('profile names lead vocabulary in supplied visibility order without mutating the custom list',async()=>{
+  const h=fixture({fresh:true,storage:{getItem:key=>key==='otoji.speaker.v1'?'off':null}})
+  h.field('words').value='Pine,Oak'
+  await h.start()
+  const emit=names=>h.document.dispatchEvent(new CustomEvent('tab-dictation:binding-words',{detail:JSON.stringify(names)}))
+  emit(['Oak','Maple'])
+  const latest=()=>h.sockets[0].sent.filter(s=>typeof s==='string'&&s.includes('vocabulary')).map(s=>JSON.parse(s)).at(-1)
+  assert.deepEqual(latest().manual,['Oak','Maple','Pine'])
+  assert.equal(h.field('words').value,'Pine,Oak')
+  emit([])
+  assert.deepEqual(latest().manual,['Pine','Oak'])
   h.emit('stop')
 })

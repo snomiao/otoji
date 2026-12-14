@@ -5,10 +5,12 @@ import {runInNewContext} from 'node:vm'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
-function fixture({wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
+const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
+function fixture({collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
-  const id = ()=>String(++i)
+  const id = ()=>String(++i)+(collisions?"0000":"")
   function make(local,tabId) {
     const doc = new EventTarget(), ui = {end:{value:'完毕'},bindings:{},status:{},clear:{}}
     doc.getElementById = name=>ui[name.startsWith('wake-') ? name.slice(5) : name]
@@ -42,7 +44,7 @@ function fixture({wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,soundsAlike,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -172,6 +174,8 @@ test('panel routes to captured editor without focus and isolates names by docume
   await sleep(10)
   assert.equal(other.value,'测试')
   assert.equal(first.el.value,'draft')
+  await assert.rejects(manage('bind','小花',first.el),/重名/)
+  await manage('unbind','小花')
   await manage('bind','小花',first.el)
   log(['小花，下一次完毕'],{start:2})
   await sleep(10)
@@ -538,4 +542,91 @@ test('postfix confirmation waits for the exact final word and commits once',asyn
   log(['小音小音 小云 绑定输入框 立即执行'],{start:8})
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,'小云')
+})
+
+test('owner ranks bound hotwords by focus and viewport, emits changes only, clears on stop',async()=>{
+  const {hub,first,second,boxes,sent,disable}=fixture()
+  const changes=[]
+  hub.doc.addEventListener('tab-dictation:binding-words',event=>changes.push(JSON.parse(event.detail)))
+  const request=()=>hub.doc.dispatchEvent(new Event('tab-dictation:request-binding-words'))
+  for (const page of [first,second]) {
+    page.win.innerHeight=500
+    page.win.innerWidth=800
+  }
+  const rect=()=>({top:10,left:20,right:220,bottom:60,width:200,height:50})
+  const offscreen={...first.el,getBoundingClientRect:()=>({...rect(),top:600,bottom:650})}
+  const visible={...first.el,getBoundingClientRect:rect}
+  second.el.getBoundingClientRect=rect
+  await first.sync.manage('bind','远方',offscreen)
+  await second.sync.manage('bind','侧屏',second.el)
+  await first.sync.manage('bind','前景',visible)
+  await first.sync.manage('bind','焦点',first.el)
+  await sleep(5)
+  assert.deepEqual(changes.at(-1),['焦点','前景','侧屏','远方'])
+  const count=changes.length
+  first.win.dispatchEvent(new Event('resize'))
+  first.doc.dispatchEvent(new Event('focusin'))
+  await sleep(5)
+  assert.equal(changes.length,count)
+  request()
+  assert.equal(changes.length,count+1)
+  second.doc.hidden=true
+  second.doc.dispatchEvent(new Event('visibilitychange'))
+  await sleep(5)
+  assert.deepEqual(changes.at(-1),['焦点','前景','远方','侧屏'])
+  offscreen.getBoundingClientRect=rect
+  first.doc.dispatchEvent(new Event('scroll'))
+  await sleep(5)
+  assert.deepEqual(changes.at(-1),['焦点','远方','前景','侧屏'])
+  await first.sync.manage('unbind','前景')
+  assert.deepEqual(changes.at(-1),['焦点','远方','侧屏'])
+  const reports=[...boxes.values()].filter(box=>box.name.includes('.visibility.'))
+  assert.ok(reports.length>=4)
+  for (const {msg} of reports) assert.deepEqual(Object.keys(msg).sort(),['at','ranks','version'])
+  assert.doesNotMatch(JSON.stringify(sent),/焦点|远方|侧屏|前景|draft|example.test/)
+  disable()
+  assert.deepEqual(changes.at(-1),[])
+})
+
+test('identical random seeds give every public editor a unique name without moving focus',async()=>{
+  const {first,hub,live,log}=fixture({collisions:true})
+  const input=type=>({...first.el,tagName:'INPUT',type})
+  const editors=['text','search','url','email','tel'].map(input)
+  const secret={...input('text'),private:true}
+  const disabled={...input('text'),readOnly:true}
+  const nested={...first.el}
+  const host={shadowRoot:{querySelectorAll:()=>[nested]}}
+  const page=[first.el,...editors,host,secret,disabled,input('password')]
+  first.doc.querySelectorAll=()=>page
+  await first.sync.manage('bind','松林月光',first.el)
+  live.autoNames=true
+  first.sync()
+  await sleep(15)
+  const names=Array.from(await first.sync.manage('list'))
+  assert.equal(new Set(names).size,7)
+  assert.equal(names[0],'松林月光')
+  assert.equal(first.sync.focusName(first.el),names[0])
+  log(names.slice(1).map((name,i)=>name+'，内容'+i+'完毕'))
+  await sleep(15)
+  assert.deepEqual([...editors,nested].map(el=>el.value),names.slice(1).map((_,i)=>'draft内容'+i))
+  assert.equal(secret.value,'draft')
+  assert.equal(disabled.value,'draft')
+  assert.equal(first.el.value,'draft')
+  assert.equal(hub.ui.bindings.textContent,names.join('、'))
+  for (let i=0;i<32;i++) page.push(input('text'))
+  first.doc.dispatchEvent(new Event('toggle'))
+  for (let n=0;n<100 && hub.ui.bindings.textContent.split('、').length<39;n++) await sleep(10)
+  assert.equal(new Set(await first.sync.manage('list')).size,39)
+})
+
+test('a homophone cannot steal a name across pages, including polyphonic Han and kana',async()=>{
+  const {first,second,hub,log}=fixture()
+  assert.ok(soundsAlike('重庆','崇庆'))
+  assert.ok(soundsAlike('橋','桥'))
+  assert.ok(soundsAlike('ジカン','ぢかん'))
+  await first.sync.manage('bind','小林',first.el)
+  await assert.rejects(second.sync.manage('bind','晓琳',second.el),/同音/)
+  log(['小音小音绑定晓琳立即执行'])
+  await sleep(8)
+  assert.equal(hub.ui.bindings.textContent,'小林')
 })

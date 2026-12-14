@@ -120,7 +120,8 @@ try {
     })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,focusSend:!!f.focusSend,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+    f.nameAll=()=>{f.automatic=true;advertise()}
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
       f.wake=true
@@ -706,6 +707,20 @@ try {
   await page.evaluate(()=>{ getSelection().removeAllRanges(); window.fixture.lastFocus=null })
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  await page.evaluate(()=>{
+    for(const tag of ['input','textarea']){
+      const el=document.createElement(tag)
+      el.style='display:block;margin:38px 10px;width:200px;height:28px'
+      document.body.append(el)
+    }
+    window.fixture.nameAll()
+  })
+  await wait(()=>[...document.querySelectorAll('[data-otoji-bound]')].filter(el=>getComputedStyle(el).visibility==='visible').length>=4)
+  const names=await page.evaluate(()=>[...document.querySelectorAll('[data-otoji-bound]')].map(el=>window.fixture.roots.get(el).querySelector('#td-bound-label').textContent))
+  assert.equal(new Set(names).size,names.length)
+  assert.ok(names.every(Boolean))
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'message')
+  console.log('Visible distinct labels on all four fields including unfocused controls')
   await voice('Otoji Otoji stop over','已关闭')
   assert.ok(await page.evaluate(()=>window.fixture.stopped))
   assert.equal((await sent()).length,8)

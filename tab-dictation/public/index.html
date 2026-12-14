@@ -266,6 +266,8 @@
           <label><small>4c2</small><input id="local-polish" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
+          <label class="timing send-phrase">发送口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
+          <small id="send-phrase-note">句末说出口令可跳过倒计时</small>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
@@ -315,15 +317,25 @@
       </section>
 
     </div>
-    <section class="try log-panel" aria-labelledby="log-title" data-no-dictation>
+    <section class="try log-panel" aria-labelledby="log-title">
       <div class="line">
-        <div class="log-heading"><h2 id="log-title">听写记录</h2><span id="log-count">0 句</span></div>
-        <button type="button" id="log-clear" disabled>清除记录</button>
+        <div class="log-heading"><h2 id="log-title">笔记</h2><span id="log-count">0 句</span></div>
+        <div class="note-actions">
+          <button type="button" id="notes-mode" aria-pressed="false">详情</button>
+          <button type="button" id="notes-copy">复制</button>
+          <button type="button" id="log-clear" disabled>清空</button>
+        </div>
       </div>
-      <p class="log-note">含未写入的内容。刷新或关闭本页即清空。</p>
+      <p class="log-note">可直接编辑，悬停查看详情。刷新或关闭本页后清空。</p>
+      <textarea id="notes" aria-label="笔记" data-no-dictation data-no-reading autocomplete="off" spellcheck="false" placeholder="开始说话，或直接打字…"></textarea>
+      <div id="notes-mirror" aria-hidden="true" data-no-dictation data-no-reading></div>
       <p id="log-empty">等待听写</p>
-      <div id="log-list" role="region" tabindex="0" aria-label="按时间排列的听写记录" hidden></div>
+      <div id="log-list" data-no-dictation role="region" tabindex="0" aria-label="笔记详情" hidden></div>
       <p id="log-notice" role="status" aria-live="polite"></p>
+    <section class="note-test">
+      <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
+      <textarea id="test" disabled rows="2" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
+    </section>
     </section>
     <div id="words-settings">
     <section class="try" id="vocabulary" hidden>
@@ -460,10 +472,7 @@
       <div id="adapter-list"></div>
     </section>
     <section id="reading-settings" class="try" data-no-dictation></section>
-    <section class="try">
-      <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
-      <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
-    </section>
+
   </main>
   <dialog id="connector-guide" aria-labelledby="connector-title" data-no-dictation data-no-reading>
     <div class="line">

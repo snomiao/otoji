@@ -530,3 +530,23 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
   .td-screen #service-badges { margin-right:auto; margin-left:4px; gap:3px; }
   #service-badges > span { font-size:10px; padding:2px 5px; }
 }
+
+.log-panel:not(.details) :is(#log-list,#log-empty), .log-panel.details #notes {display:none}
+.note-actions {display:flex;gap:4px}
+#notes,#notes-mirror {margin:6px 0 0;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;font:400 16px/1.65 system-ui,sans-serif;letter-spacing:normal;padding:5px 2px;border:0;tab-size:4;text-align:start}
+#notes {flex:1 1 0;min-height:60px;resize:none;background:transparent;border-radius:4px;overflow:auto}
+#notes-mirror {position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;height:auto}
+.note-test {margin-top:8px;border-top:1px solid #dce7e0;padding-top:6px}
+.note-test .line span {font-size:12px;color:#5a7065}
+.td-screen .note-test #test {flex:none;min-height:38px;height:clamp(40px,7vh,78px);margin:4px 0 0;padding:6px 9px;font-size:16px}
+@media(max-width:880px){
+  body.td-screen:has(#log-empty:not([hidden])) {grid-template-rows:auto auto minmax(0,1fr) auto minmax(0,1.1fr) auto}
+  .log-panel .log-note {display:none}
+  .note-test .line h2 {font-size:13px}
+  .note-test {margin-top:4px;padding-top:3px}
+  #notes {min-height:38px}
+  .td-screen .note-test #test {height:38px}
+}
+
+#delivery-settings #send-phrase {width:7.5em;min-width:0;flex-shrink:1;font:inherit;padding:3px 7px;border:1px solid #cddad2;border-radius:7px}
+.pipeline #delivery-settings #send-phrase-note {width:auto;white-space:normal;font:12px/1.35 system-ui;color:#4c695c}

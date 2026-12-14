@@ -164,3 +164,23 @@ test('a watchdog timeout, user edit or lost lock prevents an automatic click', a
     assert.equal(group.lock,null)
   }
 })
+
+test('a configured terminal send phrase is stripped and requires a fresh quiet confirmation',async()=>{
+  const {group,add,tick,sent}=composer('Hello 现在送出')
+  group.lock.phrase='现在送出'
+  add(0,'Hello 现在送出')
+  await tick()
+  await tick()
+  assert.deepEqual(sent,[])
+  await tick(20)
+  assert.deepEqual(sent,['Hello'])
+})
+test('a separate spoken send marker accelerates the previous draft and is never sent itself',async()=>{
+  const {group,add,tick,sent}=composer('Hello 立即发送')
+  group.lock.phrase='立即发送'
+  add(0,'Hello')
+  add(1,'立即发送')
+  for(let i=0;i<6;i++)await tick(20)
+  assert.deepEqual(sent,['Hello.'])
+  assert.equal(group.lock.consumed,'Hello 立即发送')
+})

@@ -139,6 +139,7 @@
   function bindJournal(history, listen, signal, polish, mode, activePage) {
     const box = $('log-list')
     if (!box) return null
+    const notes=globalThis.otojiNotes?.mount(history,listen,signal)
     const clear = $('log-clear')
     const notice = $('log-notice')
     const statuses = {written:'已写入', waiting:'等待原框', 'no-target':'未投递', sensitive:'敏感跳过',
@@ -184,12 +185,18 @@
 
     function sync() {
       box.hidden = !count
-      clear.disabled = !count
+      clear.disabled = !count && !history.notebook?.body.length
       $('log-empty').hidden = !!count
       set($('log-count'), count + ' 句')
       if (history.pinned) box.scrollTop = box.scrollHeight
     }
 
+    function refreshNotes(){
+      if(!notes)return
+      const ordered=[...views.values()].sort((a,b)=>a.start-b.start)
+      notes.sync(ordered.map(v=>v.note))
+    }
+    if(notes)listen($('notes'),'input',()=>{clear.disabled=!count && !$('notes').value})
     function render(entry) {
       let view = views.get(entry.key)
       if (!view) {
@@ -217,6 +224,8 @@
       const times = (entry.timing || []).map((v,i)=>Number.isFinite(v)
         ? ['聚焦','失焦','开始说话','停止说话','识别完成'][i]+' '+new Date(v).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}) : '')
       view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段', ...times].filter(Boolean).join(' · ')
+      view.note={key:entry.key,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
+      refreshNotes()
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
       count += entry.sentences.length - view.rows.length
@@ -341,6 +350,7 @@
         if (entry.session === history.session) history.cleared.set(entry.key, entry.through)
       }
       polish?.clear?.()
+      notes?.clear()
       history.entries.clear()
       pendingTitles.clear()
       views.clear()
@@ -1321,6 +1331,7 @@
         wake.checked=commands.checked || named.checked
         wakeEpoch++
         syncRoutes(field===named)
+        if(field===named && current?.key)preferences()
         reflectInput()
         if (current?.key) announce(current.key)
       })
@@ -1353,6 +1364,29 @@
         syncRoutes(true)
         reflectInput()
         if (current?.key) announce(current.key)
+      })
+    }
+    const phraseField=$('send-phrase')
+    const validPhrase=value=>typeof value==='string' && /^[\p{L}\p{N} ]{4,32}$/u.test(value) &&
+      [...value.replaceAll(' ','')].length>=4
+    let sendPhrase='立即发送'
+    if(phraseField){
+      try{
+        const saved=localStorage.getItem('otoji.sendPhrase')
+        if(validPhrase(saved))sendPhrase=saved
+      }catch{}
+      phraseField.value=sendPhrase
+      listen(phraseField,'change',()=>{
+        const next=phraseField.value.normalize('NFKC').trim().replace(/\s+/g,' ')
+        if(!validPhrase(next)){
+          phraseField.value=sendPhrase
+          $('send-phrase-note').textContent='请至少输入 4 个字，已保留原口令'
+          return
+        }
+        $('send-phrase-note').textContent='句末说出口令可跳过倒计时'
+        phraseField.value=sendPhrase=next
+        try{localStorage.setItem('otoji.sendPhrase',next)}catch{}
+        if(current?.key)announce(current.key)
       })
     }
     const delay = $('send-delay')
@@ -1412,8 +1446,8 @@
         if (level && rule() === 2) level.value = '1'
       }
       reflectRule()
-      if ($('write-path')) $('write-path').textContent = wake?.checked && !writing() ? '语音指令 / 指名投送' : enabled ? '其他标签页的输入框' : '仅听写记录'
-      if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip() : !enabled ? '仅保留听写记录，不写入或发送。' :
+      if ($('write-path')) $('write-path').textContent = wake?.checked && !writing() ? '语音指令 / 指名投送' : enabled ? '其他标签页的输入框' : '仅笔记'
+      if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip() : !enabled ? '仅保留笔记，不写入或发送。' :
         wake?.checked && !writing() ? '仅处理已启用的语音指令或指名投送。' :
         suggestionsOnly() ? '此润稿模式仅提供建议，自动发送暂停。' :
         (wake?.checked ? '未匹配指令或指名投送的句子写入焦点框。' : '') + '聚焦空白聊天框后才可自动发送。失焦、编辑或新语音会中断倒计时。'
@@ -1464,7 +1498,7 @@
       if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:current?.choice==='browser-lite',
-          focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
+          sendPhrase, focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
           sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
@@ -1579,6 +1613,15 @@
       if ($('context').checked) $('scope').value = wordsRule.value
       preferences()
     })
+    let bindingWords=[]
+    listen(document,'tab-dictation:binding-words',event=>{
+      if(!current?.key || current.standalone)return
+      let words
+      try{words=JSON.parse(event.detail)}catch{return}
+      if(!Array.isArray(words))return
+      bindingWords=words.filter(w=>typeof w==='string' && validTerm(w)).slice(0,128)
+      preferences()
+    })
     function preferences() {
       renderWeights()
       if (wordsRule) wordsRule.value = $('context').checked ? $('scope').value : 'manual'
@@ -1599,7 +1642,12 @@
         site:'默认只用同源热词。仅从脚本可访问的已打开页面和本次听写的同源记录中提取。'
       }[$('scope').value]
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
-        current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual}))
+        // Session-local names never go into the user's custom word field or storage.
+        const ranked=new Map()
+        for(const word of [...(named?.checked?bindingWords:[]),...manual]){
+          if(!ranked.has(word.toLowerCase()))ranked.set(word.toLowerCase(),word)
+        }
+        current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
         announce(current.key)
       }
     }
@@ -1672,13 +1720,13 @@
       refresh.hidden = false
       refresh.disabled = !!current
       refresh.textContent = current ? '有更新 · 请先关麦' : '立即更新'
-      refresh.title = '刷新会清空本页听写记录，请先复制需要保留的内容。'
+      refresh.title = '刷新会清空本页笔记，请先复制需要保留的内容。'
     }
     if (refresh) {
       listen(document,'tab-dictation:refresh-required',showRefresh)
       listen(refresh,'click',event=>{
         if (event.isTrusted && !current && !refresh.hidden &&
-            window.confirm('刷新将清空本页听写记录，确定更新？') && !current) location.reload()
+            window.confirm('刷新将清空本页笔记，确定更新？') && !current) location.reload()
       })
       if (history.refreshRequired || document.documentElement.dataset.updateAvailable) showRefresh()
     }
@@ -1752,6 +1800,7 @@
       }
       s.abort.abort()
       s.engine?.close()
+      bindingWords=[]
       if (s.key) journal?.end()
       polish?.stop?.()
       reflectInput()
@@ -2334,7 +2383,7 @@
                 $('vocabulary').hidden = !s.vocabulary
                 $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
               }
-              if (s.vocabulary) preferences()
+              if (s.vocabulary) {preferences();document.dispatchEvent(new Event('tab-dictation:request-binding-words'))}
               s.activate = () => {
                 heartbeat()
                 if (!s.registering && !s.standalone) reading?.start()
