@@ -1,0 +1,7 @@
+﻿{
+  "name": "@otoji/auth",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "bun test" },
+  "dependencies": { "better-auth": "1.7.30" }
+}
