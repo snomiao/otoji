@@ -211,7 +211,7 @@
     const items = [
       ['模型','.intro'], ['连接','.guide'], ['热词','#words-config'],
       ['润稿','#polish-settings'], ['发送','.send-settings'],
-      ['朗读','#reply-mode'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
+      ['朗读','#reply-mode'], ['唤醒','#wake-settings'], ['指令','#adapter-settings'], ['试写','#test']
     ].map(([label,selector]) => {
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -219,6 +219,7 @@
       nav.appendChild(btn)
       const item = {btn,selector}
       on(btn,'click',() => {
+        if (selector==='#adapter-settings') return main.querySelector('#adapter-config')?.click()
         if (selector==='#reply-mode') return main.querySelector('#reply-config')?.click()
         if (selector==='#words-config') return main.querySelector('#words-config')?.click()
         const panel = item.panel

@@ -526,7 +526,34 @@
         return rms
       }
     }
-    const engine = globalThis.TabDictationBrowser
+    let engine = globalThis.TabDictationBrowser
+    async function browserRuntime() {
+      if (!engine) {
+        await import(asset('engine.js').href)
+        engine=globalThis.TabDictationBrowser
+      }
+      if(!engine?.prepare)throw Error('Browser recognition unavailable')
+      return engine
+    }
+    function cacheBrowserModel(signal,progress) {
+      return new Promise((resolve,reject)=>{
+        const worker=new Worker(asset('offline-model.js'))
+        const finish=ok=>{
+          worker.terminate()
+          signal.removeEventListener('abort',cancel)
+          if(ok) resolve()
+          else reject(Error('SenseVoice download failed'))
+        }
+        const cancel=()=>finish(false)
+        worker.onerror=cancel
+        worker.onmessage=({data})=>{
+          if(data.done||data.failed)finish(!!data.done)
+          else if(Number.isFinite(data.percent)) progress('正在下载 SenseVoice · '+data.percent+'%')
+        }
+        if(signal.aborted)cancel()
+        else signal.addEventListener('abort',cancel,{once:true})
+      })
+    }
     const toggle = $('toggle')
     const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
     const wsUrl = new URL('live', base)
@@ -559,11 +586,13 @@
         const s=current
         const row=(id,mb)=>({mb,shared:true, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
-        return {lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
+        let lite={mb:228,downloaded:false}
+        try { lite=(await (await browserRuntime()).modelStatus()).lite } catch {}
+        return {'browser-lite':lite,lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
       }
       window.TabDictationLocations.unload = async id => {
         const s=current
-        if (!inBrowser || !s || s.gated || s.actual!==id || s.catching || !s.ready) return false
+        if ((!inBrowser && id!=='browser-lite') || !s || s.gated || s.actual!==id || s.catching || !s.ready) return false
         return !!(await s.gate?.unload())
       }
     }
@@ -617,6 +646,26 @@
     let latency, lowMemory = false
     const nativeName = place?.textContent || '本机'
     const locations = window.TabDictationLocations?.mount(ui.signal,()=>{updatePicker(); latency?.refresh()})
+    const recognize=$('asr-enabled')
+    if(recognize){
+      recognize.checked=true
+      try{recognize.checked=localStorage.getItem('otoji.asr.enabled')!=='off'}catch{}
+      listen(recognize,'change',()=>{
+        try{localStorage.setItem('otoji.asr.enabled',recognize.checked?'on':'off')}catch{}
+        if(current){
+          // Keep the live track but destroy the old recognizer and its audio queue.
+          // Re-enrollment and external services still require explicit consent.
+          const confirm=recognize.checked && (speaker?.checked || resolveChoice()==='byok')
+          if(confirm)stop('请确认声纹或外部服务后重新开麦。')
+          else switchCapture()
+        }
+        updatePicker()
+      })
+    }
+    function switchCapture(){
+      const saved=stop('','settings')
+      if(saved)void start(saved)
+    }
     const speaker = $('speaker-filter')
     const dialog = $('speaker-dialog'), record = $('speaker-record'), begin = $('speaker-start')
     const speakerModel = $('speaker-model'), step = $('speaker-step'), progress = $('speaker-progress')
@@ -687,7 +736,10 @@
     }
     if (speaker) {
       speaker.checked = history.speaker === true
-      listen(speaker,'change',()=>rememberSpeaker(speaker.checked))
+      listen(speaker,'change',()=>{
+        rememberSpeaker(speaker.checked)
+        if(current?.gated && !speaker.checked)switchCapture()
+      })
       speakerStatus('待登记')
     }
     const picker = $('asr-model')
@@ -696,7 +748,7 @@
     if (!history.asrChoice) {
       try {
         const saved = localStorage.getItem(pref)
-        if (['auto','qwen','lite'].includes(saved)) choice = saved
+        if (['auto','qwen','lite'].includes(saved) || (!inBrowser && saved==='browser-lite')) choice = saved
       } catch { /* private browsing */ }
     }
     function showPressure(state) {
@@ -714,11 +766,16 @@
       line.hidden = !notes.length
     }
     function updatePicker() {
+      refreshBadges()
       if (!picker) return
       picker.value = choice
       locations?.refresh()
       const remote = locations?.apiOnly('asr')
-      if (!current && place) place.textContent = remote ? 'API ' : nativeName
+      if (!current && place) place.textContent = remote ? 'API ' : choice==='browser-lite'?'浏览器':nativeName
+      if(recognize && !recognize.checked){
+        $('asr-note').textContent='仅显示音量，不识别或缓存语音。'
+        return
+      }
       if (remote) {
         $('asr-note').textContent = '仅转写已聚焦的普通输入框。语音会发送至 '+new URL(locations.config('asr').endpoint).host
         if (!current) $('model').textContent = locations.config('asr').model
@@ -726,7 +783,7 @@
       }
       $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
-        $('model').textContent = choice === 'lite' ? 'SenseVoice Small'
+        $('model').textContent = ['lite','browser-lite'].includes(choice) ? 'SenseVoice Small'
           : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
         $('vocabulary').hidden = !inBrowser && choice === 'lite'
       }
@@ -737,7 +794,7 @@
         updatePicker()
         return
       }
-      if (!['auto','qwen','lite'].includes(picker.value)) return
+      if (!['auto','qwen','lite','browser-lite'].includes(picker.value)) return
       history.asrChoice = choice = picker.value
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
@@ -988,6 +1045,38 @@
       draw()
     }
     mountAdapters()
+    function mountCommandPhrases() {
+      const fields=[$('command-prefix'),$('command-end')], note=$('command-validation')
+      if (!note || fields.some(field=>!field)) return
+      const storage='otoji.command-phrases.v1'
+      const normalized=s=>s.normalize('NFKC').trim().replace(/\s+/gu,' ')
+      function valid(s) {
+        return typeof s==='string' && s.length<=32 && /^[\p{L}\p{N} ]+$/u.test(s) &&
+          Array.from(s.replaceAll(' ','')).length>=4
+      }
+      try {
+        const saved=JSON.parse(localStorage.getItem(storage))
+        if (Array.isArray(saved) && saved.length===2 && saved.every(valid))
+          fields.forEach((field,i)=>{field.value=saved[i]})
+      } catch {}
+      function update(save) {
+        const pair=fields.map(field=>normalized(field.value))
+        const ok=pair.every(valid)
+        fields.forEach((field,i)=>field.setAttribute('aria-invalid',String(!valid(pair[i]))))
+        note.dataset.invalid=String(!ok)
+        note.textContent=ok ? '前缀和执行口令各至少 4 个字，空格不计。' : '指令已暂停。请各输入至少 4 个汉字、字母或数字，空格不计。'
+        const [start,end]=pair
+        $('command-example').textContent=ok ? [start,'发送草稿',end].join(/[a-z]/i.test(start+end)?' ':'') : ''
+        $('command-target-example').textContent=ok ? [start,'原神','启动',end].join(' ') : ''
+        if (ok && save) {
+          try { localStorage.setItem(storage,JSON.stringify(pair)) }
+          catch { note.textContent='设置仅本页有效。' }
+        }
+      }
+      for (const field of fields) listen(field,'input',()=>update(true))
+      update(false)
+    }
+    mountCommandPhrases()
     const input = $('auto-input')
     if (input) {
       try { history.autoInput ??= localStorage.getItem('otoji.autoInput') !== 'off' } catch {}
@@ -1087,6 +1176,8 @@
       deliveryCandidate({...row,raw:row.text,text:localPolish(row.text)},'local')
     })
     function deliverWake(s,msg) {
+      if (activation?.target===msg.target && activation.title)
+        msg={...msg,title:activation.title}
       const dispatch=row=>document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(row)}))
       if (!locations?.apiOnly('wake')) return dispatch(msg)
       if (!Array.isArray(msg.sentences) || !Number.isSafeInteger(msg.finalized) ||
@@ -1372,7 +1463,7 @@
     function announce(key, old = '') {
       if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
-        detail: JSON.stringify({ key, old, at: Date.now(),
+        detail: JSON.stringify({ key, old, at: Date.now(), browserSession:current?.choice==='browser-lite',
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
           sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
@@ -1380,17 +1471,17 @@
       }))
     }
 
-    const asrNames = {qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
+    const asrNames = {'browser-lite':'SenseVoice',qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
     function path(mode) {
       const provider=mode==='byok' ? locations?.config('asr') : null
       const p=polish?.activeModel?.() || ''
       const gate=speaker?.checked ? locations?.apiOnly('speaker') ? locations.config('speaker').model : 'CAM++' : ''
-      const name=provider ? 'API · '+provider.model : (inBrowser?'浏览器':'设备')+' · '+asrNames[mode]
+      const name=provider ? 'API · '+provider.model : (inBrowser||mode==='browser-lite'?'浏览器':'设备')+' · '+asrNames[mode]
       const label=[name,gate,p].filter(Boolean).join(' → ')
       const id=JSON.stringify([mode,provider?.endpoint,provider?.model,gate,p,$('polish-range')?.value,history.endpointMs,wake?.checked])
       return {id,label,mode,polish:!!p}
     }
-    const paths=()=>['qwen','lite',...(locations?.config('asr') ? ['byok'] : [])].map(path)
+    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-lite']),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
     function choose(id) {
       const selected=paths().find(p=>p.id===id)
@@ -1413,8 +1504,51 @@
       const fast=candidates.find(p=>p.id===best)?.mode
       const local=candidates.filter(p=>p.mode!=='byok')
       if (fast==='qwen' && lowMemory && local.some(p=>p.mode==='lite')) return 'lite'
+      if(!fast && allowed?.includes('browser-lite') && !allowed.includes('lite'))
+        return lowMemory || !allowed.includes('qwen') ? 'browser-lite' : 'qwen'
       return fast || (local.length===1 ? local[0].mode : 'auto')
     }
+
+    // Report enabled processing stages, not the site serving the dashboard
+    // or a list of saved credentials. A live session pins its own model.
+    function refreshBadges() {
+      if (!$('service-badges') || ui.signal.aborted) return
+      const mode = current?.choice || resolveChoice()
+      const browser = inBrowser || offlineJR || mode==='browser-lite'
+      const host = location.hostname
+      const service = /^(localhost|127\.[\d.]+|\[::1\])$/.test(host) ? 'local' :
+        host==='otoji.org' || host==='api.otoji.org' ? 'official' : 'lan'
+      const device = browser ? 'local' : service
+      const stages = {local:[],lan:[],official:[],byok:[]}
+      const enabled=recognize?.checked!==false
+      if(enabled)stages[mode==='byok'?'byok':device].push('语音识别')
+      if (enabled && (current ? current.gated : speaker?.checked)) {
+        const external = current ? current.externalSpeaker : locations?.apiOnly('speaker')
+        stages[external?'byok':device].push('声纹筛选')
+      }
+      if (enabled && wake?.checked && !standalone() && locations?.apiOnly('wake')) stages.byok.push('唤醒词')
+      if (enabled && polish?.isEnabled?.()) {
+        const localModel = inBrowser || offlineJR ? 'local' : service
+        stages[polish.isLocal?.()?localModel:'byok'].push('润稿')
+      }
+      const mixed = stages.lan.length || stages.official.length || stages.byok.length
+      const localBadge = $('service-local')
+      const label = mixed ? '本地' : '纯本地'
+      if (localBadge.textContent!==label) localBadge.textContent=label
+      for (const [key,items] of Object.entries(stages)) {
+        const badge = $('service-'+key)
+        const title = items.join('、')
+        if (badge.hidden!==!items.length) badge.hidden = !items.length
+        if (badge.title!==title) badge.title = title
+      }
+    }
+    refreshBadges()
+    listen(document,'change',refreshBadges)
+    listen(document,'click',event=>{
+      if (['polish-toggle','polish-offline-toggle','speaker-start','speaker-skip'].includes(event.target?.id)) refreshBadges()
+    })
+    listen(document,'tab-dictation:installed',refreshBadges)
+    listen(document,'tab-dictation:state',refreshBadges)
 
     const matrix = $('word-matrix')
     function renderWeights() {
@@ -1479,7 +1613,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.19', latestLoader = '1.4.2'
+    const latestClient = '1.19.20', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1596,7 +1730,7 @@
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
-      const keep = transfer && s.key && !s.standalone && scriptReady() && track?.readyState === 'live' &&
+      const keep = transfer && (transfer==='settings' || (s.key && !s.standalone && scriptReady())) && track?.readyState === 'live' &&
         track.enabled !== false && (!s.permission || s.permission.state === 'granted')
       if (keep) track.enabled = false
       clearTimeout(s.timeout)
@@ -1632,7 +1766,7 @@
         reason || readyTip())
       reflectInstallation()
       updatePicker()
-      if (keep) return {choice:s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
+      if (keep) return {choice:s.noASR?resolveChoice():s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
     }
 
     function protect(s, track, fail) {
@@ -1700,10 +1834,14 @@
       const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,relayAvailable,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
+      const onDevice=s.choice==='browser-lite'
+      const useBrowser=inBrowser || onDevice
+      if(onDevice && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
       if (s.standalone) reflectInstallation()
-      s.gated = !!speaker?.checked
+      s.noASR=recognize?.checked===false
+      s.gated = !s.noASR && !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
-      s.externalAudio = s.externalSpeaker || s.choice==='byok'
+      s.externalAudio = !s.noASR && (s.externalSpeaker || s.choice==='byok')
       if (s.externalAudio && sleepUI?.get().enabled && sleepUI.get().mode==='wake')
         return stop('外部语音 API 不支持口令待机。')
       if (s.externalAudio && (!writing() || wake?.checked)) return stop('外部语音 API 仅支持聚焦输入，请关闭唤醒模式并启用自动输入。')
@@ -1797,11 +1935,11 @@
             // Pace replay from audio callbacks, even in background tabs with throttled timers.
             for (let i=0; i<5 && count && current===s && s.ready; i++) {
               if (ws.bufferedAmount > 32000 || ws.busy?.()) {
-                if (!inBrowser && !s.catching && count>40) reconnect('网络拥堵，正在重连')
+                if (!useBrowser && !s.catching && count>40) reconnect('网络拥堵，正在重连')
                 return
               }
               const frame = ring[head]
-              if ((s.catching || s.replaying) && inBrowser) ws.send(frame,true)
+              if ((s.catching || s.replaying) && useBrowser) ws.send(frame,true)
               else ws.send(frame)
               ring[head] = undefined
               head = (head+1)%ring.length
@@ -1817,6 +1955,7 @@
           finally { draining = false }
         }
         function transmit(frame) {
+          if (s.noASR)return
           if (buffered) return enqueue(frame)
           const ws=s.ws
           if (ws?.readyState !== WebSocket.OPEN) return
@@ -1893,7 +2032,7 @@
                 return
               }
               if (s.frames >= 300) return
-              if (inBrowser) {
+              if (useBrowser) {
                 const samples = new Int16Array(data.frame,8)
                 for (let i=0;i<320;i++) s.sample[s.frames*320+i] = samples[i]/32768
               } else ws.send(data.frame)
@@ -1902,7 +2041,7 @@
               if (s.frames === 300) {
                 speakerStatus('登记中')
                 setMode('starting','正在登记声纹','登记完成后再开始听写。')
-                if (inBrowser) {
+                if (useBrowser) {
                   s.worker.postMessage({type:'enroll',samples:s.sample},[s.sample.buffer])
                   s.sample = null
                 }
@@ -1928,25 +2067,36 @@
           s.source.connect(node)
           node.connect(ctx.destination)
         }
+        if(s.noASR){
+          capture()
+          if(current===s)setMode('listening','仅音量','麦克风已开启。语音识别已关闭，不缓存语音。')
+          return
+        }
         if (buffered) {
           capture()
           if (s !== current) return
           setMode('starting','麦克风已开启','正在准备识别')
           notice('正在准备识别')
         }
-        if (inBrowser) {
+        if (useBrowser) {
           const progress = detail => {
             if (s !== current) return
             setMode('starting', '正在准备浏览器模型', detail)
             if (buffered) notice(detail)
             else $('action').textContent = '取消准备'
           }
-          progress(s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(onDevice || s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
             let prepared
-            if ((offlineJR || navigator.onLine===false) && engine.modelStatus) {
+            if(onDevice){
+              await browserRuntime()
+              if(s!==current)return
+              await cacheBrowserModel(s.abort.signal,progress)
+              if(s!==current)return
+            }
+            if (!onDevice && (offlineJR || navigator.onLine===false) && engine.modelStatus) {
               const models=await engine.modelStatus()
               if (s!==current)return
               if (s.choice==='auto')s.choice=models.qwen.downloaded && !models.lite.downloaded ? 'qwen' : 'lite'
@@ -1956,7 +2106,7 @@
               try {
                 prepared = s.choice==='byok'
                   ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
-                  : await engine.prepare(progress, s.abort.signal, s.choice)
+                  : await engine.prepare(progress, s.abort.signal, onDevice?'lite':s.choice)
               } catch (error) {
                 if (!buffered || current!==s || offlineJR || navigator.onLine===false) throw error
                 progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
@@ -1972,12 +2122,13 @@
             }
             if (s !== current) { prepared?.close(); return }
             s.engine = prepared
-            s.actual = s.choice==='byok' ? 'byok' : prepared.model
+            s.actual = onDevice ? 'browser-lite' : s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
             $('model').textContent = s.choice==='byok' ? locations.config('asr').model : prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
             if (s.choice==='byok') return fail('请检查转写 API 地址、密钥与模型。')
+            if(onDevice)return fail('浏览器 SenseVoice 准备失败，请检查网络、缓存空间及内存。')
             return fail(s.choice === 'qwen'
               ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'
               : '浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
@@ -1989,13 +2140,14 @@
           if (s !== current || !s.registering || s.frames !== 300) return
           clearTimeout(s.speakerTimer)
           s.registering = false
+          if(speaker)speaker.disabled=false
           if (dialog?.open) dialog.close()
           speakerStatus('逐句验证')
           if (!s.standalone) reading?.start()
           if (s.standalone) setMode('listening','声纹登记完成 · 仅记录',journalTip())
           else setMode('waiting','声纹登记完成','现在可以开始听写。')
         }
-        if (s.gated && inBrowser) {
+        if (s.gated && useBrowser) {
           setMode('starting','正在准备声纹模型','首次使用需下载 CAM++ 和浏览器运行环境。')
           try {
             const worker = s.worker = s.externalSpeaker
@@ -2022,11 +2174,11 @@
           } catch { return speakerFail() }
         }
         const endpoint = new URL(wsUrl)
-        if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
-        if (s.gated && !inBrowser) endpoint.searchParams.set('speaker','1')
+        if (!useBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
+        if (s.gated && !useBrowser) endpoint.searchParams.set('speaker','1')
         function reconnect(reason,delay=1800) {
           if (s!==current || s.retry) return
-          if (!buffered || inBrowser) return fail(reason)
+          if (!buffered || useBrowser) return fail(reason)
           clearTimeout(s.timeout)
           clearInterval(s.keepAlive)
           s.ready = s.catching = false
@@ -2052,22 +2204,22 @@
           },delay)
         }
         function connect() {
-          const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker,standalone:!s.relayAvailable,relayEnabled:()=>!s.standalone}) : new WebSocket(endpoint)
+          const ws = s.ws = useBrowser ? s.engine.connect({speaker:s.worker,standalone:!s.relayAvailable,relayEnabled:()=>!s.standalone}) : new WebSocket(endpoint)
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
-          ws.onclose = ws.onerror = () => reconnect(inBrowser ? '浏览器识别已停止，请重新开启。' :
+          ws.onclose = ws.onerror = () => reconnect(useBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
           ws.onmessage = e => {
             if (s !== current) return
             const msg = JSON.parse(e.data)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()
-              if (!inBrowser && msg.type === 'speaker-ready') return enrolled()
+              if (!useBrowser && msg.type === 'speaker-ready') return enrolled()
               if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
               if (s.registering && ['log','status'].includes(msg.type)) return
             }
             if (msg.type === 'resources') return showPressure(msg)
-            if (!inBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
-            if (!inBrowser && msg.type === 'loading' && !s.key) {
+            if (!useBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
+            if (!useBrowser && msg.type === 'loading' && !s.key) {
               clearTimeout(s.timeout)
               s.timeout = setTimeout(() => reconnect('识别服务加载超时，正在重试'), 120000)
               setMode('starting', '正在加载本机识别模型', msg.model
@@ -2076,7 +2228,7 @@
               if (buffered) notice($('detail').textContent)
               return
             }
-            if (!inBrowser && msg.type === 'model-error') {
+            if (!useBrowser && msg.type === 'model-error') {
               if (msg.lowMemory && buffered) return reconnect('识别服务器（'+location.hostname+'）内存不足，10 秒后重试',10000)
               if (msg.lowMemory) return fail('识别服务器（'+location.hostname+'）可用内存不足，已暂停加载。请选自动或轻量模型，或释放服务器内存。')
               if (buffered) return reconnect('服务器模型准备失败，15 秒后重试',15000)
@@ -2157,7 +2309,7 @@
               s.quiet = 0
               s.noisy = 0
               s.registering = true
-              if (inBrowser) s.sample = new Float32Array(96000)
+              if (useBrowser) s.sample = new Float32Array(96000)
               s.speakerTimer = setTimeout(speakerFail,125000)
             }
             clearTimeout(s.timeout)
@@ -2176,9 +2328,9 @@
               if (!buffered) capture()
               if (current!==s) return
               s.vocabulary = !!msg.vocabulary
-              if (!inBrowser) s.actual=s.vocabulary?'qwen':'lite'
+              if (!useBrowser) s.actual=s.vocabulary?'qwen':'lite'
               latency?.refresh()
-              if (!inBrowser) {
+              if (!useBrowser) {
                 $('vocabulary').hidden = !s.vocabulary
                 $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
               }
@@ -2217,6 +2369,7 @@
     listen(toggle, 'click', event => {
       if (!event.isTrusted) return
       if (current) stop()
+      else if (recognize?.checked===false) void start()
       else if (speaker?.checked) openEnrollment()
       else if (speaker && skipSpeaker && history.speaker===undefined) openEnrollment(true)
       else void start()

@@ -55,8 +55,8 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({fresh=false, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
-  const location = new URL('https://unit.test/dictation/')
+function fixture({fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+  const location = new URL('https://'+host+'/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
   state.polishes = []
@@ -177,6 +177,7 @@ function fixture({fresh=false, activity, sessionStorage, navigation='navigate', 
     }
   })
 
+  if (locations) context.window.TabDictationLocations={mount:()=>locations}
   if (activity) context.window.TabDictationReading = {mount:()=>({activity,start(){},stop(){}})}
   if (polish) context.window.TabDictationPolish = module()
   document.head.append = tag => {
@@ -255,17 +256,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.19/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.20/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.19 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.20 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.19'
+  data.tabDictationVersion = '1.19.20'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.20'
+  data.tabDictationVersion = '1.19.21'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -280,7 +281,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.19'
+  data.tabDictationVersion = '1.19.20'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1225,4 +1226,45 @@ test('voiceprint opt-in requires explicit enrollment again on next visit',()=>{
   assert.equal(h.field('speaker-dialog').open,true)
   assert.equal(h.field('speaker-skip').hidden,true)
   assert.equal(h.requests.length,0)
+})
+
+test('processing badges distinguish execution sites from page hosting and only show enabled stages',()=>{
+  const visible=h=>['local','lan','official','byok'].filter(key=>!h.field('service-'+key).hidden)
+  const stages=new Set(['speaker','wake'])
+  const locations={apiOnly:key=>stages.has(key),refresh(){},config:()=>({endpoint:'https://test.invalid/',model:'test'})}
+  const h=fixture({host:'otoji.org',browser:true,polish:true,locations})
+  assert.deepEqual(visible(h),['local'])
+  assert.equal(h.field('service-local').textContent,'纯本地')
+  h.field('speaker-filter').checked=true
+  h.document.dispatchEvent(new Event('change'))
+  assert.deepEqual(visible(h),['local','byok'])
+  assert.equal(h.field('service-local').textContent,'本地')
+  assert.equal(h.field('service-byok').title,'声纹筛选')
+  h.field('speaker-filter').checked=false
+  h.polishes[0].isEnabled=()=>true
+  h.document.dispatchEvent(new Event('change'))
+  assert.equal(h.field('service-byok').title,'润稿')
+  h.polishes[0].isEnabled=()=>false
+  stages.add('asr')
+  h.document.dispatchEvent(new Event('change'))
+  assert.deepEqual(visible(h),['byok'])
+  assert.deepEqual(visible(fixture({host:'localhost'})),['local'])
+  assert.deepEqual(visible(fixture({host:'jr.example.ts.net'})),['lan'])
+  assert.deepEqual(visible(fixture({host:'otoji.org'})),['official'])
+})
+
+test('ASR off retains the track without delivering audio and reuses it on re-enable',async()=>{
+  const h=fixture()
+  await h.start()
+  const check=h.field('asr-enabled')
+  const change=async enabled=>{check.checked=enabled;check.dispatchEvent(new Event('change'));await flush()}
+  await change(false)
+  assert.equal(h.field('state').textContent,'仅音量')
+  assert.equal(h.requests[0].readyState,'live')
+  assert.equal(h.sockets[0].readyState,3)
+  assert.equal(h.sockets.length,1)
+  await change(true)
+  assert.equal(h.requests.length,1)
+  assert.equal(h.sockets.length,2)
+  h.emit('stop')
 })

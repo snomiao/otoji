@@ -32,7 +32,6 @@
     const {select,stage}=entry
     if (!select.showPopover) return
     const gate=$({wake:'wake-filter',asr:'asr-enabled',speaker:'speaker-filter',polish:'polish-enabled'}[stage])
-    const required=stage==='asr'
     const make=(tag,cls,text)=>{
       const node=document.createElement(tag)
       node.className=cls
@@ -41,7 +40,7 @@
     }
     const button=make('button','model-trigger'), panel=make('div','model-menu')
     const title=make('strong','',select.getAttribute('aria-label'))
-    const hint=make('span','model-help',required?'多选自动 · 至少选一项':'多选自动 · 不选即关闭')
+    const hint=make('span','model-help','多选自动 · 不选即关闭')
     if(stage==='polish')hint.textContent='本机多选自动 · 云端需单独授权'
     const guide=make('div','model-guide','左侧勾选多项，点名称只选一项')
     const list=make('div','model-list')
@@ -65,7 +64,7 @@
     const cloud=value=>value==='byok'||value==='api'
     const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)).map(o=>o.value)
     const selected=()=>select.value==='auto'?picked||defaults():[select.value]
-    const enabled=()=>required||gate.checked
+    const enabled=()=>gate.checked
     const open=()=>panel.matches(':popover-open')
     const on=(el,type,fn)=>el.addEventListener(type,fn,{signal})
     function position(){
@@ -84,17 +83,16 @@
       if(button.textContent!==caption)button.textContent=caption
       button.title=names.join('、')||caption
       button.setAttribute('aria-label',title.textContent+' · '+caption)
-      button.disabled=stage!=='speaker' && (select.disabled||(!required&&gate.disabled))
+      button.disabled=stage!=='speaker' && (select.disabled||gate.disabled)
       if(button.disabled&&open())panel.hidePopover()
       for(const input of list.querySelectorAll('input')){
         input.checked=values.includes(input.value)
-        input.disabled=select.disabled || !!options().find(o=>o.value===input.value)?.disabled ||
-          required&&input.checked&&values.length===1
+        input.disabled=select.disabled || !!options().find(o=>o.value===input.value)?.disabled
       }
     }
     function apply(values){
       if(!values.length){
-        if(!required&&gate.checked)gate.click()
+        if(gate.checked)gate.click()
         if(entry.config)forget()
         picked=undefined
       }else picked=values
@@ -194,11 +192,12 @@
         if(!model)continue
         const {info,release,remove,size,spinner}=controls
         const disk=model.downloaded===true?'已下载':model.partial?'部分下载':model.downloaded===false?'未下载':'缓存未知'
-        const ram=model.loading?'加载中':model.loaded?'已加载':'未加载'
+        const ram=model.loading?'加载中':'未加载'
         size.textContent=model.mb+' MB'
         size.title='预计下载大小'
         controls.model=model
-        info.textContent=model.shared?(model.loaded?'已加载':'服务端管理'):disk+' · '+ram
+        info.textContent=model.loaded?'':model.shared?'服务端管理':disk+' · '+ram
+        if(info.parentElement)info.parentElement.hidden=!!(model.shared && model.loaded)
         release.hidden=remove.hidden=!!model.shared
         release.disabled=!model.loaded || model.loading
         remove.disabled=!!model.loading || (!model.downloaded&&!model.partial)
@@ -221,7 +220,7 @@
         info.textContent='已安装 · 本机管理'
         icon(spinner,'saved','已安装')
       }
-      else if(['qwen','lite','campp'].includes(id)){
+      else if(['qwen','lite','campp','browser-lite'].includes(id)){
         const release=make('button','','释放'), remove=make('button','','删除')
         release.type=remove.type='button'
         release.disabled=remove.disabled=true
@@ -242,7 +241,7 @@
                 hint.textContent='请在静音 3 秒后重试。使用声纹时请先关麦。'
                 return
               }
-              if(btn===remove && !await window.TabDictationBrowser.deleteModel(id)){
+              if(btn===remove && !await window.TabDictationBrowser.deleteModel(id==='browser-lite'?'lite':id)){
                 hint.textContent='模型正在使用或缓存不可访问。'
                 return
               }
@@ -291,18 +290,20 @@
         spinner.setAttribute('aria-hidden','true')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
         const name=make('span','model-name',mb?o.textContent.slice(0,-mb[0].length):o.textContent)
+        const description=o.dataset.export ? o.textContent+' · '+o.dataset.export : o.textContent
+        if(o.dataset.export)name.append(make('span','model-export',o.dataset.export))
         const size=make('span','model-size',mb?mb[1]:'')
         only.append(spinner,name,size)
         only.type='button'
         only.value=o.value
         only.disabled=o.disabled || select.disabled
-        only.title=o.textContent+' · 只选此项'
-        only.setAttribute('aria-label','只选 '+o.textContent)
+        only.title=description+' · 只选此项'
+        only.setAttribute('aria-label','只选 '+description)
         const input=document.createElement('input')
         input.type='checkbox'
         input.value=o.value
         input.autocomplete='off'
-        input.setAttribute('aria-label','多选 '+o.textContent)
+        input.setAttribute('aria-label','多选 '+description)
         label.append(input)
         row.append(label,only)
         inventoryRow(row,o,size,spinner)
@@ -329,7 +330,6 @@
             if(stage==='polish')for(const v of values)if(cloud(v))values.delete(v)
             values.add(o.value)
           }else values.delete(o.value)
-          if(required&&!values.size)return paint()
           apply([...values])
         }
       }
@@ -456,7 +456,10 @@
           if(place!==site)option(select,place,name+' · 打开听写页 ↗')
         }
       } else {
-        if(!local)option(select,'browser',stage==='polish'?'浏览器 · 暂不支持':'浏览器 · 请用网页版',true)
+        if(!local && stage==='asr'){
+          option(select,'browser-lite','浏览器 · SenseVoice Small')
+          select.options[select.options.length-1].dataset.export='sherpa-onnx · INT8'
+        }else if(!local)option(select,'browser',stage==='polish'?'浏览器 · 暂不支持':'浏览器 · 请用网页版',true)
         option(select,'app','本机 Otoji App · 即将推出',true)
         option(select,'remote','远端 Otoji Server · 即将推出',true)
       }

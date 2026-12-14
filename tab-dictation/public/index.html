@@ -23,6 +23,12 @@
 <body data-mode="off">
   <header>
     <h1 class="brand"><img src="./icon-512.png" width="36" height="36" alt="">OTOJI.org</h1>
+    <span id="service-badges" role="status" aria-label="已启用的处理位置">
+      <span id="service-local" hidden>纯本地</span>
+      <span id="service-lan" hidden>LAN</span>
+      <span id="service-official" hidden>官方服务器</span>
+      <span id="service-byok" hidden>BYOK</span>
+    </span>
     <span class="local">
       <span class="signal-path" aria-label="听写路径">
         浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
@@ -157,11 +163,11 @@
       <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
       <div class="pipeline" data-no-dictation data-no-reading>
         <div id="asr-picker" class="step" hidden>
-          <label title="听写必须开启语音识别"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
-          <select id="asr-model" aria-label="ASR 识别模型" data-no-dictation aria-describedby="asr-note">
+          <label title="关闭后仅显示音量，不识别或缓存语音"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
+          <select id="asr-model" aria-label="语音识别模型" data-no-dictation aria-describedby="asr-note">
             <option value="auto">自动 · 优先 Qwen3-ASR</option>
             <option value="qwen">Qwen3-ASR 0.6B</option>
-            <option value="lite">SenseVoice Small</option>
+            <option value="lite" data-export="sherpa-onnx · INT8">SenseVoice Small</option>
           </select>
           <button type="button" id="words-config" aria-label="配置语音识别和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
         </div>
@@ -390,26 +396,35 @@
       <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled" checked>优先处理语音指令和指名投送</label>
       <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" checked disabled>双呼发送</label>
-      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
-      <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
+      <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，立即执行」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
+      <label class="line">投送结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
       <p class="hint">点击名字可改名，× 解绑。也可以悬停输入框标记操作。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+    </section>
+    <section id="adapter-settings" class="try" data-no-dictation data-no-reading>
+      <div class="command-phrases">
+        <label>OTOJI 唤名<input id="command-prefix" autocomplete="off" value="小音小音" minlength="4" maxlength="32" required></label>
+        <span>环境名（可选）<br>＋ 指令</span>
+        <label>执行口令<input id="command-end" autocomplete="off" value="立即执行" minlength="4" maxlength="32" required></label>
+      </div>
+      <p id="command-validation" role="status">前缀和执行口令各至少 4 个字，空格不计。</p>
+      <p class="command-examples"><strong id="command-example">小音小音发送草稿立即执行</strong><br><span id="command-target-example">小音小音 原神 启动 立即执行</span></p>
+      <p>先叫「小音小音」，再说环境名、参数和指令，最后说执行口令确认。环境名可用标签页标题或已绑定的输入框名。省略时使用当前焦点。发送草稿、清除草稿只操作未经修改的 OTOJI 草稿。</p>
+      <p>内置指令 · 发送草稿 / 清除草稿 / 绑定 / 解绑 / 绑定选区朗读 / 列表 / 帮助</p>
       <div class="line wake-chat-head">
-        <h3 id="wake-chat-title">语音命令</h3>
+        <h3 id="wake-chat-title">指令记录</h3>
         <button type="button" id="wake-chat-clear">清空对话</button>
       </div>
       <div id="wake-chat" role="log" aria-labelledby="wake-chat-title" aria-live="polite" tabindex="0"></div>
       <details class="wake-help">
-        <summary>命令示例 · 仅唤醒词模式可用</summary>
-        <p>开启网页朗读后选中文字，说「小音小音绑定选区朗读完畢」或「Otoji Otoji 绑定选区朗读 over」。</p>
+        <summary>更多指令示例</summary>
+        <p>开启网页朗读后选中文字，说「小音小音绑定选区朗读立即执行」或「Otoji Otoji 绑定选区朗读 over」。</p>
         <p>英文连叫两次呼叫名，以 over 结束。例如「Otoji Otoji, bind input box tata, over」。</p>
         <p>绑定 小林 / bind Xiaolin　解绑 小林 / unbind Xiaolin</p>
         <p>列表 / list　取消 / cancel　帮助 / help</p>
       </details>
-    </section>
-    <section id="adapter-settings" class="try" data-no-dictation data-no-reading>
-      <div class="line"><h2>网站命令</h2><span>仅唤醒词模式</span></div>
-      <p>仅匹配指定来源（含端口）。例如将「查一下」设为列表，再说「小音小音，查一下，完毕」。</p>
+      <h3>自定义指令</h3>
+      <p>命令仅在对应网站生效，来源须包含协议和非默认端口。可添加「启动」等别名，或绑定到已审查的脚本。</p>
       <input id="wake-adapters" type="hidden" value="{}">
       <form id="adapter-form" autocomplete="off">
         <label>网站来源<input id="adapter-origin" type="url" required maxlength="256" spellcheck="false" placeholder="https://example.com:8443"></label>
@@ -501,12 +516,12 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.19</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.20</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
     <h2>OTOJI · 音字</h2>
-    <p>在当前页开启麦克风，向其他标签页听写。</p>
+    <p>叫我「小音小音」。在当前页开启麦克风，向其他标签页听写。</p>
     <a href="https://github.com/snomiao/otoji" target="_blank" rel="noopener noreferrer">GitHub</a>
   </aside>
 </body>
