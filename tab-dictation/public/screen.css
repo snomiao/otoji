@@ -567,3 +567,10 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
 #notes-options small { display:block; margin-top:6px; }
 #notes-options::backdrop { background:#102f2426; }
 .note-actions { flex-wrap:wrap; }
+
+@media(max-width:400px) {
+  .td-screen .log-panel > .line { gap:3px; }
+  .log-panel .log-heading { gap:3px; font-size:11px; }
+  .log-panel .note-actions { gap:2px; }
+  .log-panel .note-actions button { font-size:12px; padding:7px 4px; }
+}
