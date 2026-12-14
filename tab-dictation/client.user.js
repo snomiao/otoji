@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.6
+// @version      1.19.7
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -283,7 +283,7 @@
   })
   async function reportWords(slice, terms) {
     if (local || location.origin === 'null' || !crypto.subtle) return
-    const box = await seal(await keyFor(slice.key), REPORT, {origin:location.origin, terms})
+    const box = await seal(await keyFor(slice.key), REPORT, {origin:location.origin, terms:terms.slice(0,1536)})
     if (session === slice.key && active === slice && useContext && !hot?.signal.aborted && document.hasFocus() && !document.hidden)
       GM_setValue(REPORT, box)
   }
@@ -637,7 +637,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.6'
+      document.documentElement.dataset.tabDictationVersion = '1.19.7'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1171,7 +1171,11 @@
         else totals.set(key, [word, count])
       }
     }
-    return [...totals.values()].sort((a,b) => b[1] - a[1])
+    // First snapshot is the active document. Rank by combined frequency
+    // within each tier, retaining the current page's spelling on duplicates.
+    const current = new Set((pages[0]?.terms || []).map(([word])=>word.toLowerCase()))
+    return [...totals.values()].sort((a,b) =>
+      Number(current.has(b[0].toLowerCase())) - Number(current.has(a[0].toLowerCase())) || b[1]-a[1])
   }
 
   // Each path contributes its latest snapshot. Mutation frequency and
@@ -1184,7 +1188,7 @@
     const [slot, page, key] = await Promise.all([digest(origin), digest(origin + pathname + search + hash), keyFor(slice.key)])
     const cache = GM_getValue(SITES, null) || {}
     const pages = cache[slot] ? await openBox(key, origin, cache[slot]) : []
-    const next = [{page,terms}, ...pages.filter(p => p.page !== page)].slice(0,12)
+    const next = [{page,terms}, ...pages.filter(p => p.page !== page && p.terms.length)]
     if (JSON.stringify(next) !== JSON.stringify(pages)) {
       const sealed = await seal(key, origin, next)
       if (active !== slice || scope !== 'site' || !useContext || slice.key !== session ||

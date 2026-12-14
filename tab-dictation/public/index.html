@@ -59,6 +59,13 @@
     <small id="speaker-privacy"></small>
     <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
   </dialog>
+  <dialog id="words-dialog" aria-labelledby="words-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="words-title">热词编辑</h2>
+      <button type="button" id="words-close" autofocus>关闭</button>
+    </div>
+    <p class="hint">当前模型不支持热词，切换到支持的模型后生效。</p>
+  </dialog>
   <dialog id="wake-dialog" aria-labelledby="wake-title" data-no-dictation data-no-reading>
     <div class="line">
       <h2 id="wake-title">指名投送</h2>
@@ -80,7 +87,7 @@
           <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
         </div>
         <div id="asr-picker" class="step" hidden>
-          <label title="听写必须开启语音识别"><small>2</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
+          <label title="听写必须开启语音识别"><small>2a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
           <select id="asr-model" aria-label="ASR 识别模型" data-no-dictation aria-describedby="asr-note">
             <option value="auto">自动 · 优先 Qwen3-ASR</option>
             <option value="qwen">Qwen3-ASR 0.6B</option>
@@ -90,7 +97,17 @@
           <span id="asr-note" hidden></span>
         </div>
         <div class="step">
-          <label><small>2b</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
+          <label for="words-rule"><small>2b</small>热词规则</label>
+          <select id="words-rule">
+            <option value="site" selected>自动</option>
+            <option value="page">仅当前页</option>
+            <option value="viewport">仅可见区域</option>
+            <option value="manual">仅自定义</option>
+          </select>
+          <button type="button" id="words-config" aria-label="热词规则详细设置" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">详细</button>
+        </div>
+        <div class="step">
+          <label><small>2c</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
           <select id="speaker-model" aria-label="声纹模型"><option value="auto">自动 · CAM++</option><option value="campp">CAM++ · 中英</option></select>
           <button id="speaker-record" type="button" aria-haspopup="dialog" aria-controls="speaker-dialog">录音</button>
         </div>
@@ -185,6 +202,7 @@
       <div id="log-list" role="region" tabindex="0" aria-label="按时间排列的听写记录" hidden></div>
       <p id="log-notice" role="status" aria-live="polite"></p>
     </section>
+    <div id="words-settings">
     <section class="try" id="vocabulary" hidden>
       <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
       <input type="text" id="words" maxlength="1024" autocomplete="off" spellcheck="false" data-no-dictation
@@ -201,8 +219,9 @@
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
         <p id="scope-info"></p>
       </div>
-      <p class="hint" id="budget">自定义词优先，上限 128 个词、1024 个字符。点听写标记查看候选词。</p>
+      <p class="hint" id="budget">无需手填。自定义词优先，合计最多 128 个词、1024 个字符。</p>
     </section>
+    </div>
     <section id="polish-settings" data-no-dictation></section>
     <section class="try send-settings" data-no-dictation>
       <div class="line"><h2>锁定聊天框</h2><span id="send-state" role="status">自动发送已关闭</span></div>
@@ -298,7 +317,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.6</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.7</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

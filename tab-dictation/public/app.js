@@ -1110,7 +1110,14 @@
       return fast || (local.length===1 ? local[0].mode : 'auto')
     }
 
+    const wordsRule = $('words-rule')
+    if (wordsRule) listen(wordsRule,'change',()=>{
+      $('context').checked = wordsRule.value !== 'manual'
+      if ($('context').checked) $('scope').value = wordsRule.value
+      preferences()
+    })
     function preferences() {
+      if (wordsRule) wordsRule.value = $('context').checked ? $('scope').value : 'manual'
       const list = $('words').value.split(inputs).map(v => v.trim()).filter(Boolean)
       const manual = []
       const seen = new Set()
@@ -1125,7 +1132,7 @@
       $('scope-info').textContent = {
         viewport:'只统计当前屏幕内可见的文字与控件标签，滚动时自动更新。',
         page:'统计当前页面，包括屏幕外的文字。跳过隐藏内容和输入值。',
-        site:'本次听写期间，同协议、域名和端口共享最近 12 个使用过的页面。不会抓取其他页面。'
+        site:'当前页优先，再按词频从本次听写用过的同源页面补足 Top K。切换页面时自动更新，不主动抓取其他页面。'
       }[$('scope').value]
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual}))
@@ -1142,7 +1149,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.6', latestLoader = '1.4.2'
+    const latestClient = '1.19.7', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
