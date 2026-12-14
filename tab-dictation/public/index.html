@@ -25,7 +25,7 @@
       <span class="signal-path" aria-label="听写路径">
         浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
         → <span id="polish-path">未开启润稿</span>
-        <br>→ 其他标签页的输入框
+        <br><span id="speaker-path">声纹筛选已关</span> → 其他标签页的输入框
       </span>
       <button type="button" id="refresh-app" hidden>刷新以更新</button>
       <button type="button" id="install-app" hidden>安装应用</button>
@@ -60,6 +60,10 @@
         <label class="switch"><input type="checkbox" id="polish-context" autocomplete="off" checked>仅在本机参考同源最近发送的内容与页面词汇</label>
         <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
       </div>
+      <label class="switch route-sound" data-no-dictation>
+        <input type="checkbox" id="speaker-filter" autocomplete="off">只写入我的声音（实验）
+      </label>
+      <p id="speaker-info" hidden>开麦后请单独连续说 6 秒。首次下载 CAM++ 约 28 MB，声纹仅保留到关麦。每句验证后才写入，短句可能被拦截，重叠说话或回放仍可能误判。</p>
       <label class="switch route-sound" data-no-dictation>
         <input type="checkbox" id="focus-time" autocomplete="off" checked>按说话时的焦点写回
       </label>
@@ -215,6 +219,6 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="identity">OTOJI.org v1.16.0</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.17.0</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
 </body>
 </html>

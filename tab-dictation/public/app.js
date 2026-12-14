@@ -391,6 +391,21 @@
         ? '远端 ' + remote + ' ' : '本机'
       if (!inBrowser) place.title = host
     }
+    const speaker = $('speaker-filter')
+    const speakerStatus = detail => {
+      if ($('speaker-path')) $('speaker-path').textContent = speaker?.checked
+        ? (place?.textContent.trim() || '本机') + ' 声纹 · CAM++ · ' + detail : '声纹筛选已关'
+    }
+    if (speaker) {
+      speaker.checked = history.speaker === true
+      const reflectSpeaker = () => {
+        history.speaker = speaker.checked
+        $('speaker-info').hidden = !speaker.checked
+        speakerStatus('待登记')
+      }
+      listen(speaker,'change',reflectSpeaker)
+      reflectSpeaker()
+    }
     const picker = $('asr-model')
     const pref = inBrowser ? 'otoji.asr.browser' : 'otoji.asr.native'
     let choice = history.asrChoice || 'auto'
@@ -856,7 +871,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.16.0', latestLoader = '1.4.1'
+    const latestClient = '1.17.0', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -927,6 +942,11 @@
       const s = current
       if (!s) return
       current = null
+      clearTimeout(s.speakerTimer)
+      s.worker?.terminate()
+      s.sample?.fill(0)
+      if (speaker) speaker.disabled = false
+      speakerStatus('待登记')
       recent.clear()
       showPressure(null)
       document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
@@ -1037,6 +1057,8 @@
       const s = current = { key:'', ws:null, abort:new AbortController(),
         choice:resume?.choice || choice,
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
+      s.gated = !!speaker?.checked
+      if (speaker) speaker.disabled = true
       updatePicker()
       setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
       const fail = message => { if (current === s) stop(message) }
@@ -1084,6 +1106,33 @@
           }
           setMode('starting', '正在开启麦克风', '请允许此页面使用麦克风。')
         }
+        const speakerFail = () => fail('声纹登记失败，未开启听写。请检查模型下载，或在安静环境下重新登记。')
+        const enrolled = () => {
+          if (s !== current || !s.registering || s.frames !== 300) return
+          clearTimeout(s.speakerTimer)
+          s.registering = false
+          speakerStatus('逐句验证')
+          reading?.start()
+          setMode('waiting','声纹登记完成','现在可以开始听写。')
+        }
+        if (s.gated && inBrowser) {
+          setMode('starting','正在准备声纹模型','首次使用需下载 CAM++ 和浏览器运行环境。')
+          try {
+            const worker = s.worker = new Worker(asset('speaker-worker.js',revision),{type:'module'})
+            await new Promise((resolve,reject)=>{
+              s.speakerTimer = setTimeout(reject,120000)
+              s.abort.signal.addEventListener('abort',()=>reject(),{once:true})
+              worker.onerror = () => { reject(); speakerFail() }
+              worker.onmessage = ({data})=>{
+                if (data?.type === 'ready') { clearTimeout(s.speakerTimer); resolve() }
+                if (data?.type === 'error') { reject(); speakerFail() }
+                if (data?.type === 'enrolled') enrolled()
+              }
+              worker.postMessage({type:'warm'})
+            })
+            if (s !== current) return
+          } catch { return speakerFail() }
+        }
         const mic = resume ? s.stream : navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: false
@@ -1103,13 +1152,20 @@
         $('echo').textContent = echo
         const endpoint = new URL(wsUrl)
         if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
-        const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(endpoint)
+        if (s.gated && !inBrowser) endpoint.searchParams.set('speaker','1')
+        const ws = s.ws = inBrowser ? s.engine.connect({speaker:s.worker}) : new WebSocket(endpoint)
         s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
         ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
           '听写连接已关闭。请检查网络和听写服务，然后重新开启麦克风。')
         ws.onmessage = e => {
           if (s !== current) return
           const msg = JSON.parse(e.data)
+          if (s.gated) {
+            if (msg.type === 'speaker-error') return speakerFail()
+            if (!inBrowser && msg.type === 'speaker-ready') return enrolled()
+            if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
+            if (s.registering && ['log','status'].includes(msg.type)) return
+          }
           if (msg.type === 'resources') return showPressure(msg)
           if (!inBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
           if (!inBrowser && msg.type === 'loading' && !s.key) {
@@ -1149,6 +1205,13 @@
             return
           }
           if (msg.type !== 'ready' || s.key) return
+          if (s.gated && msg.speaker !== true) return fail('当前识别服务不支持声纹筛选，已停止。')
+          if (s.gated) {
+            s.frames = 0
+            s.registering = true
+            if (inBrowser) s.sample = new Float32Array(96000)
+            s.speakerTimer = setTimeout(speakerFail,125000)
+          }
           clearTimeout(s.timeout)
           s.key = msg.key
           sendEndpoint()
@@ -1178,7 +1241,22 @@
               const stamp = origin + data.start
               if (now - stamp > 1000) return
               new DataView(data.frame).setFloat64(0, stamp, true)
-              ws.send(data.frame)
+              if (s.registering) {
+                if (s.frames >= 300) return
+                if (inBrowser) {
+                  const samples = new Int16Array(data.frame,8)
+                  for (let i=0;i<320;i++) s.sample[s.frames*320+i] = samples[i]/32768
+                } else ws.send(data.frame)
+                s.frames++
+                if (s.frames === 300) {
+                  speakerStatus('登记中')
+                  setMode('starting','正在登记声纹','登记完成后再开始听写。')
+                  if (inBrowser) {
+                    s.worker.postMessage({type:'enroll',samples:s.sample},[s.sample.buffer])
+                    s.sample = null
+                  }
+                } else if (s.frames % 50 === 0) speakerStatus('请说话 · 剩余 ' + (6-s.frames/50) + ' 秒')
+              } else ws.send(data.frame)
               if (now - last >= 50 && !document.hidden) {
                 last = now
                 peaks.shift()
@@ -1200,10 +1278,13 @@
             }
             if (s.vocabulary) preferences()
             heartbeat()
-            reading?.start()
+            if (!s.registering) reading?.start()
             s.keepAlive = setInterval(heartbeat, 5000)
             if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
-            setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
+            if (s.registering) {
+              speakerStatus('请说话 · 剩余 6 秒')
+              setMode('starting','现在请单独说话 6 秒','例如，今天我正在办公室使用耳机，这是我本次听写的声音样本。')
+            } else setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
           } catch { fail('无法启动音频处理，请检查浏览器权限。') }
         }
       } catch (e) {

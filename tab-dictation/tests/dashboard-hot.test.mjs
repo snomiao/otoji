@@ -228,17 +228,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.16\.0/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.17\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.16\.0 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.17\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.16.0'
+  data.tabDictationVersion = '1.17.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.17.0'
+  data.tabDictationVersion = '1.18.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -253,7 +253,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.16.0'
+  data.tabDictationVersion = '1.17.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -884,4 +884,42 @@ test('double wake sending needs live consent and a safe payload, reset when wake
   wake.dispatchEvent(new Event('change'))
   assert.equal(send.checked,false)
   assert.equal(allowed('hello'),false)
+})
+
+test('office filter is optional, requires a positive handshake and never falls back', async () => {
+  const h=fixture()
+  const check=h.field('speaker-filter')
+  assert.equal(check.checked,false)
+  check.checked=true
+  check.dispatchEvent(new Event('change'))
+  await h.start()
+  assert.match(h.sockets[0].url,/speaker=1$/)
+  assert.equal(h.requests[0].readyState,'ended')
+  assert.equal(h.nodes.length,0)
+  assert.match(h.field('detail').textContent,/声纹/)
+})
+
+test('speaker enrollment blocks commands and extra frames until the private service confirms', async () => {
+  const h=fixture()
+  const check=h.field('speaker-filter')
+  check.checked=true
+  check.dispatchEvent(new Event('change'))
+  h.field('toggle').click()
+  await flush()
+  const socket=h.sockets[0]
+  socket.log({type:'ready',speaker:true,key:'a'.repeat(48)})
+  assert.equal(check.disabled,true)
+  const feed=()=>h.nodes[0].port.onmessage({data:{frame:new ArrayBuffer(648),start:0,peak:0}})
+  for(let i=0;i<305;i++) feed()
+  assert.equal(socket.sent.filter(item=>item.byteLength===648).length,300)
+  socket.log({text:'discard',finalized:1})
+  assert.equal(h.field('log-list').childNodes.length,0)
+  socket.message('speaker-ready')
+  feed()
+  assert.equal(socket.sent.filter(item=>item.byteLength===648).length,301)
+  socket.log({type:'speaker',ok:false})
+  assert.match(h.field('speaker-path').textContent,/已拦截/)
+  h.emit('stop')
+  assert.equal(check.disabled,false)
+  assert.match(h.field('speaker-path').textContent,/待登记/)
 })
