@@ -7,7 +7,7 @@
     const node = document.getElementById('identity')
     if (!node) return
     const data = document.documentElement.dataset
-    const version = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(data.version) ? data.version : '1.19.11'
+    const version = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(data.version) ? data.version : '1.19.12'
     const now = Date.now()
     if (source !== data.updatedAt) {
       source = data.updatedAt

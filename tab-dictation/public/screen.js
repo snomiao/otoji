@@ -16,6 +16,100 @@
       main.before(card)
       return () => marker.replaceWith(card)
     })
+    // Keep each native select as the source of truth for existing settings,
+    // form restoration and hot updates. Model menus have separate multi-select logic.
+    function singleChoice(id) {
+      const select=document.getElementById(id)
+      if(!select?.showPopover || select.hidden)return
+      const button=document.createElement('button'), menu=document.createElement('div')
+      const label=select.labels?.[0]
+      const title=select.getAttribute('aria-label') || label?.textContent.trim() || id
+      button.type='button'
+      button.className='model-trigger single-trigger'
+      button.id=id+'-trigger'
+      button.setAttribute('aria-haspopup','listbox')
+      button.setAttribute('aria-expanded','false')
+      menu.id=id+'-menu'
+      menu.className='model-menu single-menu'
+      menu.popover='auto'
+      menu.setAttribute('role','listbox')
+      menu.setAttribute('aria-label',title)
+      menu.setAttribute('data-no-dictation','')
+      menu.setAttribute('data-no-reading','')
+      button.setAttribute('aria-controls',menu.id)
+      button.popoverTargetElement=menu
+      select.hidden=true
+      select.after(button,menu)
+      const open=()=>menu.matches(':popover-open')
+      function position(){
+        if(!open())return
+        const r=button.getBoundingClientRect()
+        const top=r.top-10,bottom=innerHeight-r.bottom-10
+        const above=bottom<menu.scrollHeight && top>bottom
+        menu.style.maxHeight=Math.max(96,above?top:bottom)+'px'
+        menu.style.top=Math.max(5,above?r.top-menu.offsetHeight-4:r.bottom+4)+'px'
+        menu.style.left=Math.max(6,Math.min(innerWidth-menu.offsetWidth-6,r.left))+'px'
+      }
+      function sync(){
+        const value=select.selectedOptions[0]?.textContent || ''
+        button.textContent=value
+        button.title=value
+        button.disabled=select.disabled
+        button.setAttribute('aria-label',title+' · '+value)
+        for(const item of menu.children){
+          const option=select.options[item.dataset.index]
+          item.setAttribute('aria-selected',String(option.selected))
+          item.disabled=option.disabled
+          item.textContent=option.textContent
+        }
+      }
+      for(const option of select.options){
+        const item=document.createElement('button')
+        item.type='button'
+        item.dataset.index=option.index
+        item.setAttribute('role','option')
+        item.tabIndex=-1
+        on(item,'click',()=>{
+          if (select.disabled || option.disabled)return
+          menu.hidePopover()
+          if(!option.selected){
+            select.value=option.value
+            select.dispatchEvent(new Event('input',{bubbles:true}))
+            select.dispatchEvent(new Event('change',{bubbles:true}))
+          }
+          sync()
+          button.focus({preventScroll:true})
+        })
+        menu.append(item)
+      }
+      const selected=()=>menu.querySelector('[aria-selected=true]:enabled') || menu.querySelector(':enabled')
+      on(menu,'toggle',()=>{
+        button.setAttribute('aria-expanded',String(open()))
+        if(open()){sync();position();selected()?.focus({preventScroll:true})}
+      })
+      on(button,'keydown',event=>{
+        if(!['ArrowDown','ArrowUp'].includes(event.key))return
+        event.preventDefault()
+        if(!open())menu.showPopover()
+      })
+      on(menu,'keydown',event=>{
+        const key=event.key
+        if(key==='Tab'){menu.hidePopover();button.focus();return}
+        if(!['ArrowDown','ArrowUp','Home','End'].includes(key))return
+        event.preventDefault()
+        const choices=[...menu.querySelectorAll('button:enabled')]
+        const index=choices.indexOf(document.activeElement)
+        choices[key==='Home'?0:key==='End'?choices.length-1:(index+(key==='ArrowDown'?1:-1)+choices.length)%choices.length]?.focus()
+      })
+      const watch=new MutationObserver(sync)
+      watch.observe(select,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['disabled','selected']})
+      on(document,'change',()=>queueMicrotask(sync))
+      on(window,'resize',position)
+      document.addEventListener('scroll',position,{capture:true,signal:lifetime.signal})
+      restore.push(()=>{watch.disconnect();button.remove();menu.remove();select.hidden=false})
+      sync()
+    }
+    for(const id of ['polish-range','words-rule','name-style','reply-mode','reply-priority'])singleChoice(id)
     // Relocate the live settings only for the lifetime of the modal. The
     // userscript and microphone page retain their original nodes and listeners.
     function bindDialog(id,settings=id) {
