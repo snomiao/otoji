@@ -223,7 +223,7 @@
         let line = view.rows[index]
         if (!line) {
           const row = add(view.body, 'div', 'row')
-          set(add(row, 'span', 'ordinal'), String(index + 1))
+          const ordinal=add(row,'span','ordinal')
           const text = add(row, 'p', 'text')
           text.dir = 'auto'
           const copy = add(row, 'button', 'copy')
@@ -231,8 +231,11 @@
           set(copy, '复制')
           copy.setAttribute('aria-label', '复制第 ' + entry.number + ' 段第 ' + (index + 1) + ' 句')
           buttons.set(copy, text)
-          line = view.rows[index] = {row, text, copy}
+          line = view.rows[index] = {row, text, copy, ordinal}
         }
+        const floating=entry.reason==='no-target'
+        line.ordinal.dataset.route=floating?'floating':'targeted'
+        set(line.ordinal,floating?'悬浮':'已定向')
         set(line.text, sentence)
         line.copy.disabled = !sentence
         const dispatch = entry.dispatch?.get(index)
@@ -377,8 +380,8 @@
     // Two loud frames interrupt playback. Bridge short pauses within words.
     function readingDetector() {
       let noise = .002, attack = 0, quiet = 0, speaking = false
+      let onset=0,last=0
       return frame => {
-        if (!reading?.activity) return
         const pcm = new Int16Array(frame,8)
         let sum = 0, power = 0
         for (const n of pcm) { sum += n; power += n*n }
@@ -387,8 +390,18 @@
         if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
-        if (!speaking && attack >= 2) reading.activity(speaking = true)
-        else if (speaking && quiet >= 18) reading.activity(speaking = false)
+        if (!speaking && attack >= 2) {speaking=true; reading?.activity?.(true)}
+        else if (speaking && quiet >= 18) {speaking=false; reading?.activity?.(false)}
+        if (!current?.key || current.standalone || current.externalAudio || !writing() || !history.focusTime || wake?.checked) return
+        const stamp=Math.round(new DataView(frame).getFloat64(0,true))
+        if(!onset && attack>=2)onset=stamp-20
+        if(onset && quiet>=6){
+          onset=last=0
+          document.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:0}))
+        }else if(onset && loud && stamp-onset<=800 && stamp-last>=80){
+          last=stamp
+          document.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:onset}))
+        }
       }
     }
     const engine = globalThis.TabDictationBrowser
@@ -1125,7 +1138,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.2', latestLoader = '1.4.2'
+    const latestClient = '1.19.3', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1484,6 +1497,13 @@
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
+            if(s.key && !s.standalone && writing() && msg.reason==='no-target' &&
+               /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
+              const text=msg.sentences?.at(-1)||msg.text
+              if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+                detail:JSON.stringify({text:text.slice(-240),start:msg.speechStart??msg.start})
+              }))
+            }
             if (s.key) latency?.log(msg)
             if (s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
             if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)

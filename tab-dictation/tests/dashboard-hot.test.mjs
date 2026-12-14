@@ -247,17 +247,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.2/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.3/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.2 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.3 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.2'
+  data.tabDictationVersion = '1.19.3'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.3'
+  data.tabDictationVersion = '1.19.4'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -272,7 +272,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.2'
+  data.tabDictationVersion = '1.19.3'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1014,5 +1014,19 @@ test('log-only mode blocks wake and sending on a live mic with no audio restart'
   h.field('send-delay').value='900'
   h.field('send-delay').dispatchEvent(new Event('change'))
   assert.equal(states.at(-1).sendDelay,900)
+  h.emit('stop')
+})
+
+test('only floating speech is previewed and each row shows its route',async()=>{
+  const h=fixture(), previews=[]
+  h.document.addEventListener('tab-dictation:floating',e=>previews.push(JSON.parse(e.detail)))
+  await h.start()
+  const socket=h.sockets[0]
+  socket.log({target:'no-target-2',reason:'no-target',speechStart:1030,text:'First. Next',sentences:['First.','Next']})
+  socket.log({target:'B',start:1200,text:'Target',reason:'waiting',field:'textarea'})
+  assert.deepEqual(previews,[{text:'Next',start:1030}])
+  const rows=h.field('log-list').childNodes
+  assert.equal(find(rows[0],'ordinal').textContent,'悬浮')
+  assert.equal(find(rows[1],'ordinal').textContent,'已定向')
   h.emit('stop')
 })

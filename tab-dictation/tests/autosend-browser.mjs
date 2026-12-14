@@ -51,6 +51,18 @@ try {
     const LOCK = 'tab-dictation.lock.v1'
     const STATE = 'tab-dictation.live.v1'
     const f = window.fixture = {sent:[],acks:[],skipClear:false,version:0,text:'',requests:[],stored:[]}
+    const roots=new WeakMap()
+    const attachRoot=Element.prototype.attachShadow
+    Element.prototype.attachShadow=function(options){
+      const root=attachRoot.call(this,options)
+      roots.set(this,root)
+      return root
+    }
+    f.roots=roots
+    f.rootFor=selector=>[...document.documentElement.children].map(el=>roots.get(el)).find(root=>root?.querySelector(selector))
+    f.speaking=start=>hub.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:start}))
+    f.floating=start=>hub.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+      detail:JSON.stringify({text:'Unassigned sample',start})}))
     const set = (key,value) => {
       const old = store.get(key)
       if (value == null) store.delete(key)
@@ -144,12 +156,12 @@ try {
     }
     f.selection = () => {
       const attach=Element.prototype.attachShadow
-      let pillRoot
+      let pillRoot=f.rootFor('#td-pill')
       Element.prototype.attachShadow=function(options){
         const root=attach.call(this,options)
         if(this.hasAttribute('data-otoji-reading-picker')) f.picker=root
         else if(this.hasAttribute('data-otoji-panel')) f.panel=root
-        else if(this.ownerDocument===document) pillRoot=root
+        else if(this.ownerDocument===document&&!this.hasAttribute('data-otoji-bound')) pillRoot=root
         return root
       }
       document.activeElement?.blur()
@@ -233,6 +245,29 @@ try {
     await value(text)
     await wait(i=>window.fixture.acks.some(r=>r.result==='preview' && r.index===i),index)
   }
+  await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('OTOJI'))
+  await page.evaluate(()=>window.fixture.floating(Date.now()))
+  await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('Unassigned sample'))
+  assert.equal(await field.inputValue(),'')
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.stored).includes('Unassigned sample')),false)
+  const onset=await page.evaluate(()=>{
+    const at=Date.now()
+    window.fixture.speaking(at)
+    return at
+  })
+  await page.waitForTimeout(45)
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Start'])
+  assert.equal(await page.evaluate(()=>Number(window.fixture.lastFocus['X-TD-Start'])),onset)
+  assert.equal(await field.inputValue(),'')
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.speaking(0);window.fixture.lastFocus=null})
+  await page.waitForTimeout(50)
+  const after=await page.evaluate(()=>Date.now())
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Start'])
+  assert.ok(await page.evaluate(()=>Number(window.fixture.lastFocus['X-TD-Start']))>=after)
+  console.log('Floating preview stays out of unfocused inputs and only ongoing speech bridges into focus')
   await field.fill('')
   await field.blur()
   await page.evaluate(()=>{window.fixture.lastFocus=null})
@@ -483,6 +518,27 @@ try {
   assert.equal(await field.inputValue(),'draft only')
   assert.equal((await sent()).length,7)
   assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  const bound=async selector=>{
+    await wait(s=>window.fixture.rootFor(s)?.querySelector(s).getBoundingClientRect().width>0,selector)
+    return page.evaluate(s=>{
+      const rect=window.fixture.rootFor(s).querySelector(s).getBoundingClientRect()
+      return [rect.x+rect.width/2,rect.y+rect.height/2]
+    },selector)
+  }
+  const icon=await bound('#td-bound-icon')
+  const rect=await field.boundingBox()
+  assert.ok(icon[1]>rect.y+rect.height)
+  await page.mouse.move(...icon)
+  await page.mouse.click(...await bound('#td-bound-rename'))
+  await page.keyboard.type('nova')
+  await page.mouse.click(...await bound('#td-bound-save'))
+  await wait(()=>window.fixture.rootFor('#td-bound-name')?.querySelector('#td-bound-name').textContent==='nova')
+  await page.mouse.move(0,0)
+  await page.mouse.move(...await bound('#td-bound-icon'))
+  await page.mouse.click(...await bound('#td-bound-remove'))
+  await wait(()=>!document.querySelector('[data-otoji-bound]'))
+  assert.equal(await field.inputValue(),'draft only')
+  console.log('Floating binding icon renamed and removed without altering the draft')
   console.log('Double wake sent once per final log without moving focus; a single wake kept the draft')
   await field.fill('')
   await field.blur()
@@ -495,7 +551,7 @@ try {
   await voice('delta hello 完毕','已写入')
   assert.equal(await field.inputValue(),'HELLO')
   await page.evaluate(()=>window.fixture.selection())
-  const pill='button[aria-label*="选区朗读菜单"]'
+  const pill='button[aria-label*="语音预览与页面设置"]'
   await wait(s=>!!window.fixture.point(s),pill)
   await page.mouse.move(...await page.evaluate(s=>window.fixture.point(s),pill))
   await wait(()=>!!window.fixture.point('#td-bind-selection'))
