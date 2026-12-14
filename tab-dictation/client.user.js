@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.14.0
+// @version      1.15.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -99,6 +99,7 @@
   // travels in a separate, authenticated envelope for this one lock and index.
   const LOCK = 'tab-dictation.lock.v1'
   const REWRITE = 'tab-dictation.rewrite.v1'
+  const TITLE = 'tab-dictation.title.v1'
   const RECEIPT = 'tab-dictation.receipt.v1'
   const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
   let wakeMode = false, syncWake
@@ -544,15 +545,16 @@
           (!status.context || status.scope !== 'site'))) GM_setValue(SITES, null)
       if (status.key !== previous?.key) {
         GM_setValue(REPORT, null)
+        GM_setValue(TITLE, null)
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, wake:status.wake === true}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, wake:status.wake === true, wakeSend:status.wake === true && status.wakeSend === true}
       GM_setValue(STATE, next)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.14.0'
+      document.documentElement.dataset.tabDictationVersion = '1.15.0'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -790,10 +792,10 @@
     return !!hit && surface.contains(hit)
   }
 
-  function sendControl(el) {
-    const fixed = pinned(el)
+  function sendControl(el,routed = false) {
+    const fixed = routed || pinned(el)
     // Resolve again at dispatch time. Never guess from icon shape or button order.
-    if (!el || (deepFocus() !== el && !fixed) || !eligible(el) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
+    if (!el || (deepFocus() !== el && !fixed) || !eligible(el,routed) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
     if (location.hostname === 'app.slack.com') return slackButton(el)
     const form = el.closest('form')
     if ((!el.isContentEditable && el.form !== form) || (el.hasAttribute('form') && !form)) return null
@@ -1407,14 +1409,37 @@ SOFTWARE.
       debug.source.textContent += '  ·  Qwen3 估算 ' + info.hintCost + ' / ' + info.hintLimit + ' tokens'
   }
 
-  function showBadge(visible) {
+  // Selected prose can be read with no focused editor. This badge owns no
+  // dictation interval and never scans or stores the selected text.
+  function readableSelection() {
+    if (local || !session || validUntil < now() || suspended || blocked || composing ||
+        !document.hasFocus() || document.hidden || !frameVisible()) return false
+    const selection = document.getSelection()
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return false
+    const excluded = 'input,textarea,select,button,form,[contenteditable],[role="textbox"],[data-no-reading],.xterm'
+    for (const node of [deepFocus(), selection.anchorNode, selection.focusNode]) {
+      const el = node?.nodeType === 1 ? node : node?.parentElement
+      if (!el || el.closest(excluded) || privateEditor(el)) return false
+    }
+    return true
+  }
+
+  function selectionBadge() {
+    const visible = !active && !remoteNonce && readableSelection()
+    if (visible && !badge) showBadge(true, true)
+    else if (!visible && debug?.selectionOnly) showBadge(false)
+  }
+
+  function showBadge(visible, selectionOnly = false) {
     if (!visible) {
       monitorWords(null)
       clearTimeout(debug?.dismiss)
+      clearTimeout(debug?.noticeTimer)
       badge?.remove()
       badge = debug = null
       return
     }
+    if (debug?.selectionOnly && !selectionOnly) showBadge(false)
     if (badge?.isConnected || !document.documentElement) return
     const host = badge = document.createElement('div')
     host.style.cssText = 'all:initial!important;position:fixed!important;right:14px!important;bottom:14px!important;z-index:2147483646!important;display:block!important'
@@ -1454,11 +1479,53 @@ SOFTWARE.
     tag.type = 'button'
     tag.setAttribute('aria-label', '听写调试信息和热词表')
     tag.setAttribute('aria-expanded','false')
+    // A padded bridge touches the pill, so crossing the gap never dismisses
+    // the action. The shadow root's pointerdown handler retains the range.
+    const menu = add(root,'div','position:absolute;bottom:100%;right:0;z-index:1;padding-bottom:6px;width:max-content;max-width:calc(100vw - 28px);user-select:none')
+    const bind = add(menu,'button','cursor:pointer;background:#fff;color:#154639;border:1px solid #b5d8c2;border-radius:12px;padding:9px 13px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 3px 16px #10281f26','绑定选区朗读')
+    bind.type = 'button'
+    bind.id = 'td-bind-selection'
+    const notice = add(menu,'div','margin-bottom:5px;max-width:240px;border-radius:10px;padding:7px 11px;background:#153731;color:#fff;font:13px/1.5 system-ui,sans-serif')
+    notice.setAttribute('role','status')
+    menu.prepend(notice)
+    notice.hidden = menu.hidden = true
+    let hovering = false, pinnedMenu = false
+    function updateMenu() {
+      menu.hidden = local || !!active?.group.terminal || !(hovering || pinnedMenu || !pop.hidden || !notice.hidden)
+    }
+    host.addEventListener('pointerenter', () => { hovering = true; updateMenu() })
+    host.addEventListener('pointerleave', () => { hovering = false; updateMenu() })
+    bind.addEventListener('click', event => {
+      if (!event.isTrusted || badge !== host) return
+      let message = '请先选中可朗读的网页正文'
+      if (readableSelection()) {
+        const ok = syncReading?.bindSelection?.()
+        message = ok ? '已绑定选区朗读' : '请开启麦克风和网页朗读，并选择较短的正文'
+      }
+      notice.textContent = message
+      notice.hidden = false
+      clearTimeout(debug.noticeTimer)
+      debug.noticeTimer = setTimeout(() => { notice.hidden = true; updateMenu() }, 3200)
+    })
+    if (selectionOnly) {
+      tag.textContent = '●  随页听写  ⌃'
+      tag.setAttribute('aria-label','随页听写 · 选区朗读菜单')
+    }
     // Keep the original editor focused while opening and scrolling the panel.
     for (const name of ['pointerdown','mousedown']) root.addEventListener(name, e => e.preventDefault())
     tag.addEventListener('click', e => {
       if (!e.isTrusted) return
+      if (selectionOnly) {
+        pinnedMenu = !pinnedMenu
+        tag.setAttribute('aria-expanded', String(pinnedMenu))
+        updateMenu()
+        return
+      }
       pop.hidden = !pop.hidden
+      menu.style.position = pop.hidden ? 'absolute' : 'static'
+      if (pop.hidden) root.appendChild(menu)
+      else pop.prepend(menu)
+      updateMenu()
       lock.style.bottom = pop.hidden ? '42px' : (pop.offsetHeight + 48) + 'px'
       if (!debug.stream) toast.style.opacity = '0'
       tag.setAttribute('aria-expanded', String(!pop.hidden))
@@ -1466,7 +1533,7 @@ SOFTWARE.
       if (!pop.hidden && active) refreshDebug(active)
     })
     document.documentElement.appendChild(host)
-    debug = {paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
+    debug = {selectionOnly, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, lock, latency:latencyDisplay(root, output)}
     monitorWords(active)
     if (active) refreshDebug(active)
   }
@@ -1514,7 +1581,7 @@ SOFTWARE.
   }
 
   // Group related intervals only within this exact document and SPA route.
-  // Share the destination title only inside an encrypted lock announcement.
+  // Titles stay out of delivery headers and transcript requests.
   const tabId = hot?.data.tabId || id().slice(0,16)
   let previousUrl = location.href
   let pageId = hot?.data.pageId || id()
@@ -1522,10 +1589,47 @@ SOFTWARE.
     return previousUrl === location.href
   }
 
+  // Only eligible editor slices announce a title. The dashboard matches the
+  // snapshot by random target, tab and page IDs, even if focus changes first.
+  function showTitle(snapshot) {
+    if (!session || session !== micOwner || hot?.signal.aborted) return
+    document.dispatchEvent(new CustomEvent('tab-dictation:title',{detail:JSON.stringify(snapshot)}))
+  }
+  if (local) GM_addValueChangeListener(TITLE, async (_name,_old,box) => {
+    const key = session
+    if (!box || !key || key !== micOwner || !crypto.subtle) return
+    try {
+      const snapshot = await openBox(await keyFor(key),TITLE,box)
+      if (session === key && Math.abs(now()-snapshot.at) < 30000) showTitle(snapshot)
+    } catch { /* Other or expired microphone session. */ }
+  })
+  async function announceTitle(slice) {
+    if (slice.mode || !slice.field || slice.key !== session || !session) return
+    const title = document.title?.trim().slice(0,180)
+    if (!title) return
+    const snapshot = {target:slice.id,tab:tabId,page:slice.page,title,at:now()}
+    if (local) return showTitle(snapshot)
+    if (!crypto.subtle) return
+    try {
+      const box = await seal(await keyFor(slice.key),TITLE,snapshot)
+      if (session !== slice.key || hot?.signal.aborted) return
+      GM_setValue(TITLE,box)
+      setTimeout(() => {
+        if (GM_getValue(TITLE,null)?.iv === box.iv) GM_deleteValue(TITLE)
+      },30000)
+    } catch { /* A title is optional. Delivery must not depend on it. */ }
+  }
+
   function headersFor(slice, stamp) {
     const fields = {'X-TD-Target':slice.id, 'X-TD-Start':String(slice.start),
       'X-TD-At':String(stamp), 'X-TD-Version':String(slice.seen ?? slice.version)}
     if (slice.mode) return {...fields, 'X-TD-Mode':slice.mode}
+    // The first eligible tick is synchronous with activation. Announce once,
+    // never on masked intervals or later retries of a released target.
+    if (!slice.titleAnnounced && !slice.until) {
+      slice.titleAnnounced = true
+      void announceTitle(slice)
+    }
     fields['X-TD-Tab'] = tabId
     fields['X-TD-Page'] = slice.page
     fields['X-TD-Site'] = location.hostname
@@ -1653,6 +1757,7 @@ SOFTWARE.
   on(document,'visibilitychange',notifyFocus)
   let focusTimer
   function refreshFocus() {
+    selectionBadge()
     clearTimeout(focusTimer)
     if (session && (level === 3 || active?.group.lock)) {
       notifyFocus()
@@ -2315,6 +2420,12 @@ SOFTWARE.
   on(document, 'compositionstart', e => { composing = true; manual(e) }, true)
   on(document, 'compositionend', e => { composing = false; manual(e) }, true)
   on(document, 'selectionchange', caretMoved, true)
+  on(document, 'selectionchange', selectionBadge, true)
+  on(document, 'visibilitychange', selectionBadge)
+  on(window, 'blur', selectionBadge)
+  on(window, 'pagehide', selectionBadge)
+  on(document, 'focusin', selectionBadge, true)
+  on(window, 'focus', () => queueMicrotask(selectionBadge))
   hot?.dispose(data => {
     data.blocked = blocked
     data.tabId = tabId
@@ -2329,10 +2440,10 @@ SOFTWARE.
   })
   // Only an explicit wake command can append to a bound, unfocused editor.
   // Use the native setter so controlled inputs see exactly one edit.
-  function routeDraft(el,text) {
+  function routeDraft(el,text,sending=false) {
     if (!wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
     const before = value(el)
-    text = transformDraft(el,text) || text
+    if (!sending) text = transformDraft(el,text) || text
     if (!eligible(el,true) || value(el) !== before) return false
     const addition = space(before,text) + text
     const next = before + addition
@@ -2359,6 +2470,7 @@ SOFTWARE.
   /*__wake-client__*/
   syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
     session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
+    sendButton:el=>sendControl(el,true),
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
     bindSelection:()=>syncReading?.bindSelection?.()})
   /*__reading-client__*/

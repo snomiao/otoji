@@ -100,7 +100,7 @@ try {
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
       f.wake=true
@@ -116,18 +116,53 @@ try {
         skip:{enabled:false,code:'document.title = "disabled"'},
         point:'bind'
       }})
-      hub.body.append(status,settings)
+      const send=hub.createElement('input')
+      send.type='checkbox'
+      send.id='wake-send'
+      hub.body.append(status,settings,send)
+      hub.addEventListener('tab-dictation:check-wake-send',event=>event.preventDefault())
+      f.enableWakeSend = () => {
+        f.skipClear=false
+        f.wakeSend=send.checked=true
+        advertise()
+      }
       hub.addEventListener('tab-dictation:stop',()=>{f.stopped=true})
-      f.voice = line=>{
+      let stamp=0
+      f.voice = (line,duplicate=false)=>{
         const h=f.lastFocus
         status.textContent=''
-        hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify({
+        const detail=JSON.stringify({
           sentences:[line],finalized:1,target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],
-          start:Date.now(),origin:h['X-TD-Origin'],field:'textarea'
-        })}))
+          start:stamp=Math.max(Date.now(),stamp+1),origin:h['X-TD-Origin'],field:'textarea'
+        })
+        hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
+        if (duplicate) hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
       }
       f.status=()=>status.textContent
       advertise()
+    }
+    f.selection = () => {
+      const attach=Element.prototype.attachShadow
+      let pillRoot
+      Element.prototype.attachShadow=function(options){
+        const root=attach.call(this,options)
+        if(this.ownerDocument===document) pillRoot=root
+        return root
+      }
+      document.activeElement?.blur()
+      hub.addEventListener('tab-dictation:read',e=>{f.read=JSON.parse(e.detail).text})
+      hub.dispatchEvent(new CustomEvent('tab-dictation:reading-config',{detail:JSON.stringify({enabled:true,rules:[]})}))
+      const p = document.createElement('p')
+      p.textContent='Sample reading area'
+      document.body.append(p)
+      const range=document.createRange()
+      range.selectNodeContents(p)
+      document.getSelection().removeAllRanges()
+      document.getSelection().addRange(range)
+      f.point=selector=>{
+        const r=pillRoot?.querySelector(selector)?.getBoundingClientRect()
+        return r?.width ? [r.x+r.width/2,r.y+r.height/2] : null
+      }
     }
     f.scope = level=>{f.level=level;advertise()}
     f.beacon = flag=>set('tab-dictation.foreground.v1',flag?{tab:'other',tag:'1'.repeat(12),at:Date.now()}:null)
@@ -403,17 +438,58 @@ try {
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
   const voice = async (phrase,result) => {
     await page.evaluate(s=>window.fixture.voice(s),phrase)
-    await wait(s=>window.fixture.status().includes(s),result)
+    await wait(s=>window.fixture.status().includes(s),result).catch(async err=>{
+      console.error('Voice status',await page.evaluate(()=>window.fixture.status()))
+      throw err
+    })
   }
   await voice('Otoji Otoji skip over','未启用')
+  await page.evaluate(()=>window.fixture.enableWakeSend())
+  await voice('Otoji Otoji bind orbit over','已绑定')
+  const second=page.locator('#second')
+  await second.focus()
+  await page.evaluate(()=>window.fixture.voice('orbit orbit send me over',true))
+  await wait(()=>window.fixture.status().includes('已发送'))
+  assert.deepEqual((await sent()).slice(5),['send me'])
+  assert.equal(await field.inputValue(),'')
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  await voice('orbit orbit send again over','已发送')
+  assert.deepEqual((await sent()).slice(5),['send me','send again'])
+  assert.equal(await field.inputValue(),'')
+  assert.equal(await second.inputValue(),'')
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  await voice('orbit draft only over','已写入')
+  assert.equal(await field.inputValue(),'draft only')
+  assert.equal((await sent()).length,7)
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  console.log('Double wake sent once per final log without moving focus; a single wake kept the draft')
+  await field.fill('')
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.lastFocus=null})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
   await voice('Otoji Otoji format Cue over','脚本已执行')
   assert.equal(await page.title(),'Cuemessage')
   await voice('Otoji Otoji point delta over','已绑定')
   await voice('delta hello 完毕','已写入')
   assert.equal(await field.inputValue(),'HELLO')
+  await page.evaluate(()=>window.fixture.selection())
+  const pill='button[aria-label*="选区朗读菜单"]'
+  await wait(s=>!!window.fixture.point(s),pill)
+  await page.mouse.move(...await page.evaluate(s=>window.fixture.point(s),pill))
+  await wait(()=>!!window.fixture.point('#td-bind-selection'))
+  const coords=await page.evaluate(()=>window.fixture.point('#td-bind-selection'))
+  await page.mouse.move(...coords,{steps:8})
+  await page.mouse.click(...coords)
+  await wait(()=>window.fixture.read==='Sample reading area')
+  assert.equal(await page.evaluate(()=>getSelection().toString()),'Sample reading area')
+  console.log('Selection-only pill bound a reading region and retained the selected text')
+  await page.evaluate(()=>{ getSelection().removeAllRanges(); window.fixture.lastFocus=null })
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
   await voice('Otoji Otoji stop over','已关闭')
   assert.ok(await page.evaluate(()=>window.fixture.stopped))
-  assert.equal((await sent()).length,5)
+  assert.equal((await sent()).length,7)
   console.log('Origin-bound page script, disabled script, alias, draft transform and mic stop passed')
   const events = await page.evaluate(()=>{
     clearInterval(window.fixture.heartbeat)
@@ -421,7 +497,7 @@ try {
   })
   assert.ok(events.results.includes('stalled'))
   assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
-  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage/)
+  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage|send me|send again|orbit|Sample reading area/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {
