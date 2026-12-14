@@ -47,6 +47,43 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const live = GM_getValue('tab-dictation.live.v1',null)
     return live?.wake === true && live.key === session() && Math.abs(now()-live.at) < 15000 ? live.key : ''
   }
+  const normalizedName = value => value.trim().replace(/\s+/g,' ')
+  const validName = name => typeof name==='string' && name.length<=24 && /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,2}$/u.test(name)
+  const folded = value => value.toLowerCase().replace(/[ぁ-ゖ]/gu,c=>String.fromCharCode(c.charCodeAt(0)+96))
+  function nameLength(line,name,second=false) {
+    // Only validated letters, numbers and spaces can enter the pattern.
+    if (!validName(name)) return 0
+    const words=folded(name).split(' ')
+    const pattern=words.join('[\\s，、,:：]+')
+    const boundary=second || words.length>1 ? '(?![a-z0-9])' : ''
+    return new RegExp('^'+pattern+boundary,'u').exec(folded(line))?.[0].length || 0
+  }
+  function reserved(name) {
+    return /^(otoji|小音小音|小音小[输輸]入框|over)$/i.test(name) ||
+      folded(name)===folded(node('name')?.value?.trim() || '') ||
+      folded(name)===folded(trim(node('end')?.value || '') || '完毕')
+  }
+  function renameFromHub(name,dest,next) {
+    const n=epoch
+    sequence=sequence.then(async()=>{
+      if (!valid(n) || bindings.get(name)!==dest || name===next) return draw()
+      if (frame || (composing && now()-composing.at<=30000)) return status(busy)
+      if (!validName(next) || reserved(next) ||
+          [...bindings.keys()].some(w=>w!==name && folded(w)===folded(next)))return status('名称不可用，请换一个名字')
+      const replacement={...dest,ref:id()}
+      const ok=await call({...replacement,action:'change-name',source:dest.ref,name:next},n)
+      if (!valid(n))return
+      if (ok!==true || bindings.get(name)!==dest) {
+        forget(replacement)
+        return status('输入框已变化或未响应，未改名')
+      }
+      bindings.delete(name)
+      bindings.set(next,replacement)
+      forget(dest)
+      status('已改名为 '+next)
+      draw()
+    }).catch(()=>status(stale))
+  }
   function draw() {
     if (!local || !node('bindings')) return
     const list=node('bindings')
@@ -54,16 +91,46 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if(!bindings.size||!list.replaceChildren)return
     list.replaceChildren()
     for(const [name,dest] of bindings){
+      const group=document.createElement('span')
+      const edit=document.createElement('button')
+      edit.type='button'
+      edit.textContent=name
+      edit.setAttribute('aria-label','改名 '+name)
+      edit.addEventListener('click',event=>{
+        if (!event.isTrusted || !valid(epoch) || bindings.get(name)!==dest)return
+        const input=document.createElement('input')
+        input.value=name
+        input.maxLength=24
+        input.autocomplete='off'
+        input.setAttribute('aria-label','新呼叫名')
+        const button=(label,fn)=>{
+          const el=document.createElement('button')
+          el.type='button'
+          el.textContent=label
+          el.addEventListener('click',e=>{if(e.isTrusted)fn()})
+          return el
+        }
+        const save=()=>{if(bindings.get(name)===dest)sync.rename(name,input.value)}
+        input.addEventListener('keydown',e=>{
+          if(!e.isTrusted || e.isComposing)return
+          if(e.key==='Enter'){e.preventDefault();save()}
+          if(e.key==='Escape'){e.preventDefault();draw()}
+        })
+        group.replaceChildren(input,button('保存',save),button('取消',draw))
+        input.focus()
+        input.select()
+      })
       const remove=document.createElement('button')
       remove.type='button'
-      remove.textContent=name+' ×'
+      remove.textContent='×'
       remove.setAttribute('aria-label','解绑 '+name)
       remove.addEventListener('click',event=>{
         if(!event.isTrusted||!valid(epoch)||bindings.get(name)!==dest)return
         lost([name])
         forget(dest)
       })
-      list.append(remove)
+      group.append(edit,remove)
+      list.append(group)
     }
   }
   // A document can disappear before an asynchronous encryption finishes.
@@ -160,8 +227,20 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   const unchanged = ({el,href,parent,form,label}) => href === location.href && safe(el) &&
     el.parentElement === parent && el.form === form && el.getAttribute('aria-label') === label
   // Allocate only visible editors, and never re-enrol a removed binding in this session.
-  const places = '松林 青山 沙漠 海湾 湖畔 雪山 草原 竹林 海岛 山谷 河岸 花园 田野 山顶 小镇 绿洲'.split(' ')
-  const things = '月光 风铃 白云 星光 彩虹 灯塔 飞鸟 晨风 清泉 小鹿 晚霞 雨滴 帆船 纸鸢 萤火 太阳'.split(' ')
+  const places = '松林 青山 大海 海边 湖畔 雪山 草原 竹林 海岛 山谷 河岸 花园 田野 山顶 小镇 绿洲'.split(' ')
+  const things = '月光 风铃 白云 星光 彩虹 灯塔 飞鸟 晨风 清泉 小鹿 晚霞 雨滴 帆船 小猫 小狗 太阳'.split(' ')
+  const kana='ソラ ネコ ユキ ハナ ヤマ ウミ モリ カゼ ホシ クモ イヌ ツキ ミズ トリ ナツ アメ'.split(' ')
+  const adjectives='blue red green happy small quiet warm white big cold pink bright soft sweet gold sunny'.split(' ')
+  const placesEn='lake sea sky home hill park moon sun star beach tree town road snow farm river'.split(' ')
+  const nouns='bird cat dog car boat fish duck bear frog horse fox bell cake book ball key'.split(' ')
+  function randomName() {
+    const mode=GM_getValue('tab-dictation.live.v1',null)?.nameStyle
+    const bits=parseInt(id().slice(-4),16)
+    const a=bits&15, b=(bits>>4)&15, c=(bits>>8)&15
+    if(mode==='kana')return kana[a]+kana[b]+kana[c]
+    if(mode==='en')return [adjectives[a],placesEn[b],nouns[c]].join(' ')
+    return places[a]+things[b]
+  }
   async function discover(){
     if(scanning || managing || !automatic() || document.hidden || !document.hasFocus())return
     scanning = true
@@ -172,8 +251,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         if(!valid(n) || !automatic() || !document.hasFocus() || managing)return
         if(assigned.has(el) || !safe(el) || (el.isContentEditable && el.parentElement?.isContentEditable) ||
            el.closest('[inert],[aria-hidden="true"]') || !eligible(el))continue
-        const bits = parseInt(id().slice(-4),16)
-        const name = places[bits & 15]+things[(bits>>4)&15]
+        const name = randomName()
         await sync.manage('bind',name,el,undefined,true)
       }
     } catch { /* Busy, collision or capacity: retry on the next heartbeat. */ }
@@ -209,7 +287,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         }
         const timer = setTimeout(()=>finish('麦克风页未响应，请刷新列表'),5500)
         managing = {auto,ticket,action,page,href,dest,finish,source,existing}
-        void publish(panel,{auto,action,source,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
+        void publish(panel,{auto,action,source,name:normalizedName(name),ticket,tab:tabId,page},n).catch(()=>finish(stale))
       })
     }
     listen(panel + '.' + tabId,msg => {
@@ -217,6 +295,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         managing.finish(msg.error,msg.names)
     })
   } else {
+    sync.rename = (name,next)=>{if(bindings.has(name))renameFromHub(name,bindings.get(name),normalizedName(next))}
     // Share the voice queue and its single acknowledgement slot. A round trip
     // to the originating page confirms a pending request before changing routes.
     listen(panel,(msg,n) => {
@@ -235,10 +314,10 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         if (Math.abs(now()-msg.at) > 3800) return reply(stale)
         if (action === 'list') return reply()
         if (frame || (composing && now()-composing.at <= 30000)) return reply(busy)
-        if (!['bind','rename','unbind'].includes(action) || !/^[\p{L}\p{N}]{1,24}$/u.test(msg.name))
-          return reply('请使用 1 至 24 个汉字、字母或数字')
-        const lower = msg.name.toLowerCase()
-        const existing = [...bindings.keys()].find(w=>w.toLowerCase() === lower)
+        if (!['bind','rename','unbind'].includes(action) || !validName(msg.name))
+          return reply('请使用最多 24 个字母、汉字或数字，最多三组')
+        const lower = folded(msg.name)
+        const existing = [...bindings.keys()].find(w=>folded(w) === lower)
         if(msg.auto && (existing || !namedOn() || action!=='bind'))return reply(busy)
         const rename = action === 'rename'
         const name = rename ? msg.name : existing || msg.name
@@ -248,10 +327,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         if ((rename || msg.source) && (!old || old.ref!==msg.source)) return reply(stale)
         if (action === 'unbind' && !old) return reply('此页没有该绑定')
         if (action !== 'unbind') {
-          const end = trim(node('end')?.value || '') || '完毕'
-          if (/^(otoji|小音小音|小音小[输輸]入框|over)$/i.test(name) ||
-              lower === node('name')?.value?.trim().toLowerCase() || lower === end.toLowerCase())
-            return reply('请避开命令唤醒词和结束词')
+          if (reserved(name)) return reply('请避开命令唤醒词和结束词')
           if (!old && bindings.size >= 32) return reply('最多绑定 32 个唤醒词')
         }
         const dest = {tab,page,ref:id()}
@@ -275,6 +351,12 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   async function apply(msg,n) {
     if (msg.action === 'forget') return dropField(msg.ref)
     if (msg.page !== pageId()) return false
+    if (msg.action === 'change-name') {
+      const dest=fields.get(msg.source)
+      if (!dest || !unchanged(dest) || value(dest.el)!==dest.previous || !validName(msg.name))return false
+      remember(msg,dest)
+      return true
+    }
     if (msg.action === 'confirm-bind' || msg.action === 'confirm-rename' || msg.action === 'confirm-unbind') {
       if (!managing || managing.ticket !== msg.request || managing.page !== msg.page ||
           managing.href !== location.href || msg.action !== 'confirm-'+managing.action) return false
@@ -486,7 +568,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const nickname=node('name')?.value?.trim() || ''
     const word=/^[a-z]{2,16}$/i.test(nickname)?nickname:'Otoji'
     const name=!draft && [...bindings.keys()].sort((a,b)=>b.length-a.length)
-      .find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
+      .find(w=>nameLength(line,w))
     return {word,name,head:commandHead(word,line,!!(draft||name),msg,draft)}
   }
   sync.preview=msg=>{
@@ -598,7 +680,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     }
     if (op) {
       composing = null
-      const name = [...bindings.keys()].find(w=>w.toLowerCase() === op[2].toLowerCase()) || op[2]
+      const name = [...bindings.keys()].find(w=>folded(w) === folded(op[2])) || op[2]
       if (/^(解|unbind)/i.test(op[1])) {
         const dest = bindings.get(name)
         if (!dest) return status('未找到此唤醒词')
@@ -628,7 +710,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (!name) return
       tone('route')
       composing = {name,at:now(),text:'',end,armed:maySend(),first:true}
-      body = body.slice(body.toLowerCase().indexOf(name.toLowerCase())+name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+      body = body.slice(body.indexOf(line)+nameLength(line,name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
     task.last = line
@@ -636,10 +718,10 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     task.start = msg.start
     if (task.first && trim(body)) {
       task.first = false
-      const second = new RegExp('^'+task.name+'(?=$|[\\s，。！？、,.!?:：；;]|[^a-z0-9])','iu')
-      if (second.test(body)) {
+      const second = nameLength(body,task.name,true)
+      if (second) {
         task.send = true
-        body = body.slice(task.name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+        body = body.slice(second).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
       }
     }
     task.text += (/[a-z0-9]$/i.test(task.text) && /^[a-z0-9]/i.test(body) ? ' ' : '') + body

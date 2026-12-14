@@ -152,13 +152,21 @@
         <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
           <div class="delivery-cell">
             <label><small>4b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
+          </div>
+          <select id="name-style" aria-label="指名投送自动命名">
+            <option value="zh">四字中文</option>
+            <option value="kana">随机 6 位假名</option>
+            <option value="en">Random 3 words</option>
+          </select>
+          <div class="delivery-cell naming-actions">
+            <button type="button" id="naming-help" aria-label="自动命名说明" aria-expanded="false" aria-controls="naming-tip">?</button>
             <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
           </div>
-          <div class="delivery-cell">
+          <div class="delivery-cell naming-send">
             <label><small>4b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
           </div>
+          <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
         </div>
-        <p id="delivery-focus"><span class="step-index">4c</span> · 普通听写需要输入框获得焦点。手动锁定或指名投送时，使用指定的输入框。</p>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
           <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
           <label><small>4c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
@@ -264,7 +272,7 @@
       <p class="hint">选中输入框，说「小音小音，绑定输入框 tata，完毕」。单叫「tata 明天见 over」只写草稿。开启双呼后说「tata tata 明天见 over」会发送到绑定的空聊天框，无需切回。刷新目标页或替换输入框会断开绑定。点名称旁的 × 单独解绑。关闭唤醒后清空绑定。</p>
       <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
       <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
-      <p class="hint">开启指名投送后，可见输入框自动获得四字名。悬停可改名或解绑。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+      <p class="hint">点击名字可改名，× 解绑。也可以悬停输入框标记操作。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
       <div class="line wake-chat-head">
         <h3 id="wake-chat-title">语音命令</h3>
         <button type="button" id="wake-chat-clear">清空对话</button>
@@ -337,7 +345,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.8</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.9</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

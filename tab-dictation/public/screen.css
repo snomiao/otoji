@@ -389,3 +389,17 @@ body .guide.connect-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 .td-screen main > #reading-settings { display:none; }
 #reply-dialog { width:min(720px,94vw); box-sizing:border-box; }
 #reply-dialog #reading-settings { padding:10px 0; margin:0; border:none; }
+
+.td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto auto;column-gap:5px}
+.pipeline #named-settings #name-style {grid-column:2}
+.pipeline #named-settings .naming-actions {gap:4px;flex-wrap:nowrap}
+#naming-help {border:1px solid currentColor;border-radius:50%;width:19px;height:19px;padding:0;background:none;color:#396758;font:600 13px/1 system-ui;cursor:pointer}
+#naming-tip {grid-column:1/-1;line-height:1.5}
+#wake-bindings span {display:inline-flex;max-width:100%;align-items:center}
+#wake-bindings span button:first-child {overflow-wrap:anywhere;border-radius:12px 0 0 12px}
+#wake-bindings span button:last-child {border-radius:0 12px 12px 0}
+#wake-bindings input {width:12em;max-width:50vw}
+@media(max-width:1000px) {
+  .td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto}
+  .pipeline #named-settings .naming-send {grid-column:1/-1}
+}

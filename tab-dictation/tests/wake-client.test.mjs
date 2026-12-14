@@ -401,3 +401,33 @@ test('named routing assigns four Han characters per eligible editor and respects
   await sleep(10)
   assert.equal(hub.ui.bindings.textContent,names[1])
 })
+
+for(const mode of ['kana','en']) test(mode+' generated names support preview, double calls and dashboard rename',async()=>{
+  const {first,hub,live,log}=fixture({wakeSend:true})
+  first.el.value=''
+  first.doc.querySelectorAll=()=>[first.el]
+  live.autoNames=true
+  live.nameStyle=mode
+  first.sync()
+  await sleep(10)
+  const name=hub.ui.bindings.textContent
+  assert.match(name,mode==='kana'?/^[ア-ン]{6}$/u:/^[a-z]+ [a-z]+ [a-z]+$/)
+  const spoken=mode==='kana'?Array.from(name,c=>String.fromCharCode(c.charCodeAt(0)-96)).join(''):name.toUpperCase().replaceAll(' ',', ')
+  assert.equal(hub.sync.preview({text:spoken+' hello'}),'指名投送 · '+name)
+  let sent
+  first.ui.button={click(){sent=first.el.value;first.el.value=''}}
+  hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+  log([spoken+' '+spoken+' hello over'])
+  await sleep(10)
+  assert.equal(sent,'hello')
+  hub.sync.rename(name,'my new name')
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'my new name')
+  live.nameStyle='zh'
+  first.sync()
+  log(['my new name another draft over'],{start:9})
+  await sleep(10)
+  assert.equal(first.el.value,'another draft')
+  await first.sync.manage('unbind','my new name')
+  assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+})
