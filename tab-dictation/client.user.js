@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.13
+// @version      1.19.14
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -648,7 +648,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.13'
+      document.documentElement.dataset.tabDictationVersion = '1.19.14'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1430,7 +1430,7 @@ SOFTWARE.
 
   const STREAM = 'tab-dictation.stream.v1'
   function streamToast(text,spans=[]) {
-    if (!debug || debug.stream === text) return
+    if (!debug || (debug.stream === text && !spans.length)) return
     debug.stream = text
     clearTimeout(debug.dismiss)
     const toast = debug.toast
@@ -1450,9 +1450,15 @@ SOFTWARE.
     }
     toast.style.bottom = debug.lock.hidden ? '41px' : (debug.lock.offsetHeight+48)+'px'
     toast.style.opacity = text ? '1' : '0'
+    if (text) toast.scrollTop = toast.scrollHeight
   }
   function previewSpeech(slice,text,refresh=false) {
-    if (active !== slice || slice.until || (!refresh && slice.preview === text)) return
+    if (active !== slice || slice.until) return
+    if (slice.pushed && slice.seen >= slice.pushed) {
+      slice.pushed = 0
+      refresh = true
+    }
+    if (!refresh && slice.preview === text) return
     slice.preview = text
     const visible = text.slice(-240).replace(/^[\uDC00-\uDFFF]/,'')
     const base = (slice.transcript?.length ?? text.length)-visible.length
@@ -1460,7 +1466,8 @@ SOFTWARE.
       pair.length === 2 && pair.every(Number.isSafeInteger) && pair[1] > base)
       .map(([start,end]) => [Math.max(0,start-base),end-base])
     const hint=visible&&wakeMode&&slice.routeHint ? slice.routeHint+' › ' : ''
-    streamToast(hint+visible,hint?spans.map(([a,b])=>[a+hint.length,b+hint.length]):spans)
+    if (!slice.pushed || slice.until)
+      streamToast(hint+visible,hint?spans.map(([a,b])=>[a+hint.length,b+hint.length]):spans)
     const l = slice.group.lock
     if (!l || l.focusOnly) return
     const version = l.preview = (l.preview || 0)+1
@@ -1652,10 +1659,10 @@ SOFTWARE.
       const token=session
       if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed())return
       try{
-        const {text,start,target}=JSON.parse(event.detail)
+        const {text,start,target,draft,version}=JSON.parse(event.detail)
         if(!Number.isFinite(start)||typeof text!=='string'||(!target&&!text))return
         const n=++published
-        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now()})
+        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now(),draft,version})
         if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed())return
         GM_setValue(FLOAT,box)
         setTimeout(()=>{if(GM_getValue(FLOAT,null)?.iv===box.iv)GM_deleteValue(FLOAT)},3200)
@@ -1663,15 +1670,19 @@ SOFTWARE.
     })
   }else{
     GM_addValueChangeListener(FLOAT,async (_key,_old,box)=>{
-      if(!box||!crypto.subtle||!inputAllowed()||(!idleSince&&!(wakeMode&&active&&!active.mode)))return
+      if(!box||!crypto.subtle||!inputAllowed()||(!idleSince&&!(active&&!active.mode)))return
       const n=++received, token=session
       try{
-        const {start,text,at,target}=await openBox(await keyFor(token),FLOAT,box)
+        const {start,text,at,target,draft,version}=await openBox(await keyFor(token),FLOAT,box)
         if(target){
-          if(token===session&&n===received&&Math.abs(now()-at)<3000&&wakeMode&&
+          if(token===session&&n===received&&Math.abs(now()-at)<3000&&
              active?.id===target&&!active.mode&&inputAllowed()&&foreground()){
-            active.routeHint=text
-            if(active.preview)previewSpeech(active,active.preview,true)
+            if(wakeMode)active.routeHint=text
+            if(typeof draft==='string' && draft && Number.isSafeInteger(version) && !active.until &&
+               version>Math.max(active.seen??-1,active.version??-1,active.pushed??-1)){
+              active.pushed=version
+              streamToast((wakeMode&&text?text+' › ':'')+draft.slice(-240))
+            }else if(wakeMode&&active.preview)previewSpeech(active,active.preview,true)
           }
           return
         }
@@ -1781,7 +1792,7 @@ SOFTWARE.
       const y = clamp(point ? point.y-dy : position ? position.y*maxY : maxY-14,maxY)
       host.style.setProperty('left',x+dx+'px','important')
       host.style.setProperty('top',y+dy+'px','important')
-      const left = x <= maxX/2, below = y < maxY/2
+      const left = x <= maxX/2, below = y < Math.min(150,maxY/2)
       stack.style.left = left ? '0' : 'auto'
       stack.style.right = left ? 'auto' : '0'
       stack.style.top = below ? '100%' : 'auto'
@@ -1880,7 +1891,7 @@ SOFTWARE.
     }
     const pop = add(root, 'div', 'position:absolute;bottom:42px;right:0;box-sizing:border-box;width:min(315px,calc(100vw - 28px));max-height:calc(100vh - 78px);overflow:auto;padding:16px;background:white;color:#193c33;border:1px solid #aabeb4;border-radius:16px;font:13px/1.6 system-ui,sans-serif;box-shadow:0 6px 32px #10281f30;direction:ltr')
     pop.hidden = true
-    const toast = add(root,'div','pointer-events:none!important;user-select:none;position:absolute;bottom:41px;right:0;box-sizing:border-box;width:max-content;max-width:min(350px,calc(100vw - 28px));overflow-wrap:anywhere;color:white;background:rgba(15,50,42,.78);padding:7px 12px;border-radius:12px;box-shadow:0 4px 12px #0001;font:500 12px/1.6 system-ui,sans-serif;opacity:0;transition:opacity .16s')
+    const toast = add(root,'div','pointer-events:none!important;user-select:none;position:absolute;bottom:41px;right:0;box-sizing:border-box;width:max-content;max-width:min(350px,calc(100vw - 28px));overflow-wrap:anywhere;color:white;background:rgba(12,36,32,.72);backdrop-filter:blur(8px);max-height:min(30vh,7.6em);scrollbar-width:none;padding:7px 12px;border-radius:12px;box-shadow:0 4px 12px #0001;font:500 15px/1.5 system-ui,sans-serif;opacity:0;transition:opacity .08s')
     toast.setAttribute('aria-hidden', 'true')
     const lock = add(root,'div','pointer-events:none!important;position:absolute;bottom:42px;right:0;padding:8px 12px;color:white;border-radius:12px;font:600 13px/1.45 system-ui,sans-serif;width:max-content;max-width:min(330px,calc(100vw - 28px));box-sizing:border-box;box-shadow:0 4px 16px #0002;direction:ltr')
     lock.hidden = true

@@ -61,6 +61,8 @@ try {
     f.roots=roots
     f.rootFor=selector=>[...document.documentElement.children].map(el=>roots.get(el)).find(root=>root?.querySelector(selector))
     f.speaking=start=>hub.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:start}))
+    f.caption=(draft,version)=>hub.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+      detail:JSON.stringify({text:'',start:Date.now(),target:f.lastFocus['X-TD-Target'],draft,version})}))
     f.floating=start=>hub.dispatchEvent(new CustomEvent('tab-dictation:floating',{
       detail:JSON.stringify({text:'Unassigned sample',start})}))
     const set = (key,value) => {
@@ -274,6 +276,11 @@ try {
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Start'])
   assert.equal(await page.evaluate(()=>Number(window.fixture.lastFocus['X-TD-Start'])),onset)
   assert.equal(await field.inputValue(),'')
+  for(const [draft,version] of [['Live',1],['Live caption',2]]){
+    await page.evaluate(([d,v])=>window.fixture.caption(d,v),[draft,version])
+    await wait(d=>window.fixture.rootFor('#td-pill')?.textContent.includes(d),draft)
+    assert.equal(await field.inputValue(),'')
+  }
   await field.blur()
   await page.evaluate(()=>{window.fixture.speaking(0);window.fixture.lastFocus=null})
   await page.waitForTimeout(50)

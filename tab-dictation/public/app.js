@@ -1308,7 +1308,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.13', latestLoader = '1.4.2'
+    const latestClient = '1.19.14', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1880,8 +1880,14 @@
                     })}))
                   } finally {document.removeEventListener('tab-dictation:prefix-result',accept)}
                 }
-                if(/^[a-f0-9]{32}$/.test(msg.target))document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
-                  detail:JSON.stringify({target:msg.target,text:msg.routeHint||'',start:msg.start})
+              }
+              // Push interim captions without waiting for the editor delivery poll.
+              if(s.key && !s.standalone && (writing()||wake?.checked) && /^[a-f0-9]{32}$/.test(msg.target) &&
+                 typeof draft==='string' && !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
+                const pending=msg.sentences.length>msg.finalized
+                if(pending||wake?.checked)document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
+                  detail:JSON.stringify({target:msg.target,text:msg.routeHint||'',start:msg.start,
+                    draft:pending?draft.slice(-240):'',version:msg.version})
                 }))
               }
               if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&

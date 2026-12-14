@@ -250,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.13/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.14/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.13 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.14 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.13'
+  data.tabDictationVersion = '1.19.14'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.14'
+  data.tabDictationVersion = '1.19.15'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.13'
+  data.tabDictationVersion = '1.19.14'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1170,5 +1170,17 @@ test('connector selection persists and live opt-out releases routing without sto
   change(true)
   assert.ok(states.at(-1).key)
   assert.equal(h.requests.length,1)
+  h.emit('stop')
+})
+
+test('targeted captions push each interim revision without publishing sensitive drafts',async()=>{
+  const h=fixture(), events=[]
+  h.document.addEventListener('tab-dictation:floating',e=>events.push(JSON.parse(e.detail)))
+  await h.start()
+  const target='a'.repeat(32)
+  let version=0
+  for(const [text,reason,finalized] of [['One','waiting',0],['One two','waiting',0],['One two.','waiting',1],['Hidden','sensitive',0]])
+    h.sockets[0].log({target,start:1000,version:++version,text,reason,sentences:[text],finalized})
+  assert.deepEqual(events.map(e=>[e.draft,e.version]),[['One',1],['One two',2]])
   h.emit('stop')
 })
