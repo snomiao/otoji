@@ -29,7 +29,7 @@ function fixture() {
   let clock = 10000, sequence = 0, focused
   const requests = [], timers = new Map()
   const env = {
-    now:() => clock, currentLock:()=>null, pinned:()=>false,
+    wakeMode:false, now:() => clock, currentLock:()=>null, pinned:()=>false,
     setTimeout(fn, delay = 0) {
       timers.set(++sequence, {at:clock + delay, fn})
       return sequence

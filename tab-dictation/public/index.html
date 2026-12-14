@@ -121,6 +121,13 @@
       <p class="hint" id="send-hint">双击空白输入框锁定，Esc 解除。先在浮窗预览，定稿才写入。只有明确的发送按钮才能自动发送。开启 DeepSeek 时使用润稿结果，否则在本机整理标点。</p>
       <p class="hint" id="lock-note"></p>
     </section>
+    <section class="try" id="wake-settings" data-no-dictation>
+      <div class="line"><h2>唤醒词路由</h2><button id="wake-clear" type="button">清空绑定</button></div>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled">仅按唤醒词投递，暂停普通听写和自动发送</label>
+      <p class="hint">聚焦目标输入框说「绑定唤醒词小林」。切到其他页面后说「小林，明天见，完毕」。说「解绑唤醒词小林」取消。只写入草稿，关闭后清空绑定。</p>
+      <label class="line">结束词 <input id="wake-end" value="完毕" maxlength="12" size="8" autocomplete="off"></label>
+      <p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+    </section>
     <section id="reading-settings" class="try" data-no-dictation></section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>

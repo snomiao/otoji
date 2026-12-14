@@ -389,6 +389,13 @@
         } catch { return false }
       }
     })
+    const wake = $('wake-enabled')
+    if (wake) {
+      wake.checked = false
+      listen(wake,'change',() => {
+        if (current?.key) announce(current.key)
+      })
+    }
     const local = $('local-polish')
     if (local) local.checked = false
     const level = $('lock-level')
@@ -433,7 +440,7 @@
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
           echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && rule() && local?.checked),
+          wake:!!(key && wake?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -516,6 +523,7 @@
       s.source?.disconnect()
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
+      if (wake) wake.checked = false
       reading?.stop()
       if (s.key) announce('', s.key)
       if (s.ws) {
@@ -690,6 +698,8 @@
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
+            if (s.key && wake?.checked && msg.finalized > 0)
+              document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(msg)}))
             if (s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
               document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                 detail:JSON.stringify({target:msg.target, version:msg.version})

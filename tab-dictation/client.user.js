@@ -91,6 +91,7 @@
   const REWRITE = 'tab-dictation.rewrite.v1'
   const RECEIPT = 'tab-dictation.receipt.v1'
   const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
+  let wakeMode = false, syncWake
   let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
   function currentLock() {
     const item = GM_getValue(LOCK,null)
@@ -379,6 +380,12 @@
       ? value.key : ''
     const stale = validUntil < now()
     validUntil = key ? value.at + 15000 : 0
+    const wake = !!(key && value?.wake)
+    if (wakeMode !== wake) {
+      wakeMode = wake
+      release(true)
+      fields = new WeakMap()
+    }
     const previousRule = level + '/' + autoSend
     level = Number.isInteger(value?.level) && value.level >= 0 && value.level <= 4 ? value.level : 1
     autoSend = !!(key && level && value?.autoSend === true)
@@ -408,6 +415,7 @@
     }
     echo = key ? String(value.echo || '') : ''
     if (key === session && !stale) {
+      syncWake?.()
       syncReading?.()
       refreshFocus()
       if (key && !active && !remoteNonce && !document.hidden && document.hasFocus()) reconcile()
@@ -415,6 +423,7 @@
     }
     if (relay && session && !key) relay.reset()
     session = key
+    syncWake?.()
     syncReading?.()
     resetWords(key)
     release(true)
@@ -526,7 +535,7 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, wake:status.wake === true}
       GM_setValue(STATE, next)
       state(next)
     })
@@ -743,8 +752,8 @@
     return !!l && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
   }
 
-  function eligible(el) {
-    if ((relay && !crypto.subtle) || !el?.isConnected || (!pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
+  function eligible(el, routed = false) {
+    if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
       || suspended || blocked || composing || !session || validUntil < now()
       || (el === editing && now() < resumeAt)) return false
     if (el.tagName === 'INPUT') {
@@ -1777,7 +1786,7 @@ SOFTWARE.
       syncLock()
       return
     }
-    if (local || window !== window.top || !session || !level) return
+    if (wakeMode || local || window !== window.top || !session || !level) return
     if (event.type === 'dblclick' && (!active || active.mode) && editing && deepFocus() === editing &&
         event.composedPath().includes(editing) && value(editing) === '') {
       editing = null
@@ -1931,7 +1940,7 @@ SOFTWARE.
 
   function render(group) {
     const el = group.el
-    if (group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
+    if (wakeMode || group.dead || active?.group !== group || (el !== deepFocus() && !pinned(el)) || !eligible(el) || !samePage()) return
     if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
     if (group.expected !== value(el)) return invalidate(group)
@@ -2266,6 +2275,35 @@ SOFTWARE.
     clearTimeout(editTimer)
     clearTimeout(restart)
   })
+  // Only an explicit wake command can append to a bound, unfocused editor.
+  // Use the native setter so controlled inputs see exactly one edit.
+  function routeDraft(el,text) {
+    if (!wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
+    const before = value(el), addition = space(before,text) + text
+    const next = before + addition
+    if (!el.isContentEditable && el.maxLength >= 0 && next.length > el.maxLength) return false
+    const props = {inputType:'insertText',data:addition,bubbles:true,composed:true}
+    rendering = true
+    try {
+      if (!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) ||
+          !eligible(el,true) || value(el) !== before) return false
+      if (slackEditor(el)) {
+        if (!slackInsert(el,next,next.length)) return false
+      } else if (el.isContentEditable) {
+        if (el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return false
+        el.appendChild(document.createTextNode(addition))
+      } else {
+        const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+        Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
+      }
+      el.dispatchEvent(new InputEvent('input',props))
+      if (active?.group.el === el) active.group.expected = next
+      return value(el) === next
+    } finally { rendering = false }
+  }
+  /*__wake-client__*/
+  syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+    session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft})
   /*__reading-client__*/
   syncReading = installReading({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner})
