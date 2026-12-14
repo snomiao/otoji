@@ -35,6 +35,8 @@ class Element extends EventTarget {
     this.selectionEnd = end
     this.selectionDirection = direction
   }
+  showModal() { this.open = true }
+  close() { this.open = false }
   focus() { this.focused = true }
 
   // Call just this fake control's listeners. No browser events or keys are sent.
@@ -229,17 +231,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.18\.0/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.18\.0 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.18.0'
+  data.tabDictationVersion = '1.19.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.18.1'
+  data.tabDictationVersion = '1.19.1'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -254,14 +256,14 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.18.0'
+  data.tabDictationVersion = '1.19.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
   assert.equal(h.field('installed').dataset.status,'outdated')
-  assert.match(row.textContent,/当前 1\.4\.0 · 最新 1\.4\.1 · 有更新/)
+  assert.match(row.textContent,/当前 1\.4\.0 · 最新 1\.4\.2 · 有更新/)
   assert.equal(h.field('dev').textContent,'更新开发版加载器')
-  data.tabDictationLoaderVersion = '1.4.1'
+  data.tabDictationLoaderVersion = '1.4.2'
   h.emit('installed')
   assert.equal(h.field('installed').textContent,'脚本已连接')
   assert.equal(row.dataset.status,'current')
@@ -694,7 +696,7 @@ test('only the owning dashboard can open activation titles and delivery headers 
   assert.deepEqual(titles,[{target:slice.id,tab:tabId,page:slice.page,title:'Private title',at:1234}])
 })
 
-const handoffCode = managerCode.slice(managerCode.indexOf('  function handoff()'),
+const handoffCode = managerCode.slice(managerCode.indexOf('  const onMicPage'),managerCode.indexOf('  const local = onMicPage')) + managerCode.slice(managerCode.indexOf('  function handoff()'),
   managerCode.indexOf('  if (local) {\n    const noteOwner')) + '\nhandoff()'
 
 function profile() {
@@ -895,7 +897,13 @@ test('office filter is optional, requires a positive handshake and never falls b
   assert.equal(check.checked,false)
   check.checked=true
   check.dispatchEvent(new Event('change'))
-  await h.start()
+  h.field('speaker-model').value='campp'
+  h.field('toggle').click()
+  assert.equal(h.field('speaker-dialog').open,true)
+  assert.equal(h.requests.length,0)
+  h.field('speaker-start').click()
+  await flush()
+  h.sockets[0].message('ready')
   assert.match(h.sockets[0].url,/speaker=1$/)
   assert.equal(h.requests[0].readyState,'ended')
   assert.equal(h.nodes.length,0)
@@ -907,17 +915,22 @@ test('speaker enrollment blocks commands and extra frames until the private serv
   const check=h.field('speaker-filter')
   check.checked=true
   check.dispatchEvent(new Event('change'))
-  h.field('toggle').click()
+  h.field('speaker-model').value='campp'
+  h.field('speaker-record').click()
+  h.field('speaker-start').click()
   await flush()
   const socket=h.sockets[0]
   socket.log({type:'ready',speaker:true,key:'a'.repeat(48)})
   assert.equal(check.disabled,true)
   const feed=()=>h.nodes[0].port.onmessage({data:{frame:new ArrayBuffer(648),start:0,peak:0}})
+  for(let i=0;i<50;i++) feed()
+  assert.equal(socket.sent.filter(item=>item.byteLength===648).length,0)
   for(let i=0;i<305;i++) feed()
   assert.equal(socket.sent.filter(item=>item.byteLength===648).length,300)
   socket.log({text:'discard',finalized:1})
   assert.equal(h.field('log-list').childNodes.length,0)
   socket.message('speaker-ready')
+  assert.equal(h.field('speaker-dialog').open,false)
   feed()
   assert.equal(socket.sent.filter(item=>item.byteLength===648).length,301)
   socket.log({type:'speaker',ok:false})
