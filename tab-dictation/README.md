@@ -102,6 +102,12 @@ The client uses a short-lived lock with a fresh random ID. A suggestion for that
 
 Speech and model errors can change the meaning or include background voices. Filtering is heuristic. Keep automatic sending off for private, sensitive or consequential conversations. A malicious page controls what its button does. Enable the lock only on trusted sites and check who will receive the message. A blank dashboard test field never sends.
 
+## Review hotwords
+
+Userscript 1.12.0 adds **全部热词** to the microphone dashboard. Search by word or filter by origin. Each site entry includes scheme, host and port. The table shows candidates seen during this session, including words outside the recognizer's current budget. Each frequency is the most recently observed count for that word in its extraction scope.
+
+Delete an individual row or select matching rows for bulk removal. The header checkbox selects every filtered row, including those beyond the first 200. Deleting a manual entry edits the text box. Deleting an automatic entry excludes it from subsequent scans for that origin until recording stops. The table never fetches other pages. Session reports and exclusions use encrypted userscript messages. Stop recording to clear the automatic catalog. Existing text in the manual field stays until you edit it or close the page.
+
 ## Permissions and privacy
 
 The microphone is requested only after a click on the dashboard. While enabled, audio streams to the selected recognition service even when there is no editor. A short in-memory buffer accommodates timing differences. The service does not save audio or transcripts to files. Closing the recording session clears the server's targets. Submitted words, partial results and edits can be read by the website receiving them. Review text before sending it. Websites can autosave or react to input events.
@@ -131,7 +137,7 @@ bun run build
 
 Run the service with `--dev` and keep `bun run dev` running for Vite updates. Open the microphone page and choose **开发版加载器**. Enable only one edition. Vite and [vite-plugin-monkey](https://vite-plugin-monkey.pages.dev/) build a small installer. The development loader requests the latest client from the configured service when the page is active and dictation is enabled. It also runs on the microphone page for setup. Vite sends a revision when a source file changes. The manager compiles the replacement before disposing the previous client, listeners and UI. Active targets update in place. Background tabs apply pending updates on activation. No target page reload is needed. Reinstall the small loader for changes to its own bootstrap or manager permissions.
 
-Optional personal terms belong in a local `.run/personal-words.json` array of strings. Only a trusted private development dashboard should receive this file's content. Keep the Vite server on loopback. Only the dashboard service should be proxied.
+The dashboard never loads a personal dictionary from the server. The native recognizer receives the selected hints for recognition. Only counts and token usage return to the destination. Keep the Vite server on loopback.
 
 The loader executes downloaded JavaScript with userscript privileges. Use it only with a service you control. The regular userscript runs the installed client without that extra code fetch. Both editions request an isolated manager environment. Browser or manager restrictions may block the development loader.
 

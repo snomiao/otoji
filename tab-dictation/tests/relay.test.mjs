@@ -13,9 +13,9 @@ function section(start, end) {
   return client.slice(a,b)
 }
 const codec = section('  const decoder = new TextDecoder()', '  // The hosted build')
-const words = section('  function rankPages(', '  let monitoring')
+const words = section('  const REPORT =', '  function mountWords()') + section('  function rankPages(', '  let monitoring')
 const key = '5f'.repeat(24)
-const env = {crypto, TextEncoder, TextDecoder, atob, btoa, encoder:new TextEncoder()}
+const env = {local:false, hot:null, GM_addValueChangeListener(){}, GM_getValue:()=>null, crypto, TextEncoder, TextDecoder, atob, btoa, encoder:new TextEncoder()}
 const plain = v => JSON.parse(JSON.stringify(v))
 
 test('128 local terms fit the transport without expanding the cloud context', async () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.11.0
+// @version      1.12.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -130,6 +130,234 @@
     })
   }
 
+  // Session-only snapshots. Never include URL paths, editor contents or the
+  // manual dictionary in cross-tab reports. Only the hub renders the table.
+  const REPORT = 'tab-dictation.word-report.v1'
+  const EXCLUDED = 'tab-dictation.word-exclusions.v1'
+  const catalog = (local && hot?.data?.catalog) || {origins:new Map(), removed:new Map()}
+  let redrawWords, wordsSession, pendingRemoval = Promise.resolve()
+  function resetWords(key) {
+    if (!local || wordsSession === key) return
+    wordsSession = key
+    if (catalog.session !== key) {
+      catalog.origins.clear()
+      catalog.removed.clear()
+      catalog.session = key
+      redrawWords?.()
+    }
+  }
+  async function readExclusions(token) {
+    const box = GM_getValue(EXCLUDED, null)
+    if (!box) return new Set()
+    const entries = await openBox(await keyFor(token), EXCLUDED, box)
+    return new Set(new Map(entries).get(location.origin) || [])
+  }
+  async function pruneSiteWords(token, key, entries) {
+    const cache = GM_getValue(SITES, null)
+    if (!cache) return
+    for (const [origin,removed] of entries) {
+      const slot = await wordDigest(token,origin)
+      const prior = cache[slot]
+      if (!prior) continue
+      const pages = await openBox(key,origin,prior)
+      const skip = new Set(removed)
+      for (const page of pages) page.terms = page.terms.filter(([word]) => !skip.has(word.toLowerCase()))
+      const next = await seal(key,origin,pages)
+      if (session !== token || hot?.signal.aborted) return
+      const latest = GM_getValue(SITES,null)
+      if (latest?.[slot]?.iv === prior.iv) GM_setValue(SITES,{...latest,[slot]:next})
+    }
+  }
+  const wordDigest = async (token,value) => pack(await crypto.subtle.digest('SHA-256',
+    encoder.encode(token + '\n' + value))).slice(0,24)
+  function saveExclusions() {
+    const token = session
+    pendingRemoval = pendingRemoval.catch(() => {}).then(async () => {
+      if (!token || session !== token) return
+      const entries = Array.from(catalog.removed, ([origin,set]) => [origin,[...set]])
+      const key = await keyFor(token)
+      const box = await seal(key, EXCLUDED, entries)
+      if (session === token) {
+        GM_setValue(REPORT, null)
+        GM_setValue(EXCLUDED, box)
+        await pruneSiteWords(token,key,entries)
+      }
+    })
+    return pendingRemoval
+  }
+  GM_addValueChangeListener(EXCLUDED, () => {
+    if (local || !active || active.mode || active.group.terminal) return
+    active.wordsAt = 0
+    active.terms = active.publicTerms = btoa('[]')
+    active.sentTerms = active.sentPublic = undefined
+  })
+  async function reportWords(slice, terms) {
+    if (local || location.origin === 'null' || !crypto.subtle) return
+    const box = await seal(await keyFor(slice.key), REPORT, {origin:location.origin, terms})
+    if (session === slice.key && active === slice && useContext && !hot?.signal.aborted && document.hasFocus() && !document.hidden)
+      GM_setValue(REPORT, box)
+  }
+  if (local) GM_addValueChangeListener(REPORT, async (_name,_old,box) => {
+    const token = session
+    if (!token || !box || !useContext) return
+    try {
+      const {origin, terms} = await openBox(await keyFor(token), REPORT, box)
+      if (hot?.signal.aborted || token !== session || !useContext || !Array.isArray(terms) || terms.length > 1536 ||
+          !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) return
+      const rows = new Map(catalog.origins.get(origin))
+      for (const [word,count] of terms) {
+        if (typeof word !== 'string' || word.length > 64 || !Number.isSafeInteger(count) || count < 1) continue
+        if (!catalog.removed.get(origin)?.has(word.toLowerCase())) rows.set(word, count)
+      }
+      if (rows.size) catalog.origins.set(origin, rows)
+      else catalog.origins.delete(origin)
+      redrawWords?.()
+    } catch { /* An expired session's report cannot be opened. */ }
+  })
+
+  function mountWords() {
+    const field = document.getElementById('words')
+    const parent = document.getElementById('vocabulary')
+    if (!field || !parent || document.getElementById('td-catalog')) return
+    function add(parent, tag, text, label) {
+      const node = document.createElement(tag)
+      if (text) node.textContent = text
+      if (label) node.setAttribute('aria-label', label)
+      if (tag === 'button') node.type = 'button'
+      parent.appendChild(node)
+      return node
+    }
+    const panel = document.createElement('section')
+    panel.id = 'td-catalog'
+    panel.className = 'try'
+    panel.setAttribute('data-no-dictation','')
+    parent.after(panel)
+    const head = add(panel,'div')
+    head.className = 'line'
+    add(head,'h2','全部热词')
+    const tally = add(head,'span')
+    tally.setAttribute('role','status')
+    const toolbar = add(panel,'div')
+    toolbar.className = 'td-tools'
+    const search = add(toolbar,'input','','搜索热词或来源')
+    search.type = 'search'
+    search.placeholder = '搜索热词或来源'
+    search.autocomplete = 'off'
+    const filter = add(toolbar,'select','','筛选来源')
+    const remove = add(toolbar,'button','删除所选')
+    const viewport = add(panel,'div')
+    viewport.className = 'td-scroll'
+    const table = add(viewport,'table','','热词与来源')
+    const headers = add(add(table,'thead'),'tr')
+    const all = add(add(headers,'th'),'input','','选择全部筛选结果')
+    all.type = 'checkbox'
+    for (const label of ['热词','来源','词频','操作']) add(headers,'th',label)
+    const body = add(table,'tbody')
+    const notice = add(panel,'p','仅列出自定义词与本次听写访问过的来源。删除自动词后，本次听写会忽略该来源的同名词。')
+    notice.className = 'hint'
+    const more = add(panel,'button','显示更多')
+    let limit = 200
+    const selected = new Set()
+    let visible = []
+    const split = /[\n,，、;；]+/
+    const manual = () => field.value.split(split).map(s => s.trim()).filter(Boolean)
+    function sync() {
+      const count = visible.filter(row => selected.has(row.key)).length
+      all.disabled = !visible.length
+      all.checked = count > 0 && count === visible.length
+      all.indeterminate = count > 0 && !all.checked
+      remove.disabled = !count
+      remove.textContent = count ? '删除所选 (' + count + ')' : '删除所选'
+    }
+    async function drop(rows) {
+      const deleted = new Set()
+      for (const {origin,word} of rows) {
+        if (!origin) { deleted.add(word.toLowerCase()); continue }
+        catalog.origins.get(origin)?.delete(word)
+        if (!catalog.removed.has(origin)) catalog.removed.set(origin,new Set())
+        catalog.removed.get(origin).add(word.toLowerCase())
+      }
+      if (deleted.size) {
+        field.value = manual().filter(w => !deleted.has(w.toLowerCase())).join(', ')
+        field.dispatchEvent(new Event('input',{bubbles:true}))
+      }
+      selected.clear()
+      draw()
+      if (rows.some(row => row.origin)) {
+        try { await saveExclusions() }
+        catch { notice.textContent = '无法同步删除，请关闭自动提取后再试。' }
+      }
+    }
+    function draw() {
+      const choice = filter.value
+      filter.replaceChildren()
+      const origins = [...catalog.origins.keys()].sort()
+      add(filter,'option','全部来源').value = ''
+      add(filter,'option','自定义').value = 'manual'
+      for (const origin of origins) add(filter,'option',origin).value = origin
+      filter.value = choice === 'manual' || origins.includes(choice) ? choice : ''
+      const query = search.value.trim().toLowerCase()
+      const items = []
+      const seen = new Set()
+      function item(origin,word,count) {
+        const key = origin + '\n' + word.toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        items.push({origin, word, count, key})
+      }
+      for (const word of manual()) item('',word,0)
+      for (const origin of origins)
+        for (const [word,count] of catalog.origins.get(origin)) item(origin,word,count)
+      visible = items.filter(row => (!filter.value || (row.origin || 'manual') === filter.value) &&
+        (row.word + ' ' + (row.origin || '自定义')).toLowerCase().includes(query))
+      tally.textContent = visible.length + ' / ' + items.length + ' 个词 · ' + origins.length + ' 个来源'
+      body.replaceChildren()
+      if (!visible.length) add(add(body,'tr'),'td',items.length ? '没有匹配的热词' : '添加自定义词，或在听写时切换到有输入框的网页。').colSpan = 5
+      const fragment = document.createDocumentFragment()
+      more.hidden = visible.length <= limit
+      for (const row of visible.slice(0,limit)) {
+        const tr = add(fragment,'tr')
+        const check = add(add(tr,'td'),'input','','选择 ' + row.word)
+        check.type = 'checkbox'
+        check.checked = selected.has(row.key)
+        check.onchange = () => {
+          if (check.checked) selected.add(row.key)
+          else selected.delete(row.key)
+          sync()
+        }
+        add(tr,'td',row.word)
+        add(tr,'td',row.origin || '自定义')
+        add(tr,'td',row.count ? String(row.count) : '—')
+        add(add(tr,'td'),'button','删除','删除 ' + row.word).onclick = () => drop([row])
+      }
+      body.appendChild(fragment)
+      sync()
+    }
+    all.onchange = () => {
+      for (const row of visible) {
+        if (all.checked) selected.add(row.key)
+        else selected.delete(row.key)
+      }
+      draw()
+    }
+    remove.onclick = () => drop(visible.filter(row => selected.has(row.key)))
+    more.onclick = () => { limit += 200; draw() }
+    search.oninput = filter.onchange = () => { limit = 200; viewport.scrollTop = 0; selected.clear(); draw() }
+    on(field,'input', draw)
+    redrawWords = draw
+    draw()
+  }
+  if (local) {
+    on(document,'DOMContentLoaded', mountWords)
+    on(document,'tab-dictation:ready', mountWords)
+    mountWords()
+    hot?.dispose(data => {
+      data.catalog = catalog
+      document.getElementById('td-catalog')?.remove()
+    })
+  }
+
+
   // The shared status contains no transcript, page address or plaintext terms.
   function state(value) {
     const key = /^[a-f0-9]{48}$/.test(value?.key) && Math.abs(now() - value.at) < 15000
@@ -155,6 +383,7 @@
     }
     if (relay && session && !key) relay.reset()
     session = key
+    resetWords(key)
     release(true)
     fields = new WeakMap()
     if (key) reconcile()
@@ -173,6 +402,10 @@
       if (!status.key && previous?.key !== status.old) return
       if (status.key !== previous?.key || (previous?.context && previous.scope === 'site' &&
           (!status.context || status.scope !== 'site'))) GM_setValue(SITES, null)
+      if (status.key !== previous?.key) {
+        GM_setValue(REPORT, null)
+        GM_setValue(EXCLUDED, null)
+      }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
         scope:status.scope, topK:status.topK, sendMode:status.sendMode}
       GM_setValue(STATE, next)
@@ -664,8 +897,7 @@
   async function siteWords(slice, terms) {
     if (!crypto.subtle || location.origin === 'null') return terms
     const {origin, pathname, search = '', hash = ''} = location
-    const digest = async value => pack(await crypto.subtle.digest('SHA-256',
-      encoder.encode(slice.key + '\n' + value))).slice(0,24)
+    const digest = value => wordDigest(slice.key,value)
     const [slot, page, key] = await Promise.all([digest(origin), digest(origin + pathname + search + hash), keyFor(slice.key)])
     const cache = GM_getValue(SITES, null) || {}
     const pages = cache[slot] ? await openBox(key, origin, cache[slot]) : []
@@ -702,11 +934,13 @@
     const at = slice.wordsAt = now()
     const config = [scope, topK].join()
     try {
-      let terms = pageWords()
+      const excluded = !local && crypto.subtle ? await readExclusions(slice.key) : new Set()
+      const allowed = ([word]) => !excluded.has(word.toLowerCase())
+      let terms = pageWords().filter(allowed)
       if (slice.polish && !local) {
         // Polish sees only visible uncommon words from this document. Never
         // send the accumulated same-origin cache or the manual vocabulary.
-        const words = pageWords(true,true).map(([word]) => word)
+        const words = pageWords(true,true).filter(allowed).map(([word]) => word)
           .filter(w => /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w)).slice(0, Math.min(16,topK))
         slice.publicTerms = encodeList(words,1300)
       }
@@ -714,6 +948,8 @@
         try { terms = await siteWords(slice, terms) } catch { /* use the current page alone */ }
       }
       if (active !== slice || !useContext || config !== [scope, topK].join() || slice.wordsAt !== at) return
+      terms = terms.filter(allowed)
+      void reportWords(slice,terms).catch(() => {})
       const list = terms.slice(0, topK).map(([word]) => word)
       slice.frequency = new Map(terms)
       slice.terms = encodeList(list,1700)
@@ -834,8 +1070,10 @@
     debug.stats.textContent = (slice.group.el.isContentEditable ? '富文本' : slice.group.el.tagName.toLowerCase()) +
       '  ·  通信往返 ' + (slice.rtt ?? '–') + ' ms  ·  第 ' + slice.version + ' 次更新'
     debug.echo.textContent = echo || '回声消除模式未知'
-    const words = info?.hotwords || []
-    debug.title.textContent = '已启用热词  ' + words.length
+    // Only show candidates extracted on this page. A legacy server may
+    // still echo the user's manual dictionary, so never render that array.
+    const words = [...(slice.frequency?.keys() || [])].slice(0,topK)
+    debug.title.textContent = '网页候选词  ' + words.length
     const token = JSON.stringify([words, info?.manual, info?.hintCost, info?.hintLimit, useContext, scope, topK,
       words.map(w => slice.frequency?.get(w))])
     if (debug.token === token) return
@@ -847,17 +1085,17 @@
     } else {
       words.forEach((word, index) => {
         const span = document.createElement('span')
-        const manual = index < info.manual
-        const count = manual ? 0 : (slice.frequency?.get(word) || 0)
+        const count = slice.frequency?.get(word) || 0
         span.textContent = word + (count > 1 ? ' ×' + count : '')
-        span.title = manual ? '自定义' : scopeName() + (count ? ' · ' + count + ' 次' : '')
+        span.title = scopeName() + (count ? ' · ' + count + ' 次' : '')
         span.style.cssText = 'font-weight:550;padding:3px 8px;border-radius:7px;word-break:break-word;background:' +
-          (manual ? '#d6f6de;color:#134738' : '#e1ebfc;color:#214e89')
+          '#e1ebfc;color:#214e89'
         debug.words.appendChild(span)
       })
     }
     debug.source.textContent = '自定义 ' + (info?.manual || 0) + '   ·   ' +
-      (useContext ? scopeName() + ' ' + (words.length - (info?.manual || 0)) + ' / ' + topK : '自动提取未开启')
+      (useContext ? scopeName() + ' ' + words.length + ' / ' + topK : '自动提取未开启')
+    if (Number.isSafeInteger(info?.hotwordCount)) debug.source.textContent += ' · 已采用 ' + info.hotwordCount
     if (info?.hintLimit && Number.isSafeInteger(info.hintCost))
       debug.source.textContent += '  ·  Qwen3 估算 ' + info.hintCost + ' / ' + info.hintLimit + ' tokens'
   }

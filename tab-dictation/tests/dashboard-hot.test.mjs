@@ -234,7 +234,7 @@ test('production ignores updates and personal words, even with arbitrary URL pay
   assert.equal(h.ready, 1)
 })
 
-test('personal terms require the loader and append without losing the manual draft or caret', async () => {
+test('private terms cannot be injected by a legacy loader', async () => {
   const h = fixture({browser:true})
   const field = h.field('words')
   assert.equal(h.field('dev').hidden, false)
@@ -245,14 +245,9 @@ test('personal terms require the loader and append without losing the manual dra
   assert.equal(field.value, 'Manual, Cardamom')
   h.document.documentElement.dataset.tabDictationDev = '1'
   h.emit('personal', ['NewName','manual','newname','<bad>',null,'山茶花'])
-  assert.equal(field.value, 'Manual, Cardamom,NewName,山茶花')
+  assert.equal(field.value, 'Manual, Cardamom')
   assert.deepEqual([field.selectionStart,field.selectionEnd,field.selectionDirection],[2,6,'backward'])
-  h.emit('personal', Array.from({length:150}, (_,i) => 'LongName' + i))
-  assert.ok(field.value.length > 256 && field.value.length <= 1024)
-  assert.ok(field.value.split(',').length > 48 && field.value.split(',').length <= 128)
-  field.value = ''
-  h.emit('personal', Array.from({length:150}, (_,i) => 'T' + i))
-  assert.equal(field.value.split(',').length,128)
+
 })
 
 test('stylesheet swaps without detaching the current track or accepting other filenames', async () => {

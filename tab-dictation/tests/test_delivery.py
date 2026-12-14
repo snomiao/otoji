@@ -384,7 +384,9 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
             off = await self.query(A, 1000, 1000, **META, Words=encode(["OtherHint"]),
                                    Context=encode(terms), Polish="true")
             self.assertFalse(off["polish"])
-            self.assertEqual(off["hotwords"], ["PrivateAlias", "OtherHint"])
+            self.assertNotIn("hotwords", off)
+            self.assertNotIn("PrivateAlias", json.dumps(off))
+            self.assertEqual(off["hotwordCount"], 2)
             self.hub.timeline.targets[A].engine.publish("Speech")
             self.now = 1020
             yield struct.pack("<d", 1000) + PCM

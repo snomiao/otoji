@@ -91,10 +91,12 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.hub.manual = ("Otoji",)
         target["X-TD-Words"] = base64.b64encode(json.dumps(["Otoji", "小茉藍"]).encode()).decode()
         denied = json.loads((await self.get("/tick", **auth, **target)).body)
-        self.assertEqual(denied["hotwords"], ["Otoji"])
+        self.assertNotIn("hotwords", denied)
+        self.assertEqual(denied["hotwordCount"], 1)
         self.hub.context = True
         accepted = json.loads((await self.get("/tick", **auth, **target)).body)
-        self.assertEqual(accepted["hotwords"], ["Otoji", "小茉藍"])
+        self.assertNotIn("hotwords", accepted)
+        self.assertEqual(accepted["hotwordCount"], 2)
         self.assertEqual(accepted["manual"], 1)
         engine = self.hub.timeline.targets[target["X-TD-Target"]].engine
         engine.results = ["A"]
@@ -103,7 +105,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         other = {**target, "X-TD-Target": "b" * 32, "X-TD-Words": "bad!"}
         fresh = json.loads((await self.get("/tick", **auth, **other)).body)
         self.assertIsNone(fresh["text"])
-        self.assertEqual(fresh["hotwords"], ["Otoji"])
+        self.assertNotIn("hotwords", fresh)
+        self.assertEqual(fresh["hotwordCount"], 1)
         self.assertEqual((await self.get("/stop", **auth)).status_code, 200)
         self.assertEqual(engine.results, [])
         self.assertIsNone(self.hub.timeline)
@@ -121,7 +124,9 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
                    "X-TD-Words": base64.b64encode(json.dumps(source, ensure_ascii=False).encode()).decode()}
         reply = json.loads((await self.get("/tick", **headers)).body)
         self.assertEqual(reply["manual"], 1)
-        accepted = reply["hotwords"]
+        self.assertNotIn("hotwords", reply)
+        accepted = list(self.hub.timeline.targets[headers["X-TD-Target"]].engine.hotwords)
+        self.assertEqual(reply["hotwordCount"], len(accepted))
         self.assertGreater(len(accepted), 48)
         self.assertEqual(accepted, ["Manual", *source[:len(accepted)-1]])
         self.assertEqual(reply["hintCost"], len(" ".join(accepted).encode()))
@@ -129,7 +134,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["hintLimit"], 544)
         self.hub.context = False
         cleared = json.loads((await self.get("/tick", **headers)).body)
-        self.assertEqual(cleared["hotwords"], ["Manual"])
+        self.assertNotIn("hotwords", cleared)
+        self.assertEqual(cleared["hotwordCount"], 1)
         self.assertEqual(cleared["hintCost"], len("Manual"))
         self.hub.stop()
 
@@ -142,8 +148,18 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
                    "X-TD-Start": now, "X-TD-At": now, "X-TD-Version": "0"}
         result = json.loads((await self.get("/tick", **request)).body)
         self.assertEqual(result["hintLimit"], 0)
-        self.assertEqual(result["hotwords"], [])
+        self.assertEqual(result["hotwordCount"], 0)
+        self.assertNotIn("hotwords", result)
         self.hub.stop()
+
+    async def test_hot_events_never_publish_private_terms(self):
+        frames = []
+
+        async def send(raw):
+            frames.append(json.loads(raw))
+
+        await self.hub.hot_events(SimpleNamespace(send=send, wait_closed=lambda: asyncio.sleep(0)))
+        self.assertEqual(set(frames[0]), {"revision", "initial", "files"})
 
     def test_first_packet_delay_cannot_poison_the_clock(self):
         self.assertTrue(self.hub.sync_clock(1000, 1900))

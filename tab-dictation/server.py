@@ -281,7 +281,7 @@ class Hub:
                 self.set_hints(engine)
             result = target.snapshot(since)
             target.entry.remember(result)
-            return reply(200, dict(result, hotwords=engine.hotwords, polish=self.polish,
+            return reply(200, dict(result, hotwordCount=len(engine.hotwords), polish=self.polish,
                                    manual=engine.word_source, hintCost=engine.hint_cost,
                                    hintLimit=HINTS if self.models.precise else 0,
                                    speech=bool(engine.live), refining=bool(engine.jobs) and not engine.live))
@@ -316,19 +316,17 @@ class Hub:
         # Only the trusted dev dashboard may subscribe. The Vite hook writes
         # file revisions atomically, never executable source or URLs.
         revisions = ROOT / ".run" / "vite-hot.json"
-        private = ROOT / ".run" / "personal-words.json"
         seen = None
         versions = {}
         try:
             while True:
-                stamp = tuple(p.stat().st_mtime_ns if p.is_file() else 0 for p in (revisions, private))
+                stamp = revisions.stat().st_mtime_ns if revisions.is_file() else 0
                 if stamp != seen:
                     try:
-                        current = json.loads(revisions.read_text("utf-8")) if stamp[0] else {}
-                        words = vocabulary(json.loads(private.read_text("utf-8-sig"))) if stamp[1] else ()
+                        current = json.loads(revisions.read_text("utf-8")) if stamp else {}
                         files = [name for name, rev in current.items() if versions.get(name) != rev]
-                        await ws.send(json.dumps({"revision": str(max(stamp)), "files": files,
-                                                  "personal": words, "initial": seen is None}))
+                        await ws.send(json.dumps({"revision": str(stamp), "files": files,
+                                                  "initial": seen is None}))
                         versions, seen = current, stamp
                     except (ValueError, OSError, AttributeError):
                         pass  # The next valid save repairs an interrupted edit.

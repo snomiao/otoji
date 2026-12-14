@@ -431,32 +431,6 @@
       }
     }
 
-    function loadPersonal(event) {
-      if (document.documentElement.dataset.tabDictationDev !== '1') return
-      let list
-      try { list = JSON.parse(event.detail) } catch { return }
-      if (!Array.isArray(list)) return
-      const field = $('words')
-      const names = field.value.split(inputs).map(term => term.trim()).filter(validTerm)
-      const seen = new Set(names.map(term => term.toLowerCase()))
-      let value = field.value
-      for (const item of list.slice(0, 128)) {
-        if (seen.size >= 128) break
-        const term = typeof item === 'string' ? item.trim() : ''
-        if (!validTerm(term) || seen.has(term.toLowerCase())) continue
-        const next = value + (value.trim() && !/[\n,，、;；]\s*$/.test(value) ? ',' : '') + term
-        if (next.length > 1024) continue
-        value = next
-        seen.add(term.toLowerCase())
-      }
-      if (value === field.value) return
-      const {selectionStart, selectionEnd, selectionDirection} = field
-      field.value = value
-      field.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
-      preferences()
-    }
-
-    listen(document, 'tab-dictation:personal', loadPersonal)
     listen($('words'), 'input', preferences)
     listen($('context'), 'change', preferences)
     listen($('scope'), 'change', preferences)
@@ -751,7 +725,7 @@
       updatePicker()
       $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。录音留在浏览器。'
       $('vocabulary').hidden = false
-      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看实际采用的词表。'
+      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看网页候选词。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}

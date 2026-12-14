@@ -181,7 +181,7 @@
       }
       return { version:this.version, text,
         done:this.closed && !this.jobs, closed:this.closed, failed:false,
-        hotwords:this.words, manual:this.manual, speech:this.live, refining:this.jobs > 0 && !this.live }
+        hotwordCount:this.words.length, manual:this.manual, speech:this.live, refining:this.jobs > 0 && !this.live }
     }
   }
 

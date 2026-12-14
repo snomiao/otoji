@@ -163,7 +163,8 @@ test('draft and delayed final preserve target, term spelling and revision number
   h.vocabulary(['Otoji', 'otoji', 'Kaka'], true)
   const view = h.query(a, 1000, 1000, false, 0, words(['NimbusZebra', 'kaka', '張凌嶸'])).body
   assert.equal(view.manual, 2)
-  assert.deepEqual(view.hotwords, ['Otoji', 'Kaka', 'NimbusZebra', '張凌嶸'])
+  assert.equal(view.hotwordCount, 4)
+  assert.ok(!('hotwords' in view))
   h.audio(1000, 23)
   h.query(a, 1000, 1460)
   assert.equal(h.tasks[0].final, false)
@@ -172,7 +173,7 @@ test('draft and delayed final preserve target, term spelling and revision number
   assert.equal(draft.text, 'Otoji')
   assert.equal(draft.version, 1)
   assert.equal(h.tasks[1].final, true)
-  assert.deepEqual(h.query(b, 1460, 1460).body.hotwords, ['Otoji', 'Kaka'])
+  assert.deepEqual(h.query(b, 1460, 1460).body.hotwordCount, 2)
   h.finish(1, 'o to ji 和張 凌 嶸 nimbuszebra Kakashi')
   const final = h.query(a, 1000, 1460, true, 1).body
   assert.equal(final.text, 'Otoji 和張凌嶸 NimbusZebra Kakashi')
@@ -185,22 +186,18 @@ test('page vocabulary follows the session setting and clears when disabled', asy
   const h = harness()
   await h.start()
   h.vocabulary(['OwnTerm'], false)
-  assert.deepEqual(h.query(a, 1000, 1000, false, 0, words(['PrivateTerm'])).body.hotwords, ['OwnTerm'])
+  assert.deepEqual(h.query(a, 1000, 1000, false, 0, words(['PrivateTerm'])).body.hotwordCount, 1)
   h.vocabulary(['OwnTerm'], true)
   const terms = Array.from({length:150}, (_, i) => 'Name' + i)
   const view = h.query(a, 1000, 1000, false, 0, words(['<bad>', '123', null, ...terms])).body
-  assert.equal(view.hotwords.length,128)
-  assert.equal(view.hotwords.at(-1),'Name126')
-  assert.ok(view.hotwords.join(',').length <= 1024)
+  assert.equal(view.hotwordCount,128)
   const long = Array.from({length:64}, (_,i)=>'LongSyntheticTerm' + i)
-  const restricted = h.query(a, 1000, 1000, false, 0, words(long)).body.hotwords
-  assert.ok(restricted.join(',').length > 980 && restricted.join(',').length <= 1024)
-  assert.ok(restricted.length < long.length)
-  assert.deepEqual(view.hotwords.slice(0, 3), ['OwnTerm', 'Name0', 'Name1'])
+  const restricted = h.query(a, 1000, 1000, false, 0, words(long)).body.hotwordCount
+  assert.ok(restricted > 48 && restricted < long.length)
   h.vocabulary([], false)
-  assert.deepEqual(h.query(a, 1000, 1000).body.hotwords, [])
+  assert.deepEqual(h.query(a, 1000, 1000).body.hotwordCount, 0)
   h.vocabulary([], true)
-  assert.deepEqual(h.query(a, 1000, 1000, false, 0, '!invalid').body.hotwords, [])
+  assert.deepEqual(h.query(a, 1000, 1000, false, 0, '!invalid').body.hotwordCount, 0)
 })
 
 test('stale heartbeat and invalid focus never claim the microphone-only interval', async () => {

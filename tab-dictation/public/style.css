@@ -251,3 +251,37 @@ footer { padding: 22px 3px 30px; line-height: 1.55; }
   header:has(#install-app:not([hidden])) { height: auto; min-height: 78px; padding-block: 10px; }
   #install-app { font-size: 12px; padding: 5px 9px; }
 }
+
+#td-catalog { grid-column: 1 / -1; min-width: 0; }
+#td-catalog .line { flex-wrap: wrap; }
+#td-catalog .td-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-block: 18px; }
+#td-catalog :is(input[type=search],select,button) {
+  box-sizing: border-box; background: #f7faf7; color: #21483b; font: inherit; font-size: 14px;
+  border: 1px solid #d0dfd5; padding: 10px 14px; border-radius: 10px; min-width: 0; max-width: 100%;
+}
+#td-catalog input[type=search] { flex: 1 1 280px; }
+#td-catalog select { flex: 0 1 340px; }
+#td-catalog input[type=checkbox] { width: 16px; height: 16px; accent-color: #155a42; cursor: pointer; }
+#td-catalog button { cursor: pointer; color: #933d27; background: #fff7f3; border-color: #ead6cb; }
+#td-catalog button:disabled { cursor: default; opacity: .5; }
+#td-catalog button:enabled:hover { background: #fce6dd; }
+#td-catalog .td-scroll { overflow: auto; max-height: min(70vh, 850px); border: 1px solid #dce3d9; border-radius: 14px; }
+#td-catalog table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; font-size: 14px; }
+#td-catalog th { position: sticky; top: 0; z-index: 1; color: #3e6154; background: #edf5ee; white-space: nowrap; }
+#td-catalog :is(th,td) { border-bottom: 1px solid #e7eee7; padding: 10px 14px; overflow-wrap: anywhere; }
+#td-catalog :is(th,td):first-child:not([colspan]) { width: 34px; }
+#td-catalog td[colspan] { padding: 38px 16px; text-align: center; color: #61796d; }
+#td-catalog td:nth-child(2) { font-size: 16px; font-weight: 600; }
+#td-catalog td:nth-child(3) { color: #526d61; }
+#td-catalog :is(th,td):nth-child(n+4) { width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
+#td-catalog td button { border: none; padding: 6px 10px; white-space: nowrap; }
+#td-catalog tr:has(input:checked) { background: #e8f7ee; }
+#td-catalog tbody tr:hover { background: #f5faf6; }
+@media (max-width: 650px) {
+  #td-catalog { padding-inline: 12px; }
+  #td-catalog :is(th,td) { padding: 10px 5px; font-size: 12px; }
+  #td-catalog :is(th,td):nth-child(n+4) { width: auto; }
+  #td-catalog td:nth-child(2) { font-size: 14px; }
+  #td-catalog td button { padding: 6px 3px; }
+  #td-catalog select { flex: 1 1 130px; }
+}
