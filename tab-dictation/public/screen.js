@@ -31,6 +31,171 @@
     dialog.showModal()
     dialog.scrollTop=0
   }
+  // The management session outlives settings remounts and never enters the dictation relay.
+  function mountAccess() {
+    const data=document.documentElement.dataset
+    const el=id=>document.getElementById('access-'+id)
+    const open=el('open'), panel=el('panel')
+    if (!open || !panel || open.dataset.bound ||
+      (data.browser==='true' && ['otoji.org','www.otoji.org'].includes(location.hostname))) return
+    const host=new URL('./',location.href)
+    const endpoint=new URL('admin',host)
+    endpoint.protocol=host.protocol==='https:'?'wss:':'ws:'
+    const message=el('message'), body=el('body'), login=el('login'), add=el('add')
+    const resources={page:'页面访问',download:'模型下载',compute:'服务端计算'}
+    const audiences={private:'仅管理员',lan:data.ingress==='private'?'私网代理及局域网':'局域网直连',users:'指定用户',public:'公开'}
+    const errors={invalid_credentials:'用户名或密码错误。',rate_limited:'尝试过多，请稍后再试。',
+      forbidden:'无权操作，请重新登录。',invalid_request:'请检查用户名、密码长度和开放范围。',unknown_user:'用户已变更，请重新连接。'}
+    let busy=false, users=[]
+    open.dataset.bound='1'
+    open.hidden=false
+    const kind=data.offlineJr==='true'?'离线副本':data.browser==='true'?'静态站点':
+      data.ingress==='private'?'私网代理':data.ingress==='proxy'?'反向代理':'自部署服务'
+    open.title=kind+' · '+host.href+(data.managed==='true'?' · 已启用访问管理':' · 未启用访问管理')
+    el('host').textContent=host.href+' · 模型下载提供浏览器版 SenseVoice。'
+    if(data.ingress==='proxy')el('host').textContent+=' 普通反向代理不视为局域网。建议选择指定用户。'
+    function request(payload) {
+      return new Promise((resolve,reject)=>{
+        const socket=new WebSocket(endpoint)
+        const timer=setTimeout(()=>{socket.close(); reject()},12000)
+        socket.onopen=()=>socket.send(JSON.stringify(payload))
+        socket.onmessage=e=>{
+          try { resolve(JSON.parse(e.data)) } catch { reject() }
+          socket.close()
+        }
+        socket.onclose=()=>{clearTimeout(timer); reject()}
+        socket.onerror=()=>reject()
+      })
+    }
+    async function session(value) {
+      const response=await fetch(new URL('access-session',host),{credentials:'same-origin',mode:'same-origin',
+        redirect:'error',cache:'no-store',headers:{'X-OTOJI-Session':value},signal:AbortSignal.timeout(10000)})
+      if (!response.ok || !(await response.json()).ok) throw Error()
+    }
+    function node(tag,text) {
+      const n=document.createElement(tag)
+      n.textContent=text
+      return n
+    }
+    function policy(resource,rule) {
+      const form=document.createElement('form'), select=document.createElement('select')
+      select.setAttribute('aria-label',resources[resource]+'开放范围')
+      for (const [value,title] of Object.entries(audiences)) select.add(new Option(title,value))
+      select.value=rule.audience
+      const list=node('div',users.length?'':'请先添加用户。')
+      for (const name of users) {
+        const label=node('label',name), input=document.createElement('input')
+        input.type='checkbox'
+        input.value=name
+        input.checked=rule.users.includes(name)
+        label.prepend(input)
+        list.append(label)
+      }
+      select.onchange=()=>{list.hidden=select.value!=='users'}
+      select.onchange()
+      form.append(node('span',resources[resource]),select,node('button','保存'),list)
+      form.onsubmit=e=>{
+        e.preventDefault()
+        if (select.value==='public' && !confirm('所有能连接此服务的人都将获得「'+resources[resource]+'」权限，确认公开？')) return
+        run({action:'set_policy',resource,audience:select.value,users:Array.from(list.querySelectorAll(':checked'),i=>i.value)})
+      }
+      return form
+    }
+    const download=el('download')
+    download.onclick=()=>{
+      if(download.disabled)return
+      download.disabled=true
+      const worker=new Worker(new URL('offline-model.js?v=mirror',host))
+      const finish=ok=>{
+        worker.terminate()
+        download.disabled=false
+        download.textContent=ok?'已缓存 SenseVoice · 228 MB':'下载失败，请检查共享文件与权限后重试'
+      }
+      worker.onmessage=({data})=>{
+        if(data.done||data.failed)finish(data.done)
+        else download.textContent='缓存中 · '+data.percent+'%'
+      }
+      worker.onerror=()=>finish(false)
+    }
+    function render(state) {
+      download.hidden=!state.allowed.download
+      users=state.users||[]
+      el('identity').textContent=state.username ? state.username+(state.admin?' · 管理员':'') : '访客'
+      el('rights').textContent=Object.entries(resources).map(([k,title])=>title+(state.allowed[k]?' ✓':' ×')).join('　')
+      login.hidden=!!state.username
+      el('logout').hidden=!state.username
+      el('admin').hidden=!state.admin
+      el('policies').replaceChildren()
+      el('accounts').replaceChildren()
+      body.hidden=false
+      if (!state.admin) return
+      for (const key of Object.keys(resources)) el('policies').append(policy(key,state.policies[key]))
+      for (const username of users) {
+        const row=document.createElement('div'), remove=node('button','删除')
+        row.className='line'
+        remove.onclick=()=>{
+          if (confirm('确认删除账号「'+username+'」及其访问权限？')) run({action:'delete_user',username})
+        }
+        row.append(node('span',username),remove)
+        el('accounts').append(row)
+      }
+    }
+    async function run(payload) {
+      if (busy) return
+      busy=body.disabled=true
+      el('retry').hidden=true
+      message.textContent='正在连接…'
+      const action=payload.action
+      try {
+        let result=await request(payload)
+        if (action==='logout') { await session('logout') }
+        if (!result.ok) {
+          if (result.error==='forbidden') {body.hidden=true; el('retry').hidden=false}
+          message.textContent=errors[result.error]||'操作失败，请重新连接。'
+          return
+        }
+        if (action==='login') {
+          if (!result.token) throw Error()
+          await session(result.token)
+          const verified=await request({action:'status'})
+          if (!verified.ok || !verified.username || verified.username!==result.username) throw Error()
+          result=verified
+        }
+        render(result)
+        message.textContent=action==='status'?'':action==='login'?'已登录。':action==='logout'?'已退出。':'已保存。'
+      } catch {
+        body.hidden=true
+        el('retry').hidden=false
+        message.textContent='无法确认操作结果，请检查服务和站点 Cookie 后重新连接。'
+      } finally { busy=body.disabled=false }
+    }
+    for (const form of [login,add]) form.onsubmit=e=>{
+      e.preventDefault()
+      const [name,password]=form.querySelectorAll('input')
+      const username=name.value.trim()
+      if (form===add && users.includes(username) && !confirm('重置「'+username+'」的密码并注销其所有会话？')) return
+      run({action:form===login?'login':'set_user',username,password:password.value})
+      password.value=''
+    }
+    el('logout').onclick=()=>run({action:'logout'})
+    el('retry').onclick=()=>run({action:'status'})
+    panel.onclose=()=>{login.reset(); add.reset()}
+    open.onclick=()=>{
+      panel.showModal()
+      if (data.browser==='true' || data.offlineJr==='true') {
+        el('host').textContent=kind+' · '+host.href
+        message.textContent='当前页面没有连接管理服务。静态站点可在反向代理中设置访问权限。'
+        return
+      }
+      if (data.managed!=='true') {
+        message.textContent='未启用访问管理。请在服务端设置 OTOJI_ADMIN_USERNAME 和 OTOJI_ADMIN_PASSWORD 后启动服务。'
+        return
+      }
+      body.hidden=true
+      run({action:'status'})
+    }
+  }
+  mountAccess()
   function mount({signal}) {
     dispose?.()
     const body = document.body

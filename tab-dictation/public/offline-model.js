@@ -7,7 +7,20 @@ async function prepare(){
   for(const [name,size,hash] of files){
     const url=base+name
     if(await store.match(url))continue
-    const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'})
+    const mirror=new URL(self.location.href).searchParams.get('v')==='mirror'
+    const response=mirror ? new Response(new ReadableStream({
+      async pull(controller){
+        try{
+          const part=await fetch('./weights/'+name+'/'+Math.floor(pos/1048576),
+            {credentials:'same-origin',cache:'no-store',redirect:'error'})
+          if(!part.ok)throw Error()
+          const chunk=new Uint8Array(await part.arrayBuffer())
+          if(chunk.length!==Math.min(1048576,size-pos))throw Error()
+          controller.enqueue(chunk)
+          if(pos+chunk.length===size)controller.close()
+        }catch(err){controller.error(err)}
+      }
+    },{highWaterMark:0})) : await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'})
     if(!response.ok || !response.body)throw Error()
     const reader=response.body.getReader()
     const bytes=new Uint8Array(size)
