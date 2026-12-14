@@ -2,7 +2,7 @@
 (() => {
   // The homepage uses a /dictation/ base URL. Register by the actual
   // address so the two public entry points share one worker and one runtime.
-  if (isSecureContext && navigator.serviceWorker) {
+  if (isSecureContext && navigator.serviceWorker && document.documentElement.dataset.managed!=='true') {
     const path = location.pathname
     const scope = /^\/otoji\/(index\.html)?$/.test(path) ? '/otoji/' :
       document.documentElement.dataset.browser==='true' && /^\/(dictation\/)?(index\.html)?$/.test(path) ? '/' : ''
