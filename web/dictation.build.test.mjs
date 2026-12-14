@@ -143,7 +143,8 @@ test("production emits only the static allowlist, with no development grants or 
   const page = assets["dictation/index.html"];
   assert.ok(assets["index.html"].includes('<base href="/dictation/">'));
   assert.ok(assets["index.html"].includes('href="/graph/"'));
-  assert.ok(assets["index.html"].includes('src="/graph/legacy.js"'));
+  assert.match(assets["index.html"], /<script>[^]*?location\.replace\([^]*?<\/script>/);
+  assert.ok(!assets["index.html"].includes('src="/graph/legacy.js"'));
   assert.ok(assets["index.html"].includes('data-browser="true"'));
   assert.match(page, /id="speaker-model"[\s\S]*?id="speaker-record"[\s\S]*?aria-controls="speaker-dialog"/);
   assert.match(page, /id="provider-consent" autocomplete="off">/);
