@@ -139,6 +139,17 @@ test("production emits only the static allowlist, with no development grants or 
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
+  const stages = ["wake-filter","asr-enabled","speaker-filter","polish-enabled","polish-range","auto-input","local-polish"];
+  let previous = -1;
+  for (const id of stages) {
+    const pos = page.indexOf('id="' + id + '"');
+    assert.ok(pos > previous, "missing or misplaced dictation step " + id);
+    previous = pos;
+  }
+  assert.match(page, /id="asr-enabled"[^>]*\bchecked\b[^>]*\bdisabled\b/);
+  assert.match(page, /id="auto-input"[^>]*\bchecked\b/);
+  assert.match(page, /id="endpoint-ms"[^>]*value="200"/);
+  assert.match(page, /id="send-delay"[^>]*value="1500"/);
   assert.ok(page.includes('rel="manifest" href="./manifest.webmanifest"'));
   assert.ok(page.includes('src="./install.js"'));
   assert.match(page, /<script defer src="\.\/polish\.js"><\/script>/);

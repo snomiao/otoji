@@ -25,7 +25,7 @@
       <span class="signal-path" aria-label="听写路径">
         浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
         → <span id="polish-path">未开启润稿</span>
-        <br><span id="speaker-path">声纹筛选已关</span> → 其他标签页的输入框
+        <br><span id="speaker-path">声纹筛选已关</span> → <span id="write-path">其他标签页的输入框</span>
       </span>
       <button type="button" id="refresh-app" hidden>刷新以更新</button>
       <button type="button" id="install-app" hidden>安装应用</button>
@@ -41,45 +41,55 @@
   <main>
     <div class="intro">
       <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
-      <div id="asr-picker" hidden>
-        <label class="model-toggle" title="听写必须开启语音识别"><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>识别 ASR</label>
-        <select id="asr-model" aria-label="识别模型" data-no-dictation aria-describedby="asr-note">
-          <option value="auto">自动 · 优先 Qwen3-ASR</option>
-          <option value="qwen">Qwen3-ASR 0.6B</option>
-          <option value="lite">SenseVoice Small</option>
-        </select>
-        <span id="asr-note" aria-live="polite"></span>
-      </div>
-      <div id="polish-picker" data-no-dictation data-no-reading hidden>
-        <label class="model-toggle"><input type="checkbox" autocomplete="off" id="polish-enabled">本机润稿</label>
-        <select id="polish-model" aria-label="本机润稿模型" aria-describedby="polish-model-info">
-          <option value="auto">自动 · 本机 Qwen</option>
-        </select>
-        <button id="polish-refresh" type="button" aria-label="刷新本机模型列表">刷新</button>
-        <span id="polish-model-info" role="status">自动模式按可用内存选择已安装的模型。</span>
-        <label class="switch"><input type="checkbox" id="polish-context" autocomplete="off" checked>仅在本机参考同源最近发送的内容与页面词汇</label>
-        <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
-      </div>
-      <div class="model-row" data-no-dictation>
-        <label class="model-toggle"><input type="checkbox" id="cloud-enabled" autocomplete="off">云端润稿</label>
-        <select aria-label="云端润稿模型" disabled><option>DeepSeek V4.1 Flash · 自备 Worker</option></select>
-      </div>
-      <div class="model-row" data-no-dictation>
-        <label class="model-toggle"><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
-        <select aria-label="声纹模型" disabled><option>CAM++ · 仅我的声音（实验）</option></select>
-      </div>
-      <p id="speaker-info" hidden>开麦后请单独连续说 6 秒。首次下载 CAM++ 约 28 MB，声纹仅保留到关麦。每句验证后才写入，短句可能被拦截，重叠说话或回放仍可能误判。</p>
-      <div class="model-row" data-no-dictation>
-        <label class="model-toggle"><input type="checkbox" id="wake-filter" autocomplete="off">仅唤醒词</label>
-        <select aria-label="唤醒词检测" disabled><option>ASR 定稿匹配 · 暂停普通听写</option></select>
+      <div class="pipeline" data-no-dictation data-no-reading>
+        <div class="step">
+          <label><small>1</small><input type="checkbox" id="wake-filter" autocomplete="off">唤醒词</label>
+          <select aria-label="唤醒词检测" disabled><option>ASR 定稿匹配 · 仅唤醒词投递</option></select>
+        </div>
+        <div id="asr-picker" class="step" hidden>
+          <label title="听写必须开启语音识别"><small>2</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked disabled>语音识别</label>
+          <select id="asr-model" aria-label="ASR 识别模型" data-no-dictation aria-describedby="asr-note">
+            <option value="auto">自动 · 优先 Qwen3-ASR</option>
+            <option value="qwen">Qwen3-ASR 0.6B</option>
+            <option value="lite">SenseVoice Small</option>
+          </select>
+          <span id="asr-note" aria-live="polite"></span>
+        </div>
+        <div class="step">
+          <label><small>2b</small><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
+          <select aria-label="声纹模型" disabled><option>CAM++ · 仅我的声音（实验）</option></select>
+        </div>
+        <p id="speaker-info" hidden>开麦后请单独连续说 6 秒。首次下载约 28 MB，关麦后清除声纹。短句、重叠语音和回放可能误判。</p>
+        <div id="polish-picker" class="step" hidden>
+          <label><small>3</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
+          <select id="polish-model" aria-label="润稿模型" aria-describedby="polish-model-info">
+            <option value="auto">自动</option>
+            <option value="api">API · DeepSeek V4.1 Flash</option>
+          </select>
+          <button id="polish-refresh" type="button" aria-label="刷新本机模型列表" hidden>刷新</button>
+          <input type="checkbox" hidden id="polish-context" autocomplete="off" checked>
+          <label for="polish-range"><small>3b</small>润稿范围</label>
+          <select id="polish-range" aria-label="润稿范围">
+            <option value="auto">自动 · 同源近期上下文</option>
+            <option value="page">整页 · 本页已写入内容和词汇</option>
+            <option value="sentence">仅当前句</option>
+          </select>
+          <span id="polish-model-info" role="status"></span>
+          <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
+        </div>
+        <div class="step">
+          <label><small>4</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
+          <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off"> 毫秒断句</label>
+        </div>
+        <div class="step">
+          <label><small>4b</small><input id="local-polish" type="checkbox" autocomplete="off">自动发送</label>
+          <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off"> 毫秒</label>
+        </div>
+        <p id="delivery-note">自动发送仅用于已锁定的聊天框。新语音或待写入内容会重新计时。</p>
       </div>
       <label class="switch route-sound" data-no-dictation>
         <input type="checkbox" id="focus-time" autocomplete="off" checked>按说话时的焦点写回
       </label>
-      <div class="route-sound" data-no-dictation>
-        <label>停顿断句 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off"> 毫秒</label>
-        <small>越短越快定稿</small>
-      </div>
       <p id="resource-note" role="status" hidden></p>
       <label class="switch route-sound" data-no-dictation>
         <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令、写入文字）
@@ -159,8 +169,6 @@
           <option value="4">4 · 始终投递，包括浏览器在后台时</option>
         </select>
       </label>
-      <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">自动发送已定稿的消息</label>
-      <label class="line">停止输入后等待 <input id="send-delay" type="number" min="0.5" max="5" step="0.1" value="1.5" style="width:6em" autocomplete="off"> 秒再发送</label>
       <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。启用 DeepSeek 后发送润稿结果。</p>
       <p class="hint" id="lock-note"></p>
     </section>
@@ -228,6 +236,6 @@
       <textarea id="test" disabled rows="3" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
     </section>
   </main>
-  <footer><span id="identity">OTOJI.org v1.17.1</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.18.0</span><span>音频不存盘，跳过密码和支付栏。</span></footer>
 </body>
 </html>

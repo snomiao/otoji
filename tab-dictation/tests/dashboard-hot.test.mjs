@@ -229,17 +229,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.17\.1/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.18\.0/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.17\.1 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.18\.0 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.17.1'
+  data.tabDictationVersion = '1.18.0'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.18.0'
+  data.tabDictationVersion = '1.18.1'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -254,7 +254,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.17.1'
+  data.tabDictationVersion = '1.18.0'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -796,6 +796,8 @@ test('focus timing and endpoint apply live and persist across native and browser
 
 test('auto send is off by default, follows page levels, and resets on stop', async () => {
   const h = fixture(), states = []
+  h.document.documentElement.dataset.tabDictationAuto='1'
+  h.emit('installed')
   h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
   await h.start()
   const checkbox = h.field('local-polish'), level = h.field('lock-level')
@@ -949,5 +951,36 @@ test('microphone frames duck queued reading before ASR, tolerate a gap and resum
   assert.deepEqual(changes,[true])
   feed(0,12)
   assert.deepEqual(changes,[true,false])
+  h.emit('stop')
+})
+
+test('log-only mode blocks wake and sending on a live mic with no audio restart',async()=>{
+  const h=fixture(), states=[]
+  const data=h.document.documentElement.dataset
+  data.tabDictationAuto='1'
+  h.emit('installed')
+  h.document.addEventListener('tab-dictation:state',event=>states.push(JSON.parse(event.detail)))
+  const check=(id,on)=>{
+    const field=h.field(id)
+    field.checked=on
+    field.dispatchEvent(new Event('change'))
+  }
+  await h.start()
+  assert.equal(states.at(-1).autoInput,true)
+  check('local-polish',true)
+  assert.equal(states.at(-1).autoSend,true)
+  check('auto-input',false)
+  assert.equal(states.at(-1).autoInput,false)
+  assert.equal(states.at(-1).autoSend,false)
+  assert.equal(h.field('local-polish').disabled,true)
+  assert.equal(h.field('wake-enabled').disabled,true)
+  assert.equal(h.requests[0].enabled,true)
+  check('auto-input',true)
+  assert.equal(states.at(-1).autoInput,true)
+  assert.equal(states.at(-1).autoSend,false)
+  assert.equal(h.sockets.length,1)
+  h.field('send-delay').value='900'
+  h.field('send-delay').dispatchEvent(new Event('change'))
+  assert.equal(states.at(-1).sendDelay,900)
   h.emit('stop')
 })

@@ -4,6 +4,12 @@ Keep one browser tab open for the microphone. Click into an editor in another ta
 
 Choose a browser-only session or an independent local service. Both offer a Chinese dashboard and a userscript for ordinary web pages. Neither needs an account or a cloud speech API.
 
+## Microphone controls
+
+The model panel lists wake routing, required ASR, optional speaker filtering, polish and delivery in order. Wake routing matches finalized text. Select a polish provider and a context scope. Automatic scope shares bounded recent history by origin. Page scope restricts history to the current page and uses extracted terms. It never uploads the full DOM. Sentence scope omits history and hints. Cloud processing requires explicit consent and a configured Worker.
+
+Turn off **自动输入** to keep transcripts in the microphone journal only. This releases locks and wake bindings and disables sending. Re-enabling starts a fresh interval. Update the userscript on all destination pages before using this control.
+
 ## Optional speaker filtering for shared rooms
 
 Before opening the microphone, check **只写入我的声音（实验）**. Wear your usual headset and speak alone for the first six seconds. Wait for **声纹登记完成**. The second header line shows where CAM++ runs and whether the last segment passed. Close the microphone to discard the reference. Each new microphone session requires a fresh sample.
