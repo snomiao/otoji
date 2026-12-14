@@ -1441,7 +1441,7 @@
         if (wakeFilter) wakeFilter.checked = false
         if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       }
-      if (!writing() || suggestionsOnly() || current?.externalAudio) {
+      if ((!standalone() && !writing()) || suggestionsOnly() || current?.externalAudio) {
         if (local) local.checked = false
         if (level && rule() === 2) level.value = '1'
       }
@@ -1661,7 +1661,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.20', latestLoader = '1.4.2'
+    const latestClient = '1.19.21', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)

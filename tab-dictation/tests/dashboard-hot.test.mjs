@@ -260,17 +260,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.20/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.21/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.20 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.21 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.20'
+  data.tabDictationVersion = '1.19.21'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.21'
+  data.tabDictationVersion = '1.19.22'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -285,7 +285,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.20'
+  data.tabDictationVersion = '1.19.21'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1298,5 +1298,17 @@ test('profile names lead vocabulary in supplied visibility order without mutatin
   assert.equal(h.field('words').value,'Pine,Oak')
   emit([])
   assert.deepEqual(latest().manual,['Pine','Oak'])
+  h.emit('stop')
+})
+
+test('a missing userscript does not clear the default send preference or arm delivery',async()=>{
+  const h=fixture({fresh:true,storage:{getItem:k=>k==='otoji.speaker.v1'?'off':null}})
+  delete h.document.documentElement.dataset.tabDictation
+  h.emit('installed')
+  const states=[]
+  h.document.addEventListener('tab-dictation:state',event=>states.push(event.detail))
+  await h.start()
+  assert.equal(h.field('local-polish').checked,true)
+  assert.deepEqual(states,[])
   h.emit('stop')
 })
