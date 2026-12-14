@@ -247,3 +247,36 @@ The model installer downloads pinned [SenseVoice](https://k2-fsa.github.io/sherp
 To regenerate the bundled `common-words.bloom` file, install `requirements-words.txt` and run `python prepare_words.py --rebuild` in the virtual environment. The web build reads that 256 KiB file directly and needs no Python packages.
 
 The generated Bloom filter adapts [wordfreq 3.1.1 by Robyn Speer and contributors](https://github.com/rspeer/wordfreq#license). It adds traditional Chinese variants via OpenCC and a small list of interface terms. The derived membership data is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The sources described in the upstream attribution include [OpenSubtitles](https://www.opensubtitles.org/), [Google Books Ngram Viewer](https://books.google.com/ngrams), [Leeds Internet Corpus](http://corpus.leeds.ac.uk/list.html), [Wikipedia](https://www.wikipedia.org/), [ParaCrawl](https://paracrawl.eu/) and SUBTLEX by Marc Brysbaert and colleagues.
+
+## Optional self-hosted access control
+
+Use a dedicated origin. Set both OTOJI_ADMIN_USERNAME and OTOJI_ADMIN_PASSWORD
+in the server environment before starting server.py. Choose a strong unique
+password. Never put either value in the web build. Persist .run/access.sqlite3
+in containers. Existing databases require the administrator environment on
+subsequent starts. With no database and neither variable, the existing server
+remains unmanaged. Static files alone cannot enforce authentication.
+
+Open 自部署 in the footer. Managed mode initially permits page access and
+limits compute and downloads to the administrator. Set each to administrator,
+LAN, selected users, or everyone who can reach this deployment. Restricting
+the page also restricts the other resources. Use HTTPS beyond loopback and
+forward WebSocket upgrades and cookies. Keep one server process per database.
+Sessions expire after eight hours or a restart. Previously downloaded copies
+and already rendered HTML cannot be recalled. Managed deployments skip PWA
+registration. Remove any older offline service worker and avoid caching
+or serving the same files from an unprotected reverse proxy.
+
+By default a reverse proxy's loopback connection is excluded from LAN.
+For an exclusively private ingress such as Tailscale Serve, --private-proxy
+together with --public-url explicitly treats all loopback proxy traffic as LAN.
+Never enable this for public ingress, including Funnel. Prefer the user list
+when in doubt. Forwarded IP headers are ignored.
+
+To share browser SenseVoice, place only the two matching files tokens.txt and
+model.int8.onnx in models/share/ (see public/offline-model.js for source,
+length and SHA-256). Authorized users can cache them from the access dialog.
+Downloads use 1 MiB chunks. The browser checks both hashes before using the
+files. The native server's other checkpoints and dictionaries are not served.
+Browser inference also needs the browser runtime assets. The compute grant
+covers the native /live session, including recognition and local polishing.

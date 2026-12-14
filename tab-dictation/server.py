@@ -7,6 +7,8 @@ import asyncio
 import json
 import logging
 import math
+import os
+from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
 import re
 import secrets
@@ -117,6 +119,7 @@ PUBLIC = {
     "/latency.js": ("latency.js", "text/javascript"),
     "/locations.js": ("locations.js", "text/javascript"),
     "/identity.js": ("identity.js", "text/javascript"),
+    "/offline-model.js": ("offline-model.js", "text/javascript"),
     "/engine.js": ("engine.js", "text/javascript"),
     "/speaker-api.js": ("speaker-api.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
@@ -424,6 +427,9 @@ class Session:
                 reported = ready["resources"] = self.resources()
             await ws.send(json.dumps(ready))
             async for packet in ws:
+                if getattr(self, "permitted", None) and not self.permitted():
+                    await ws.close(1008, "access expired")
+                    break
                 if packet == "stop":
                     break
                 if ws is not self.socket:
@@ -531,7 +537,8 @@ class Session:
 
 class Hub:
     def __init__(self, models, public_url="", port=PORT, *, load_models=None, dev=False, precise=True,
-                 model_selection=False, release_idle=True):
+                 model_selection=False, release_idle=True, access=None):
+        self.access = access
         self.port = port
         self.models = models
         self.load_models = load_models
@@ -586,6 +593,31 @@ class Hub:
         models, self.models = self.models, None
         models.close()
 
+    def access_context(self, conn, request):
+        external = bool(self.external.netloc and header(request, "Host") == self.external.netloc)
+        name = "__Secure-otoji_access" if external else "otoji_access_" + str(self.port)
+        jar = SimpleCookie()
+        try:
+            jar.load(header(request, "Cookie"))
+        except CookieError:
+            jar.clear()
+        return name, jar[name].value if name in jar else "", getattr(conn, "remote_address", None)
+
+    async def admin(self, ws):
+        _, cookie, peer = self.access_context(ws, ws.request)
+        async for raw in ws:
+            try:
+                msg = json.loads(raw) if isinstance(raw, str) else None
+            except (ValueError, RecursionError):
+                msg = None
+            if not isinstance(msg, dict):
+                await ws.close(1008)
+                return
+            if not msg.get("token"):
+                msg["token"] = cookie
+            result = await asyncio.to_thread(self.access.handle, msg, peer)
+            await ws.send(json.dumps(result, ensure_ascii=False))
+
     async def request(self, conn, request):
         host = header(request, "Host")
         path = request.path.split("?", 1)[0]
@@ -604,6 +636,59 @@ class Hub:
             prefix = ""
         else:
             return reply(403, {"error": "invalid host"})
+        if self.access:
+            name, token, peer = self.access_context(conn, request)
+            if path == "/admin":
+                if header(request, "Origin") == origin and header(request, "Upgrade").lower() == "websocket":
+                    return None
+                return reply(403, {"error": "same origin required"})
+            if path == "/access-session":
+                value = header(request, "X-OTOJI-Session")
+                if (header(request, "Sec-Fetch-Site") != "same-origin" or
+                        (value != "logout" and not self.access.valid(value))):
+                    return reply(403, {"error": "invalid session"})
+                response = reply(200, {"ok": True})
+                attrs = "; Secure" if external else ""
+                if value == "logout":
+                    value = ""
+                    attrs += "; Max-Age=0"
+                response.headers["Set-Cookie"] = f"{name}={value}; Path={prefix}/; HttpOnly; SameSite=Strict{attrs}"
+                return response
+            if path == "/gate.js":
+                return reply(200, (ROOT / "public/gate.js").read_bytes(), "text/javascript")
+            def allowed(resource):
+                return self.access.authorize(token, resource, peer)
+            if not allowed("page"):
+                if path == "/":
+                    response = reply(200, (ROOT / "public/gate.html").read_bytes(), "text/html")
+                    del response.headers["Content-Security-Policy"]
+                    response.headers["Content-Security-Policy"] = (
+                        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; "
+                        "connect-src 'self' " + ("wss://" if external else "ws://") + host)
+                    return response
+                return reply(403, {"error": "page restricted"})
+            if path in ("/live", "/local-models") and not allowed("compute"):
+                return reply(403, {"error": "compute restricted"})
+            if path.startswith("/weights/"):
+                if not allowed("download"):
+                    return reply(403, {"error": "download restricted"})
+                match = re.fullmatch(r"/weights/(tokens\.txt|model\.int8\.onnx)/([0-9]{1,4})", path)
+                if not match:
+                    return reply(404, {"error": "unknown model file"})
+                # Never serve arbitrary paths, server checkpoints or private word lists.
+                file = ROOT / "models" / "share" / match[1]
+                def chunk():
+                    with file.open("rb") as stream:
+                        stream.seek(int(match[2]) * 1048576)
+                        return stream.read(1048576)
+                try:
+                    data = await asyncio.to_thread(chunk)
+                except OSError:
+                    data = None
+                if not data:
+                    return reply(404, {"error": "model unavailable"})
+                return reply(200, data, "application/octet-stream")
         if path == "/live" or (self.dev and path == "/__hot"):
             if (header(request, "Origin") != origin or
                     header(request, "Upgrade").lower() != "websocket"):
@@ -642,6 +727,11 @@ class Hub:
                                     b'" data-updated-at="' + str(updated).encode() + b'" ', 1)
             if self.dev and name == "index.html":
                 body = body.replace(b"<html ", b'<html data-dev="true" ', 1)
+            if self.access and name == "index.html" and self.external.netloc:
+                mode = b"private" if not self.access._proxied else b"proxy"
+                body = body.replace(b"<html ", b'<html data-ingress="' + mode + b'" ', 1)
+            if self.access and name == "index.html":
+                body = body.replace(b"<html ", b'<html data-managed="true" ', 1)
             if external and name == "index.html":
                 body = body.replace(b"<html ", b'<html data-remote="true" ', 1)
             if name == "index.html" and not (ROOT / "dist/tab-dictation.dev.user.js").is_file():
@@ -731,6 +821,8 @@ class Hub:
             return self.selected(mode)
 
     async def live(self, ws):
+        if self.access and ws.request.path.split("?", 1)[0].endswith("/admin"):
+            return await self.admin(ws)
         if self.dev and ws.request.path.split("?", 1)[0].endswith("/__hot"):
             return await self.hot_events(ws)
         mode = "auto"
@@ -774,6 +866,10 @@ class Hub:
             token = session.capability
             self.sessions[token] = session
             self.loading -= 1
+            if self.access:
+                _, credential, peer = self.access_context(ws, ws.request)
+                session.permitted = lambda: all(self.access.authorize(credential, r, peer)
+                                                for r in ("page", "compute"))
             await session.run(ws)
         except ConnectionClosed:
             pass
@@ -796,12 +892,22 @@ async def main():
     parser.add_argument("--public-url", default="", help="Trusted HTTPS reverse proxy including path")
     parser.add_argument("--dev", action="store_true", help="Enable the private Vite update channel")
     parser.add_argument("--lazy", action="store_true", help="Release models after 30 idle seconds")
+    parser.add_argument("--private-proxy", action="store_true",
+                        help="Trust loopback ingress as LAN only behind an exclusively private reverse proxy")
     args = parser.parse_args()
+    if args.private_proxy and not args.public_url:
+        parser.error("--private-proxy requires a private --public-url")
     build_client()
     def load_models(mode="lite", existing=None):
         return load_native(mode, args.threads, existing, check_memory=True)
 
-    hub = Hub(None, args.public_url, args.port, load_models=load_models, dev=args.dev,
+    access = None
+    database = ROOT / ".run" / "access.sqlite3"
+    if database.exists() or args.private_proxy or "OTOJI_ADMIN_USERNAME" in os.environ or "OTOJI_ADMIN_PASSWORD" in os.environ:
+        from access import Access
+        database.parent.mkdir(exist_ok=True)
+        access = Access(database, public_url=args.public_url, private_proxy=args.private_proxy)
+    hub = Hub(None, args.public_url, args.port, load_models=load_models, dev=args.dev, access=access,
               precise=not args.fast_only, model_selection=not args.fast_only, release_idle=args.lazy)
     async with serve(hub.live, HOST, args.port, process_request=hub.request,
                      max_size=4096, compression=None, ping_interval=10, ping_timeout=15,
