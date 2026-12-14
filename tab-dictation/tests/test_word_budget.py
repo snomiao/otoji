@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from recognizer import Recognizer
-from server import Hub, vocabulary
+from server import Session, vocabulary
 from word_budget import CONTEXT, HINTS, OUTPUT, PromptBudget
 
 
@@ -55,21 +55,21 @@ class BudgetTests(TestCase):
         budget = PromptBudget()
         budget.fit = Mock(wraps=budget.fit)
         model = SimpleNamespace(precise=True, prompt=budget)
-        hub, engine = Hub(model), Recognizer(model)
-        hub.context = True
-        hub.manual = ("CustomName",)
+        session, engine = Session(model), Recognizer(model)
+        session.context = True
+        session.manual = ("CustomName",)
         engine.page_words = ("customname", "FieldName")
-        hub.set_hints(engine)
-        hub.set_hints(engine)
+        session.set_hints(engine)
+        session.set_hints(engine)
         self.assertEqual(budget.fit.call_count, 1)
         self.assertEqual(engine.hotwords, ("CustomName", "FieldName"))
         self.assertEqual(engine.word_source, 1)
-        hub.context = False
-        hub.set_hints(engine)
-        self.assertEqual(engine.hotwords, hub.manual)
+        session.context = False
+        session.set_hints(engine)
+        self.assertEqual(engine.hotwords, session.manual)
         self.assertEqual(budget.fit.call_count, 2)
-        hub.manual = ()
-        hub.set_hints(engine)
+        session.manual = ()
+        session.set_hints(engine)
         self.assertEqual(engine.hotwords, ())
         self.assertEqual(engine.hint_cost, 0)
         engine.discard()

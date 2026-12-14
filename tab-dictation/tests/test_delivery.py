@@ -11,7 +11,7 @@ from websockets.datastructures import Headers
 from websockets.http11 import Request
 
 from ledger import Entry
-from server import Hub, ORIGIN
+from server import Hub, Session, ORIGIN
 from timeline import FRAME, MAX_GAP, SAMPLES_MS, Timeline
 
 A, B, C = (char * 32 for char in "abc")
@@ -274,9 +274,10 @@ class ReceiptTest(unittest.TestCase):
 
 class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.hub = Hub(SimpleNamespace(precise=True))
-        self.hub.timeline = Timeline(Probe, log_gaps=True)
-        self.hub.capability = "f" * 48
+        self.server = Hub(SimpleNamespace(precise=True))
+        self.session = Session(self.server.models)
+        self.session.timeline = Timeline(Probe, log_gaps=True)
+        self.server.sessions[self.session.capability] = self.session
         self.now = 1000
         clock = patch("server.now_ms", side_effect=lambda: self.now)
         clock.start()
@@ -284,19 +285,19 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def query(self, key, start, at, *, release=False, since=0, expected=200, **meta):
         self.now = max(self.now, at)
-        fields = {"Session": self.hub.capability, "Target": key, "Start": start,
+        fields = {"Session": self.session.capability, "Target": key, "Start": start,
                   "At": at, "Version": since, **meta}
         headers = Headers({"Host": ORIGIN.split("://")[1]})
         for name, value in fields.items():
             headers["X-TD-" + name] = str(value)
         request = Request("/release" if release else "/tick", headers)
-        response = await self.hub.request(None, request)
+        response = await self.server.request(None, request)
         self.assertEqual(response.status_code, expected, response.body)
         return json.loads(response.body)
 
     async def test_return_to_same_tab_keeps_the_previous_delivery_separate(self):
         await self.query(A, 1000, 1000, **META)
-        timeline = self.hub.timeline
+        timeline = self.session.timeline
         first = timeline.targets[A].engine
         first.publish("First")
         first.jobs = True
@@ -329,7 +330,7 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.query(C, 1160, 1180, **META))["text"])
 
     async def test_no_target_transcript_is_unreachable_by_tick(self):
-        timeline = self.hub.timeline
+        timeline = self.session.timeline
         timeline.frame(1000, PCM, 1020)
         self.assertEqual(recover(timeline), [PCM])
         key, = timeline.gaps
@@ -343,33 +344,33 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
                          (key, "no-target", "Only on the microphone page"))
 
     async def test_protected_targets_have_no_recognizer_or_page_metadata(self):
-        self.hub.polish = True
+        self.session.polish = True
         for key, mode, start in ((A, "sensitive", 1000), (B, "paused", 1010)):
             response = await self.query(key, start, start + 10, release=True, Mode=mode,
                                         **META, Words=encode(["Words"]), Context=encode(["Hint"]))
             self.assertIsNone(response["text"])
-            target = self.hub.timeline.targets[key]
+            target = self.session.timeline.targets[key]
             self.assertNotIsInstance(target.engine, Probe)
             self.assertIsNone(target.entry)
             await self.query(key, start, start + 10, expected=410)
-        self.hub.timeline.frame(1000, PCM, 1020)
-        self.assertFalse(recover(self.hub.timeline))
-        self.assertFalse(list(self.hub.timeline.log_events(True)))
+        self.session.timeline.frame(1000, PCM, 1020)
+        self.assertFalse(recover(self.session.timeline))
+        self.assertFalse(list(self.session.timeline.log_events(True)))
 
     async def test_hub_revokes_session_on_protected_target_overflow(self):
-        fill_target_slots(self.hub.timeline)
-        token = self.hub.capability
+        fill_target_slots(self.session.timeline)
+        token = self.session.capability
         await self.query(A, 1100, 1100, Mode="sensitive", expected=403)
-        self.assertIsNone(self.hub.timeline)
-        self.assertFalse(self.hub.capability)
+        self.assertIsNone(self.session.timeline)
+        self.assertFalse(self.session.capability)
         await self.query(B, 1100, 1100, Session=token, expected=403)
 
     async def test_invalid_metadata_never_enters_the_microphone_log(self):
-        self.hub.polish = True
+        self.session.polish = True
         await self.query(A, 1000, 1000, Tab="unknown", Page="https://example.test/private",
                          Site="username@host", Field="password", Context=encode(["PageTerm"]))
-        self.hub.timeline.targets[A].engine.publish("Speech")
-        event, = self.hub.timeline.log_events(True)
+        self.session.timeline.targets[A].engine.publish("Speech")
+        event, = self.session.timeline.log_events(True)
         for key in ("site", "field", "tab", "page", "context"):
             self.assertFalse(event[key])
 
@@ -387,7 +388,7 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("hotwords", off)
             self.assertNotIn("PrivateAlias", json.dumps(off))
             self.assertEqual(off["hotwordCount"], 2)
-            self.hub.timeline.targets[A].engine.publish("Speech")
+            self.session.timeline.targets[A].engine.publish("Speech")
             self.now = 1020
             yield struct.pack("<d", 1000) + PCM
 
@@ -418,12 +419,12 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
                 pass
 
         with patch.dict(sys.modules, {"recognizer": SimpleNamespace(Recognizer=Probe)}):
-            await self.hub.live(Socket())
+            await self.session.run(Socket())
         logs = [msg for msg in messages if msg["type"] == "log"]
         self.assertEqual([msg["context"] for msg in logs], [[], ["Visible", "注音"], ["注音"], []])
         self.assertTrue(all(msg["text"] == "Speech" and "hotwords" not in msg for msg in logs))
-        self.assertIsNone(self.hub.timeline)
-        self.assertFalse(self.hub.capability or self.hub.polish or self.hub.manual)
+        self.assertIsNone(self.session.timeline)
+        self.assertFalse(self.session.capability or self.session.polish or self.session.manual)
 
 
 if __name__ == "__main__":

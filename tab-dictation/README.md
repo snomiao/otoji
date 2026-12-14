@@ -124,7 +124,7 @@ The HTTP listener binds to `127.0.0.1`. To reach it from another device, use a t
 python server.py --public-url https://voice.example.test/dictation
 ```
 
-Use the corresponding `-PublicUrl` option on Windows. Forward `/dictation` to `http://127.0.0.1:17860/dictation` and open `https://voice.example.test/dictation/`. Install the script from that address so its destination and manager permissions match. Audio and enabled vocabulary now travel to that host. Use a dedicated trusted origin with access controls. The service checks the host, WebSocket origin and per-recording capability, and allows one microphone connection at a time. It has no multi-user sign-in.
+Use the corresponding `-PublicUrl` option on Windows. Forward `/dictation` to `http://127.0.0.1:17860/dictation` and open `https://voice.example.test/dictation/`. Install the script from that address so its destination and manager permissions match. Audio and enabled vocabulary now travel to that host. Use a dedicated trusted origin with access controls. Each browser profile or device can open its own microphone at the same time. The dashboard keeps one microphone per browser profile and origin via Web Locks. Keep one userscript edition enabled per profile. Each recording has a separate random capability, timeline, clock, vocabulary, and journal. Sessions share the local model weights and serialized decoding queues, so concurrent speech may increase latency. The service checks the host and WebSocket origin but provides no user accounts. Restrict access to trusted users.
 
 ## Development loader
 

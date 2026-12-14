@@ -52,9 +52,7 @@ class IdleModelTests(unittest.IsolatedAsyncioTestCase):
         await self.end(first, task)
         timer = hub.idle_release
         self.assertIsNotNone(timer)
-        self.assertFalse(hub.capability)
-        self.assertIsNone(hub.timeline)
-        self.assertIsNone(hub.socket)
+        self.assertFalse(hub.sessions)
         self.assertIs(hub.models, models[0])
         second, task = await self.connect(hub)
         self.assertTrue(timer.cancelled())
@@ -79,23 +77,50 @@ class IdleModelTests(unittest.IsolatedAsyncioTestCase):
         hub.cancel_idle_release()
         hub.release_idle_models()
 
-    async def test_model_switch_only_when_idle(self):
-        lite = SimpleNamespace(precise=None, close=Mock())
-        qwen = SimpleNamespace(precise=True, close=Mock())
-        load = Mock(side_effect=[lite, qwen])
+    async def test_model_upgrade_preserves_live_lite_sessions(self):
+        shared = SimpleNamespace(precise=None, detector=Mock(), decode=Mock(), close=Mock())
+        def create(mode, existing):
+            if mode == "qwen":
+                self.assertIs(existing, shared)
+                shared.precise = True
+            return shared
+        load = Mock(side_effect=create)
         hub = Hub(None, load_models=load, model_selection=True)
         first = await self.connect(hub, "/live?model=lite")
-        load.assert_called_once_with("lite")
-        await hub.live(Socket("/live?model=qwen"))
-        self.assertIs(hub.models, lite)
+        load.assert_called_once_with("lite", None)
+        second = await self.connect(hub, "/live?model=qwen")
+        third = await self.connect(hub, "/live?model=lite")
+        a, b, c = hub.sessions.values()
+        self.assertFalse(a.models.precise or c.models.precise)
+        self.assertIs(b.models, shared)
+        self.assertIs(a.models.decode, shared.decode)
+        self.assertIs(c.models.decode, shared.decode)
+        self.assertEqual(load.call_count, 2)
+        await self.end(*second)
+        await self.end(*first)
+        self.assertIsNone(hub.idle_release)
+        shared.close.assert_not_called()
+        await self.end(*third)
+        self.assertIsNotNone(hub.idle_release)
+        hub.cancel_idle_release()
+        hub.release_idle_models()
+        shared.close.assert_called_once_with()
+
+    async def test_failed_upgrade_leaves_first_session_running(self):
+        lite = SimpleNamespace(precise=None, detector=Mock(), decode=Mock(), close=Mock())
+        load = Mock(side_effect=[lite, OSError("missing model")])
+        hub = Hub(None, load_models=load, model_selection=True)
+        first = await self.connect(hub, "/live?model=lite")
+        token, = hub.sessions
+        failed = Socket("/live?model=qwen")
+        with self.assertLogs(level="ERROR"):
+            await hub.live(failed)
+        self.assertEqual(failed.events, ["loading", "model-error"])
+        self.assertEqual(hub.loading, 0)
+        self.assertIs(hub.sessions[token].socket, first[0])
+        self.assertIsNone(hub.idle_release)
         lite.close.assert_not_called()
         await self.end(*first)
-        await self.end(*await self.connect(hub, "/live?model=lite"))
-        self.assertEqual(load.call_count, 1)
-        await self.end(*await self.connect(hub, "/live?model=qwen"))
-        lite.close.assert_called_once_with()
-        load.assert_called_with("qwen")
-        self.assertIs(hub.models, qwen)
         hub.cancel_idle_release()
         hub.release_idle_models()
 

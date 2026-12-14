@@ -51,7 +51,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -163,7 +163,7 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     AbortController, performance, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
-      return {ok:true, json:async () => ({active:false, vocabulary:true, loader:true, modelSelection:true}),
+      return {ok:true, json:async () => ({active:multiSession, multiSession, vocabulary:true, loader:true, modelSelection:true}),
         text:async () => page}
     }
   })
@@ -583,4 +583,14 @@ test('log history and polish state survive hot updates with distinct keys after 
   assert.equal(list.childNodes.length, 0)
   h.emit('stop')
   assert.equal(after.stopped, true)
+})
+
+test('an active microphone in another profile does not block a new session', async () => {
+  const h = fixture({multiSession:true})
+  await flush()
+  assert.doesNotMatch(h.field('state').textContent || '', /另一页面/)
+  assert.equal(h.field('toggle').disabled, false)
+  await h.start()
+  assert.equal(h.sockets.length, 1)
+  assert.equal(h.field('action').textContent, '关闭麦克风')
 })

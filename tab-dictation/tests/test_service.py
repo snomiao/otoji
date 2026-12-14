@@ -13,7 +13,7 @@ from websockets.datastructures import Headers
 from websockets.http11 import Request
 
 from recognizer import Models, Recognizer, clean, join_text
-from server import Hub, ORIGIN, PORT, vocabulary
+from server import Hub, Session, ORIGIN, PORT, vocabulary
 from setup_models import install
 from timeline import Timeline, now_ms
 
@@ -23,7 +23,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.models = SimpleNamespace(precise=True)
         self.hub = Hub(self.models, "https://voice.example.test/asr")
         self.host = f"127.0.0.1:{PORT}"
-        self.key = "1" * 48
+        self.session = Session(self.models)
+        self.key = self.session.capability
 
     async def get(self, path, host=None, **headers):
         request = Request(path, Headers([("Host", host or self.host), *headers.items()]))
@@ -39,8 +40,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
                                          Origin=ORIGIN, Upgrade="websocket")).status_code, 404)
         self.assertIsNone(await self.get("/asr/live", "voice.example.test",
                                          Origin="https://voice.example.test", Upgrade="websocket"))
-        self.hub.socket = object()
-        self.assertEqual((await self.get("/live", Origin=ORIGIN, Upgrade="websocket")).status_code, 409)
+        self.hub.sessions[self.key] = self.session
+        self.assertIsNone(await self.get("/live", Origin=ORIGIN, Upgrade="websocket"))
 
     async def test_static_allowlist_and_proxy(self):
         for path in ["/.env", "/models/file", "/../server.py", "/app.js/..", "/dir", "/%2e%2e/x"]:
@@ -78,8 +79,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.get("/asr/install.js", host)).status_code, 200)
 
     async def test_session_and_target_isolation(self):
-        self.hub.capability = self.key
-        self.hub.timeline = Timeline(lambda: Recognizer(self.models))
+        self.hub.sessions[self.key] = self.session
+        self.session.timeline = Timeline(lambda: Recognizer(self.models))
         start = str(now_ms())
         auth = {"X-TD-Session": self.key}
         target = {"X-TD-Target": "a" * 32, "X-TD-Start": start,
@@ -88,17 +89,17 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.get(path, **target)).status_code, 403)
             self.assertEqual((await self.get(path, **{"X-TD-Session": "f" * 48})).status_code, 403)
         self.assertEqual((await self.get("/tick", **auth)).status_code, 400)
-        self.hub.manual = ("Otoji",)
+        self.session.manual = ("Otoji",)
         target["X-TD-Words"] = base64.b64encode(json.dumps(["Otoji", "小茉藍"]).encode()).decode()
         denied = json.loads((await self.get("/tick", **auth, **target)).body)
         self.assertNotIn("hotwords", denied)
         self.assertEqual(denied["hotwordCount"], 1)
-        self.hub.context = True
+        self.session.context = True
         accepted = json.loads((await self.get("/tick", **auth, **target)).body)
         self.assertNotIn("hotwords", accepted)
         self.assertEqual(accepted["hotwordCount"], 2)
         self.assertEqual(accepted["manual"], 1)
-        engine = self.hub.timeline.targets[target["X-TD-Target"]].engine
+        engine = self.session.timeline.targets[target["X-TD-Target"]].engine
         engine.results = ["A"]
         engine.version = 1
         self.assertEqual(json.loads((await self.get("/tick", **auth, **target)).body)["text"], "A")
@@ -109,14 +110,14 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fresh["hotwordCount"], 1)
         self.assertEqual((await self.get("/stop", **auth)).status_code, 200)
         self.assertEqual(engine.results, [])
-        self.assertIsNone(self.hub.timeline)
+        self.assertIsNone(self.session.timeline)
         self.assertEqual((await self.get("/tick", **auth, **target)).status_code, 403)
 
     async def test_expanded_word_list_reports_only_accepted_hints_and_manual_count(self):
-        self.hub.capability = self.key
-        self.hub.timeline = Timeline(lambda: Recognizer(self.models))
-        self.hub.context = True
-        self.hub.manual = ("Manual",)
+        self.hub.sessions[self.key] = self.session
+        self.session.timeline = Timeline(lambda: Recognizer(self.models))
+        self.session.context = True
+        self.session.manual = ("Manual",)
         now = str(now_ms())
         source = ["新" + chr(0x4e00 + i) for i in range(128)]
         headers = {"X-TD-Session": self.key, "X-TD-Target": "a" * 32,
@@ -125,24 +126,24 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         reply = json.loads((await self.get("/tick", **headers)).body)
         self.assertEqual(reply["manual"], 1)
         self.assertNotIn("hotwords", reply)
-        accepted = list(self.hub.timeline.targets[headers["X-TD-Target"]].engine.hotwords)
+        accepted = list(self.session.timeline.targets[headers["X-TD-Target"]].engine.hotwords)
         self.assertEqual(reply["hotwordCount"], len(accepted))
         self.assertGreater(len(accepted), 48)
         self.assertEqual(accepted, ["Manual", *source[:len(accepted)-1]])
         self.assertEqual(reply["hintCost"], len(" ".join(accepted).encode()))
         self.assertLessEqual(reply["hintCost"], reply["hintLimit"])
         self.assertEqual(reply["hintLimit"], 544)
-        self.hub.context = False
+        self.session.context = False
         cleared = json.loads((await self.get("/tick", **headers)).body)
         self.assertNotIn("hotwords", cleared)
         self.assertEqual(cleared["hotwordCount"], 1)
         self.assertEqual(cleared["hintCost"], len("Manual"))
-        self.hub.stop()
+        self.session.stop()
 
     async def test_fast_only_mode_does_not_advertise_a_qwen_budget(self):
         self.models.precise = False
-        self.hub.capability = self.key
-        self.hub.timeline = Timeline(lambda: Recognizer(self.models))
+        self.hub.sessions[self.key] = self.session
+        self.session.timeline = Timeline(lambda: Recognizer(self.models))
         now = str(now_ms())
         request = {"X-TD-Session": self.key, "X-TD-Target": "b" * 32,
                    "X-TD-Start": now, "X-TD-At": now, "X-TD-Version": "0"}
@@ -150,7 +151,7 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["hintLimit"], 0)
         self.assertEqual(result["hotwordCount"], 0)
         self.assertNotIn("hotwords", result)
-        self.hub.stop()
+        self.session.stop()
 
     async def test_hot_events_never_publish_private_terms(self):
         frames = []
@@ -162,14 +163,14 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(frames[0]), {"revision", "initial", "files"})
 
     def test_first_packet_delay_cannot_poison_the_clock(self):
-        self.assertTrue(self.hub.sync_clock(1000, 1900))
-        self.assertEqual(self.hub.clock, -900)
-        self.assertTrue(self.hub.sync_clock(2100, 2110))
-        self.assertEqual(self.hub.clock, -10)
-        self.assertTrue(self.hub.sync_clock(2150, 2700))
-        self.assertEqual(self.hub.clock, -10)
+        self.assertTrue(self.session.sync_clock(1000, 1900))
+        self.assertEqual(self.session.clock, -900)
+        self.assertTrue(self.session.sync_clock(2100, 2110))
+        self.assertEqual(self.session.clock, -10)
+        self.assertTrue(self.session.sync_clock(2150, 2700))
+        self.assertEqual(self.session.clock, -10)
         for invalid in (None, "", float("nan"), float("inf"), 100000000000):
-            self.assertFalse(self.hub.sync_clock(invalid, 3000))
+            self.assertFalse(self.session.sync_clock(invalid, 3000))
 
     def test_vocabulary_is_bounded_and_unique(self):
         self.assertEqual(vocabulary(["Otoji", "otoji", "台灣", "", 4, "<b>", "123",

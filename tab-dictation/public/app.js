@@ -570,7 +570,7 @@
             }).catch(reject)
           })
           if (s !== current) return
-          if (!acquired) return fail('另一常驻页正在听写，请先关闭那里的麦克风。')
+          if (!acquired) return fail('此浏览器配置中已有常驻页正在听写。请切回该页面，或使用其他浏览器配置。')
         }
         const ctx = s.ctx = new AudioContext({ latencyHint: 'interactive' })
         if (inBrowser) {
@@ -617,7 +617,7 @@
         const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(endpoint)
         s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
         ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
-          '连接已关闭。请检查本机服务，或确认没有其他常驻页正在听写。')
+          '听写连接已关闭。请检查网络和听写服务，然后重新开启麦克风。')
         ws.onmessage = e => {
           if (s !== current) return
           const msg = JSON.parse(e.data)
@@ -742,7 +742,7 @@
           updatePicker()
         }
         $('dev').hidden = $('edition').hidden = !devReady
-        if (health.active && !current) setMode('off', '另一页面已开启麦克风', '请使用之前的常驻页，或先在那一页关闭听写。')
+        if (!health.multiSession && health.active && !current) setMode('off', '另一页面已开启麦克风', '请使用之前的常驻页，或先在那一页关闭听写。')
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }
 
