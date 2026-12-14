@@ -225,6 +225,16 @@ try {
   const asrMenu = page.locator('#asr-model-menu')
   assert.ok(await asrMenu.isHidden())
   await page.locator('#asr-model-trigger').click()
+  assert.ok(await asrMenu.getByRole('button',{name:/SenseVoice Large.*暂无公开权重/}).isDisabled())
+  for(const id of ['Qwen/Qwen3-ASR-1.7B','FunAudioLLM/Fun-ASR-Nano-2512']){
+    await asrMenu.locator('button.asr-preset[value="'+id+'"]').click()
+    assert.equal(await page.locator('#provider-model').inputValue(),id)
+    assert.equal(await page.locator('#provider-consent').isChecked(),false)
+    assert.equal(await page.locator('#provider-key').inputValue(),'')
+    await page.locator('#provider-cancel').click()
+    assert.equal(await page.locator('#asr-model').inputValue(),'auto')
+    await page.locator('#asr-model-trigger').click()
+  }
   const qwen = asrMenu.locator('input[value="qwen"]')
   const lite = asrMenu.locator('input[value="lite"]')
   assert.ok(await qwen.isChecked() && await lite.isChecked())

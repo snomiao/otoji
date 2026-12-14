@@ -554,3 +554,10 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
 .model-option:not(.show-action):not(:focus-within) .model-action { visibility:hidden; }
 .model-option .model-action[hidden] { display:none; }
 .model-option:has(.model-action:not([hidden])) .model-size { cursor:pointer; }
+
+.asr-presets { border-block:1px solid #e1ebe6; padding:6px 0; }
+.model-menu .asr-preset { display:flex; justify-content:space-between; align-items:center; width:100%; gap:6px; padding:6px 8px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; font:inherit; }
+.asr-preset span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.asr-preset small { flex:none; color:#18614c; }
+.model-menu .asr-preset:enabled:is(:hover,:focus-visible) { background:#e7f5ec; }
+.model-menu .asr-preset:disabled, .asr-preset:disabled small { cursor:default; color:#65766d; opacity:1; }

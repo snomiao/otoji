@@ -78,7 +78,7 @@
     }
     function paint(){
       const values=enabled()?selected():[]
-      const names=values.map(v=>options().find(o=>o.value===v)?.textContent||v)
+      const names=values.map(v=>stage==='asr' && v==='byok' && entry.config ? 'API · '+entry.config.model : options().find(o=>o.value===v)?.textContent||v)
       const caption=names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭')
       if(button.textContent!==caption)button.textContent=caption
       button.title=names.join('、')||caption
@@ -268,6 +268,31 @@
       }else return
       row.append(bar)
     }
+    // API presets are shortcuts to explicit consent, never local candidates.
+    function asrPresets(api){
+      const group=make('div','asr-presets')
+      group.append(make('div','model-guide',browser?'其他模型 · 需自备兼容转写 API':'其他模型 · 本页未接入'))
+      for(const [name,model] of [
+        ['Qwen3-ASR 1.7B','Qwen/Qwen3-ASR-1.7B'],
+        ['Fun-ASR-Nano 2512','FunAudioLLM/Fun-ASR-Nano-2512'],
+        ['SenseVoice Large','']
+      ]){
+        const row=make('button','asr-preset')
+        row.type='button'
+        row.value=model||'sensevoice-large'
+        row.disabled=!model || api.disabled || select.disabled
+        row.append(make('span','',name),make('small','',!model?'暂无公开权重':browser?'配置 API':'仅网页版 API'))
+        row.addEventListener('click',e=>{
+          if(!e.isTrusted || !model || api.disabled || select.disabled || button.disabled)return
+          panel.hidePopover()
+          configure(entry,false,()=>apply(['byok']))
+          $('provider-model').value=model
+          $('provider-warning').textContent+=' 请按服务商要求核对模型 ID，未内置此模型。'
+        })
+        group.append(row)
+      }
+      list.append(group)
+    }
     function render(){
       inventory.clear()
       const active=document.activeElement
@@ -321,6 +346,7 @@
         row.append(label,only)
         inventoryRow(row,o,size,spinner)
         list.append(row)
+        if(stage==='asr' && o.value==='byok')asrPresets(o)
         only.addEventListener('click',e=>choose(e,true))
         input.addEventListener('change',e=>choose(e,false))
         function choose(e,exclusive){
