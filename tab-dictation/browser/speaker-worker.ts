@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { createWasmSession } from "../../packages/voiceprint-web/src/ort";
 import { createVoiceprintExtractor } from "../../packages/voiceprint-web/src/extractor";
 
 // Byte-identical mirror of the sherpa-onnx CAM++ Chinese/English FP32 model.
@@ -13,6 +14,10 @@ const model = {
   sha256: "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
   precision: "fp32" as const,
 };
+// Only public, verified model weights enter this cache. Enrollment PCM
+// and embeddings always remain in the worker's volatile memory.
+let cache: Cache | undefined;
+let hit = false;
 const extractor = createVoiceprintExtractor(
   { model, wasmBaseUrl: base.href, minAudioMs: 1000 },
   {
@@ -20,10 +25,26 @@ const extractor = createVoiceprintExtractor(
     // Its signed CDN redirect contains data, never runtime code or audio.
     async fetch(url, init) {
       if (url !== model.url) throw new Error("Unknown model");
+      try {
+        cache = await caches.open("otoji-campp-v1");
+        const cached = await cache.match(MODEL);
+        if (cached) {
+          hit = true;
+          return cached;
+        }
+      } catch { /* unavailable storage */ }
       return fetch(MODEL, {
         mode: "cors", credentials: "omit", referrerPolicy: "no-referrer",
-        cache: "force-cache", signal: init?.signal,
+        cache: "no-store", signal: init?.signal,
       });
+    },
+    async createSession(bytes, wasmBaseUrl) {
+      // The extractor has checked the exact size and SHA-256 at this point.
+      if (cache && !hit) {
+        try { await cache.put(MODEL, new Response(bytes.buffer as ArrayBuffer)); }
+        catch { /* over quota or disabled storage */ }
+      }
+      return createWasmSession(bytes, wasmBaseUrl);
     },
   },
 );
@@ -73,7 +94,14 @@ let pending = Promise.resolve();
 async function handle(data: Request) {
   if (failed) return;
   if (data.type === "warm") {
-    await extractor.warm(true);
+    try {
+      await extractor.warm(true);
+    } catch (error) {
+      // Reject corrupted cached bytes. Allow the next opt-in to fetch afresh.
+      if (hit && cache && (error as {code?: string})?.code === "artifact")
+        await cache.delete(MODEL).catch(() => {});
+      throw error;
+    }
     self.postMessage({ type: "ready" });
     return;
   }

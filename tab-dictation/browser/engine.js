@@ -98,6 +98,12 @@
     return info
   }
 
+  function isVoiced(samples) {
+    let energy = 0
+    for (const v of samples) energy += v * v
+    return energy > .012 ** 2 * samples.length
+  }
+
   class Target {
     constructor(start, cursor, id, emit, headers) {
       this.id = id
@@ -164,9 +170,7 @@
 
     // Each detector starts empty. No pre-roll can come from any other field.
     feed(samples, queue, left) {
-      let energy = 0
-      for (const v of samples) energy += v * v
-      const voiced = energy > .012 ** 2 * samples.length
+      const voiced = isVoiced(samples)
       if (!this.length) this.sampleStart = left
       this.sampleEnd = left + samples.length
       this.chunks.push(samples)
@@ -319,7 +323,7 @@
     }
 
     next() {
-      if (this.busy || !this.waiting.length) return
+      if (!this.worker || this.busy || !this.waiting.length) return
       this.busy = this.waiting.shift()
       if (this.speaker && !this.remoteSpeaker) {
         this.verify()
@@ -681,6 +685,23 @@
       }
     }
 
+    // Reclaim unassigned speech even when the upstream silence gate has
+    // stopped sending frames. Never unload a pending verification or decode.
+    canSleep(now) {
+      this.recover(now)
+      if (this.frames.some(frame => isVoiced(frame.samples))) return false
+      const idle = now * PER_MS - this.lastFrame
+      if (idle > Math.max(RECLAIM * PER_MS, this.queue.endpointSamples)) {
+        this.closeOrphan()
+        for (const target of this.targets.values()) {
+          // Clear pre-roll too, so wake cannot combine two isolated sounds.
+          if (target.length) target.finish(this.queue)
+        }
+      }
+      return !this.queue.busy && !this.queue.waiting.length && !this.orphan?.live &&
+        !Array.from(this.targets.values()).some(t => t.live || t.jobs)
+    }
+
     status(now) {
       const active = Array.from(this.targets.values()).find(t =>
         !t.blocked && !t.closed && !t.released && t.limit === Infinity && now - t.at < 600)
@@ -702,6 +723,59 @@
       const limit = heap?.jsHeapSizeLimit, used = heap?.usedJSHeapSize
       return Number.isFinite(limit) && limit > 0 && Number.isFinite(used) &&
         used >= limit * .85 && limit - used < 512 * 1024 * 1024
+    } catch { return false }
+  }
+
+  // Read keys only. Opening the menu must never download or deserialize
+  // weights. Keep these exact paths in sync with the three worker loaders.
+  const qwenRoot = 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
+  const senseRoot = 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
+  const models = {
+    qwen:{mb:624, cache:'otoji-qwen3-asr-v1', urls:[
+      'decoder_weights.q4f16.data','embed_scales.f32.bin','embed_tokens.int8.bin',
+      'mel_filters.json','prompt_config.json','tokenizer.json','decoder.gqa-q4f16.onnx','encoder.int4f16.onnx'
+    ].map(file => qwenRoot+file)},
+    lite:{mb:228, cache:'otoji-models-v1', urls:[senseRoot+'model.int8.onnx',senseRoot+'tokens.txt']},
+    campp:{mb:28, cache:'otoji-campp-v1', urls:[
+      'https://huggingface.co/Luigi/campplus-zh-en-onnx/resolve/aa79cf9b8628a46ca362bf9bf7cde226a470a282/campplus_zh_en_fp32.onnx'
+    ]}
+  }
+  const decoders = new Map()
+  const speakerOwner = {}
+  function setSpeakerLoaded(state) {
+    if (state === true || state === 'loading') decoders.set(speakerOwner,{mode:'campp',loaded:state===true})
+    else decoders.delete(speakerOwner)
+  }
+  async function cacheEntries(model) {
+    if (!await caches.has(model.cache)) return {urls:[]}
+    const cache = await caches.open(model.cache)
+    const keys = new Set((await cache.keys()).map(request=>request.url))
+    return {cache, urls:model.urls.filter(url=>keys.has(url)), keys}
+  }
+  async function modelStatus() {
+    const entries = await Promise.all(Object.entries(models).map(async ([mode,spec])=>{
+      let downloaded = null, partial = false
+      try {
+        const {urls} = await cacheEntries(spec)
+        downloaded = urls.length === spec.urls.length
+        partial = !downloaded && urls.length>0 && (mode !== 'lite' || urls.includes(spec.urls[0]))
+      } catch { /* disabled or unavailable storage */ }
+      const owners = Array.from(decoders.values()).filter(row=>row.mode===mode)
+      return [mode,{mb:spec.mb, downloaded, partial,
+        loaded:owners.some(row=>row.loaded), loading:owners.some(row=>!row.loaded)}]
+    }))
+    return Object.fromEntries(entries)
+  }
+  async function deleteModel(mode) {
+    if (typeof mode !== 'string' || !Object.hasOwn(models,mode)) return false
+    const inUse = () => Array.from(decoders.values()).some(row=>row.mode===mode)
+    if (inUse()) return false
+    try {
+      const {cache,urls,keys} = await cacheEntries(models[mode])
+      if (inUse()) return false
+      // Preserve the shared vocabulary if the graph's full-precision model is cached.
+      const owned = urls.filter(url=>!(url===senseRoot+'tokens.txt' && keys.has(senseRoot+'model.onnx')))
+      return (await Promise.all(owned.map(url=>cache.delete(url)))).every(Boolean)
     } catch { return false }
   }
 
@@ -799,7 +873,7 @@
     return new Promise((resolve, reject) => {
       const aborted = () => new DOMException('录音已取消', 'AbortError')
       if (signal?.aborted) return reject(aborted())
-      const worker = api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
+      let worker, waking, finishWake
       let ready = false, stopped = false, socket, timeline, lastStatus = 0
 
       // Report pressure changes without interrupting an active recording.
@@ -834,8 +908,9 @@
         pressure?.disconnect()
         document.removeEventListener('tab-dictation:request', request)
         signal?.removeEventListener('abort', abort)
-        worker.onmessage = worker.onerror = worker.onmessageerror = null
-        worker.terminate()
+        releaseDecoder()
+        finishWake?.(false)
+        waking = finishWake = null
         timeline?.queue.dispose()
         timeline = null
         if (!ready) reject(error || aborted())
@@ -885,11 +960,41 @@
         } catch (error) { close(error) }
       }
 
+      // Release just the decoder. The timeline, key, vocabulary, speaker
+      // enrollment and target receipts all belong to the microphone session.
+      function releaseDecoder() {
+        if (!worker) return
+        worker.onmessage = worker.onerror = worker.onmessageerror = null
+        decoders.delete(worker)
+        worker.terminate()
+        worker = null
+        if (timeline) timeline.queue.worker = null
+      }
+
+      async function sleep() {
+        if (stopped || waking) return false
+        if (!worker) return true
+        if (!timeline.canSleep(Date.now())) return false
+        releaseDecoder()
+        return true
+      }
+
+      function wake() {
+        if (stopped) return Promise.resolve(false)
+        if (waking) return waking
+        if (worker) return Promise.resolve(true)
+        const pending = waking = new Promise(done => { finishWake = done })
+        try { loadDecoder() } catch (error) { close(error) }
+        return pending
+      }
+
       function connect({speaker,standalone=false,relayEnabled} = {}) {
         if (relayEnabled) allowRequest=relayEnabled
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
-        socket = { readyState:1, bufferedAmount:0, busy:()=>timeline.queue.waiting.length>=5, send, close:abort }
+        socket = { readyState:1, bufferedAmount:0, send, close:abort,
+          busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
+        if (!api) Object.assign(socket,{sleep,wake})
         if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return
@@ -900,21 +1005,36 @@
         return socket
       }
 
-      signal?.addEventListener('abort', abort, { once:true })
-      worker.onerror = worker.onmessageerror = () => close(new Error('无法启动本地识别。'))
-      worker.onmessage = ({ data }) => {
-        if (stopped) return
-        if (data.type === 'error') return close(new Error(data.message))
-        if (data.type === 'progress') progress(data.message)
-        if (data.type === 'ready' && !ready) {
-          ready = true
-          resolve({ connect, close:abort, model:mode, lowMemory:memoryConstrained() })
+      function loadDecoder() {
+        const source = worker = api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
+        if (!api) decoders.set(source,{mode,loaded:false})
+        source.onerror = source.onmessageerror = () => {
+          if (source === worker) close(new Error('无法启动本地识别。'))
         }
-        if (data.type === 'result') timeline?.queue.result(data)
+        source.onmessage = ({ data }) => {
+          if (stopped || source !== worker) return
+          if (data.type === 'error') return close(new Error(data.message))
+          if (data.type === 'progress') progress(data.message)
+          if (data.type === 'ready') {
+            if (!api) decoders.get(source).loaded = true
+            if (!ready) {
+              ready = true
+              resolve({ connect, close:abort, model:mode, lowMemory:memoryConstrained() })
+            } else if (waking) {
+              timeline.queue.worker = source
+              finishWake(true)
+              waking = finishWake = null
+              timeline.queue.next()
+            }
+          }
+          if (data.type === 'result') timeline?.queue.result(data)
+        }
+        source.postMessage({ type:'prepare', mode })
       }
-      worker.postMessage({ type:'prepare', mode })
+      signal?.addEventListener('abort', abort, { once:true })
+      try { loadDecoder() } catch (error) { close(error) }
     })
   }
 
-  globalThis.TabDictationBrowser = { prepare, prepareApi }
+  globalThis.TabDictationBrowser = { prepare, prepareApi, modelStatus, deleteModel, setSpeakerLoaded }
 })()
