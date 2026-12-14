@@ -89,3 +89,64 @@ class Endpoint(unittest.IsolatedAsyncioTestCase):
         event, = timeline.log_events()
         self.assertEqual((event["focusStart"], event["focusEnd"]), (None, None))
         self.assertEqual((event["speechStart"], event["speechEnd"]), (1000, 1020))
+
+class SpeakerSession(unittest.IsolatedAsyncioTestCase):
+    async def test_enrollment_frames_bypass_asr_and_are_session_local(self):
+        from unittest.mock import patch
+        session = Session(Audio())
+        session.speaker_required = True
+        sent = []
+
+        async def packets():
+            for n in range(300):
+                yield bytes(648)
+            self.assertTrue(sent[0]["speaker"])
+            self.assertEqual(sent[-1]["type"], "speaker-ready")
+            engine = session.timeline.create_engine()
+            self.assertTrue(await engine.verify_speaker(b"mock"))
+            self.assertFalse(Session(Audio()).speaker_required)
+            yield "stop"
+
+        class Socket:
+            def __aiter__(self):
+                return packets()
+
+            async def send(self, data):
+                sent.append(json.loads(data))
+
+            async def close(self):
+                pass
+
+        with patch("speaker_gate.SpeakerGate.enroll", return_value=SimpleNamespace(verify=lambda b: b == b"mock")) as enroll:
+            await session.run(Socket())
+            self.assertEqual(len(enroll.call_args.args[0]), 192000)
+            self.assertEqual([x["type"] for x in sent], ["ready", "speaker-ready", "speaker"])
+
+    async def test_decode_and_verify_overlap_without_preview_or_unverified_text(self):
+        for allowed in [False, True]:
+            verified, decoded = asyncio.Event(), asyncio.Event()
+
+            class Parallel(Audio):
+                precise = True
+
+                async def decode(self, audio, precise=False, **kwargs):
+                    await verified.wait()
+                    decoded.set()
+                    return "approved" if precise else "draft"
+
+            async def verify(pcm):
+                self.assertGreater(len(pcm), 0)
+                verified.set()
+                await decoded.wait()
+                await asyncio.sleep(0)
+                self.assertFalse(engine.text)
+                return allowed
+
+            engine = Recognizer(Parallel())
+            engine.verify_speaker = verify
+            engine.feed(VOICE * 50)
+            self.assertIsNone(engine.partial)
+            engine.end()
+            await asyncio.wait_for(asyncio.gather(*engine.jobs), 1)
+            self.assertEqual(engine.text, "approved" if allowed else "")
+            self.assertEqual(engine.version, int(allowed))

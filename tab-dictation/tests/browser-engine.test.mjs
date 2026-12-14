@@ -44,11 +44,11 @@ function harness(mode = 'auto', hints = {}) {
     get logs() { return events.filter(event => event.type === 'log') },
     polish(enabled) { socket.send(JSON.stringify({ type:'polish', enabled })) },
     set now(value) { now = value },
-    async start() {
+    async start(options) {
       worker.emit({ type:'progress', message:'本地识别' })
       worker.emit({ type:'ready' })
       const ready = await pending
-      socket = ready.connect()
+      socket = ready.connect(options)
       socket.onmessage = e => events.push(JSON.parse(e.data))
       socket.onerror = e => errors.push(e.message)
       await Promise.resolve()
@@ -81,6 +81,99 @@ function harness(mode = 'auto', hints = {}) {
     vocabulary(manual, context) { socket.send(JSON.stringify({ type:'vocabulary', manual, context })) },
     finish(index, text) { worker.emit({ type:'result', id:tasks[index].id, text }) }
   }
+}
+
+async function gated() {
+  const checks = [], timers = new Map()
+  const speaker = new EventTarget()
+  speaker.postMessage = (message,transfer) => checks.push(structuredClone(message,{transfer}))
+  speaker.terminate = () => assert.fail('the app owns the speaker worker')
+  const h = harness('lite',{
+    setTimeout(fn,ms) { timers.set(fn,ms); return fn },
+    clearTimeout(fn) { timers.delete(fn) }
+  })
+  await h.start({speaker})
+  assert.equal(h.events[0].speaker,true)
+  const reply = data => speaker.dispatchEvent(new MessageEvent('message',{data}))
+  const verify = (index,ok) => reply({type:'verified',id:checks[index].id,ok})
+  const decisions = () => h.events.filter(e=>e.type === 'speaker').map(e=>e.ok)
+  return {h,checks,verify,speaker,timers,decisions,reply}
+}
+
+test('speaker verification gates full final audio with neither previews nor early delivery', async () => {
+  const {h,checks,verify,timers,decisions,reply} = await gated()
+  h.query(a,1000,1000)
+  h.audio(1000,24)
+  h.query(a,1000,1480)
+  assert.equal(h.tasks.length,0)
+  assert.equal(checks.length,0)
+  h.audio(1480,10,()=>0)
+  h.query(a,1000,1680)
+  assert.equal(checks[0].type,'verify')
+  assert.equal(typeof checks[0].id,'number')
+  assert.equal(h.tasks[0].final,true)
+  assert.deepEqual(checks[0].samples,h.tasks[0].samples)
+  assert.equal(checks[0].samples.length,34*320)
+  assert.notEqual(checks[0].samples.buffer,h.tasks[0].samples.buffer)
+  h.finish(0,'first')
+  reply({type:'verified',id:checks[0].id+10,ok:true})
+  assert.equal(h.logs.length,0)
+  assert.equal(h.query(a,1000,1680).body.text,null)
+  assert.deepEqual(decisions(),[])
+  verify(0,true)
+  assert.equal(timers.size,0)
+  assert.equal(h.logs.length,1)
+  assert.equal(h.query(a,1000,1680).body.text,'first')
+  h.audio(1680,14,t=>t<1760 ? .25 : 0)
+  h.query(a,1000,1960)
+  verify(0,true)
+  verify(1,false)
+  verify(1,true)
+  h.finish(1,'denied')
+  assert.equal(h.logs.length,1)
+  assert.equal(h.query(a,1000,1960, false,1).body.text,null)
+  h.audio(1960,14,t=>t<2040 ? .25 : 0)
+  h.query(a,1000,2240)
+  verify(2,true)
+  assert.equal(h.logs.length,1)
+  h.finish(2,'last')
+  assert.deepEqual(decisions(),[true,false,true])
+  assert.equal(h.logs.at(-1).text,'first last')
+  assert.equal(h.logs.at(-1).finalized,2)
+  assert.ok(!JSON.stringify(h.events).includes('denied'))
+  h.socket.close()
+})
+
+for (const reason of ['timeout','error','invalid','worker error','send failed','stop']) {
+  test('speaker gate releases no text after ' + reason,async()=>{
+    const {h,verify,timers,decisions,speaker,reply} = await gated()
+    if (reason === 'send failed') speaker.postMessage = () => { throw Error('offline') }
+    h.query(a,1000,1000)
+    h.audio(1000,5)
+    h.query(a,1000,1100,true)
+    h.finish(0,'unverified')
+    if (reason === 'timeout') {
+      const [[timeout,delay]] = timers
+      assert.equal(delay,8000)
+      timeout()
+    }
+    if (reason === 'error') reply({type:'error'})
+    if (reason === 'invalid') verify(0,'true')
+    if (reason === 'worker error') speaker.dispatchEvent(new Event('error'))
+    if (reason === 'stop') h.socket.close()
+    if (reason !== 'send failed') verify(0,true)
+    assert.equal(timers.size,0)
+    assert.equal(h.logs.length,0)
+    assert.deepEqual(decisions(),reason === 'stop' ? [] : [false])
+    assert.ok(!JSON.stringify(h.events).includes('unverified'))
+    if (reason !== 'stop') {
+      const answer = h.query(a,1000,1100,true).body
+      assert.equal(answer.text,null)
+      assert.equal(answer.finalLength,0)
+      assert.equal(answer.done,true)
+    }
+    h.socket.close()
+  })
 }
 
 test('prepare, status, one-use connection, abort and immediate teardown', async () => {

@@ -1,8 +1,16 @@
 # Tab Dictation · 随页听写
 
-Keep one browser tab open for the microphone. Click into an editor in another tab and speak. When you change tabs or fields, the next audio interval belongs to the newly focused editor. A first pass appears as you speak, and a second pass revises that same selection.
+Keep one browser tab open for the microphone. Click into an editor in another tab and speak. When you change tabs or fields, the next audio interval belongs to the newly focused editor. By default, the badge previews speech and a stable sentence goes to the input that was active when you spoke. The adjustable pause threshold starts at 200 ms. Recognition can take longer.
 
 Choose a browser-only session or an independent local service. Both offer a Chinese dashboard and a userscript for ordinary web pages. Neither needs an account or a cloud speech API.
+
+## Optional speaker filtering for shared rooms
+
+Before opening the microphone, check **只写入我的声音（实验）**. Wear your usual headset and speak alone for the first six seconds. Wait for **声纹登记完成**. The second header line shows where CAM++ runs and whether the last segment passed. Close the microphone to discard the reference. Each new microphone session requires a fresh sample.
+
+The [CAM++ Chinese/English model](https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced) is about 28 MB. Browser mode downloads a pinned model and runs the speaker worker locally. Private mode sends enrollment and subsequent speech to the same private service as recognition. Model downloads contain no audio. Only model files can be cached.
+
+With filtering on, recognition and verification process the same complete segment in parallel. Text stays out of previews, history, commands, polishing and editors until verified. Timeout, rejection or a missing verifier cannot switch the session to unfiltered dictation. Allow at least a second for a short phrase. Filtering may reject your voice or accept someone else, especially during overlapping speech or playback. It cannot authenticate a person. Try it with auto-send off first.
 
 ## Install the microphone page as an app
 
@@ -139,7 +147,7 @@ Update both the production script and the Dev loader to enable automatic handoff
 Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.13.0 or newer and turn on the microphone. Select **自动发送** in the lock settings. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
 1. Double-click an empty input to pin the destination. Double-clicking text still selects words. Without a provider the pin only writes drafts. For the keyboard shortcut, focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
-2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It previews the edit for about 1.4 seconds before clicking. A new utterance can arrive during a preview. The script keeps the sentences in order.
+2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It waits for 1.5 seconds of inactivity by default, adjustable from 0.5 to 5 seconds. New speech, edits or a pending revision interrupt the countdown. The script keeps the sentences in order.
 3. Press **Esc** or repeat the shortcut to cancel. Changing focus or switching tabs keeps the destination pinned. Other tabs display the destination title via an encrypted userscript message. Manual changes to the target, navigation, microphone stop, a changed provider or an ambiguous button also end the lock. A click cannot be recalled. Inspect the chat if delivery is uncertain. The journal reports the click and makes no claim that the recipient received it.
 
 Before each click the microphone page must confirm this same pinned interval again during the preview. If confirmation is lost or is 1.2 seconds old, the script cancels automatic sending and leaves the draft in place. Inspect the draft and lock an empty editor again when ready. Ordinary dictation can reconnect without restoring automatic sending.
@@ -180,6 +188,8 @@ Install [Bun](https://bun.sh/) and run the following in this directory, or use `
 bun install --frozen-lockfile --ignore-scripts
 bun run build
 ```
+
+The microphone page never refreshes itself. During recording it applies styles in place and defers changes that would replace the recognizer or connection. After stopping the microphone, copy any history you want to keep and click **刷新以更新** to apply a deferred update.
 
 Run the service with `--dev` and keep `bun run dev` running for Vite updates. Open the microphone page and choose **开发版加载器**. Enable only one edition. Vite and [vite-plugin-monkey](https://vite-plugin-monkey.pages.dev/) build a small installer. The development loader requests the latest client from the configured service when the page is active and dictation is enabled. It also runs on the microphone page for setup. Vite sends a revision when a source file changes. The manager compiles the replacement before disposing the previous client, listeners and UI. Active targets update in place. Background tabs apply pending updates on activation. No target page reload is needed. Reinstall the small loader for changes to its own bootstrap or manager permissions.
 
