@@ -1,12 +1,33 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,seal,openBox,keyFor}) {
+    eligible,value,privateEditor,insert,bindSelection,enableTransform,seal,openBox,keyFor}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
   let sequence = Promise.resolve()
+  let frame, answer
+  const tone = kind => document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:kind}))
+  function chat(request) {
+    const log = node('chat')
+    if (!log) return
+    const row = document.createElement('div')
+    const user = document.createElement('p')
+    user.className = 'wake-user'
+    user.textContent = request
+    answer = document.createElement('p')
+    answer.className = 'wake-answer'
+    row.append(user,answer)
+    log.append(row)
+    while (log.children.length > 12) log.firstElementChild.remove()
+  }
   const status = message => {
+    if (answer) {
+      answer.textContent = message
+      answer = null
+      const log = node('chat')
+      if (log) log.scrollTop = log.scrollHeight
+    }
     if (local && node('status')) node('status').textContent = message
   }
   function current() {
@@ -20,6 +41,9 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   function reset(keepCursor = false) {
     epoch++
+    clearTimeout(frame?.timer)
+    frame = answer = null
+    if (local && !keepCursor) node('chat')?.replaceChildren()
     pending?.finish(false)
     sequence = Promise.resolve()
     composing = null
@@ -88,13 +112,91 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       return true
     } finally { writing = null }
   }
+  function foreground() {
+    return window === window.top && !document.hidden && document.hasFocus()
+  }
+
+  // User code runs only as an ordinary script of the selected origin. Do
+  // not evaluate it in the userscript sandbox or forward privileged handles.
+  function runPage(msg,n) {
+    const el = deepFocus()
+    if (!foreground() || msg.origin !== location.origin || msg.page !== pageId() ||
+        !/^https?:$/.test(location.protocol) || typeof msg.code !== 'string' ||
+        msg.code.length > 4096 || typeof msg.args !== 'string' || msg.args.length > 96 ||
+        (msg.target && (active()?.id !== msg.target || active()?.group?.el !== el || !safe(el) || !eligible(el))) ||
+        (el && (privateEditor(el) || el.closest?.('[data-private],[data-no-dictation],.xterm')))) return false
+    return new Promise(resolve => {
+      const nonce = 'otoji-' + id()
+      const script = document.createElement('script')
+      let done = false
+      const finish = result => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        document.removeEventListener(nonce,receive)
+        resolve(result)
+      }
+      const receive = event => {
+        if (!valid(n)) return finish(false)
+        if (event.detail === 'off') finish('off')
+        else if (event.detail === 'transform') enableTransform(nonce)
+        else finish(event.detail === 'ok')
+      }
+      const timer = setTimeout(()=>finish(false),4000)
+      document.addEventListener(nonce,receive)
+      try {
+        const setup = pageAPI.toString()
+        script.textContent = '(' + setup + ')(' + JSON.stringify(nonce) + ',' +
+          JSON.stringify(msg.args) + ',' + !!msg.target + ',async function(otoji,args,input){\n"use strict";\n' +
+          msg.code + '\n})'
+        document.documentElement.append(script)
+      } catch { finish(false) }
+      finally { script.remove() }
+    })
+  }
+
+  function pageAPI(nonce,args,hasInput,run) {
+    const reply = detail=>document.dispatchEvent(new CustomEvent(nonce,{detail}))
+    const off = ()=>reply('off')
+    let input = hasInput ? document.activeElement : null
+    while (input?.shadowRoot?.activeElement) input = input.shadowRoot.activeElement
+    const otoji = {
+      mic:{off},
+      sleep(ms) {
+        if (ms === undefined) return off()
+        return new Promise(resolve=>setTimeout(resolve,Math.min(3000,Math.max(0,Number(ms)||0))))
+      },
+      input:{transform(fn) {
+        if (typeof fn !== 'function') throw new TypeError('Expected a text transformer')
+        document.addEventListener(nonce+'-input',event=>{
+          const text = fn(event.detail.text)
+          if (typeof text === 'string') event.detail.text = text
+        })
+        reply('transform')
+      }}
+    }
+    run(otoji,args,input).then(()=>reply('ok'),()=>reply('error'))
+  }
   if (!local) {
-    listen(bus + '.' + tabId,(msg,n) => {
+    // A text selection often has no editor ID. Only the focused top-level
+    // document can accept this request and the selection stays on that page.
+    listen(bus + '.selection',(msg,n) => {
+      if (!['read','identify'].includes(msg.action) || !foreground() || received.has(msg.ticket)) return
+      received.add(msg.ticket)
+      if (received.size > 256) received.delete(received.values().next().value)
+      if (msg.action === 'identify') {
+        const site = {tab:tabId,page:pageId(),origin:location.origin}
+        return void publish(ack,{ticket:msg.ticket,site},n).catch(()=>{})
+      }
+      const ok = bindSelection?.() === true
+      void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
+    })
+    listen(bus + '.' + tabId,async (msg,n) => {
       if (msg.tab !== tabId || received.has(msg.ticket)) return
       received.add(msg.ticket)
       if (received.size > 256) received.delete(received.values().next().value)
       let ok = false
-      try { ok = apply(msg) } catch { /* instructions never retry a write */ }
+      try { ok = msg.action === 'script' ? await runPage(msg,n) : apply(msg) } catch { /* instructions never retry a write */ }
       if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
     on(document,'input',event => {
@@ -104,7 +206,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     },true)
   } else {
     listen(ack,msg => {
-      if (pending && pending.ticket === msg.ticket) pending.finish(msg.ok === true)
+      if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (msg.ok === 'off' ? 'off' : msg.ok === true))
     })
   }
   function call(msg,n) {
@@ -125,17 +227,106 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   }
   const trim = text => text.replace(/^[\s，。！？、,.!?:：；;]+|[\s，。！？、,.!?:：；;]+$/gu,'')
   const command = /^(绑定|綁定|解绑|解綁)\s*[唤喚]醒[词詞][\s，,:：]*([\p{L}\p{N}]{1,24})$/u
+  // Only accept a closed command from a single focus interval. Never pass
+  // command fragments (even malformed ones) to a pending dictation.
+  const prefix = /^(小音[\s，。！？、,.!?:：；;]*小音|小音小[输輸]入框)/iu
+  const binding = /^(?:[输輸]入框\s*)?(绑定|綁定|解绑|解綁|bind\b|unbind\b)[\s，,:：]*(?:(?:[输輸]入框|[唤喚]醒[词詞]|input\s*box\b)[\s，,:：]*)?([\p{L}\p{N}]{1,24})$/iu
+  function dropFrame() {
+    clearTimeout(frame?.timer)
+    frame = null
+  }
   async function route(raw,msg,n) {
     if (!valid(n)) return
     const line = trim(raw)
     if (!line) return
     const end = trim(node('end')?.value || '') || '完毕'
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
-    const op = command.exec(line)
+    const nickname = node('name')?.value?.trim() || ''
+    const word = /^[a-z]{2,16}$/i.test(nickname) ? nickname : 'Otoji'
+    const english = new RegExp('^' + word + '[\\s，。！？、,.!?:：；;]*' + word + '\\b','i')
+    const head = prefix.exec(line) || english.exec(line)
+    let op = command.exec(line)
+    if (head || frame) {
+      if (head) {
+        dropFrame()
+        tone('command')
+        composing = null
+        frame = {target:msg.target,start:msg.start,body:'',english:/^[a-z]/i.test(head[0])}
+        frame.timer = setTimeout(()=>{
+          if (valid(n) && frame) {
+            dropFrame()
+            status('命令超时，已取消')
+          }
+        },12000)
+      }
+      if (frame.target !== msg.target || frame.start !== msg.start) {
+        dropFrame()
+        return status('输入目标已变更，已取消命令')
+      }
+      frame.body = trim(frame.body + ' ' + trim(line.slice(head?.[0].length || 0)))
+      const close = frame.english ? /(?:\bover|otoji)$/i : /完[毕畢]$/u
+      if (frame.body.length > 96) {
+        dropFrame()
+        return status('命令过长，已取消')
+      }
+      const shortcut = head?.[0].endsWith('入框')
+      if (!close.test(frame.body) && !shortcut)
+        return status('命令已激活，请说「' + (frame.english ? 'over' : '完毕') + '」结束')
+      let body = trim(frame.body.replace(close,''))
+      dropFrame()
+      chat(body || '…')
+      let adapters = {}
+      if (shortcut && !binding.test(body)) return status('快捷口令仅支持绑定和解绑')
+      if (!shortcut) {
+        try { adapters = JSON.parse(node('adapters')?.value || '{}') } catch {}
+      }
+      const normalized = body.normalize('NFKC').toLowerCase().replace(/\s+/g,' ')
+      const find = rules => Object.keys(rules || {}).sort((a,b)=>b.length-a.length).find(alias=>
+        normalized === alias || normalized.startsWith(alias+' ') ||
+        (/[\u3400-\u9fff]$/u.test(alias) && normalized.startsWith(alias)))
+      let site = msg
+      if (!msg.origin && Object.values(adapters).some(find))
+        site = await call({tab:'selection',action:'identify'},n)
+      if (!valid(n)) return
+      const rules = site?.origin && Object.hasOwn(adapters,site.origin) ? adapters[site.origin] : null
+      const alias = find(rules)
+      if (alias) {
+        const task = rules[alias]
+        const args = trim(body.normalize('NFKC').replace(/\s+/g,' ').slice(alias.length))
+        if (typeof task === 'string') body = trim(task + ' ' + args)
+        else {
+          if (!task?.enabled || !site.tab || !site.page) return status('此脚本未启用或网页不可用')
+          const result = await call({tab:site.tab,page:site.page,origin:site.origin,target:site===msg ? msg.target : '',
+            action:'script',code:task.code,args},n)
+          if (!valid(n)) return
+          if (result === 'off') {
+            status('已关闭麦克风')
+            document.dispatchEvent(new Event('tab-dictation:stop'))
+            return
+          }
+          return status(result === true ? '脚本已执行' : '未确认执行。请检查焦点、网站脚本限制和代码，不会重试。')
+        }
+      }
+      if (/^(列表|列出唤醒词|列出喚醒詞|list)$/i.test(body))
+        return status(bindings.size ? '已绑定：' + [...bindings.keys()].join('、') : '暂无绑定')
+      if (/^(帮助|幫助|help)$/i.test(body))
+        return status('绑定 名称、解绑 名称、列表、取消。示例：小音小音，绑定输入框 tata，完毕。')
+      if (/^(取消|cancel)$/i.test(body)) return status('已取消本次听写')
+      if (/^(?:[绑綁]定\s*[选選][区區]\s*朗[读讀]|bind selection reading|read selection)$/i.test(body)) {
+        const ok = await call({tab:'selection',action:'read'},n)
+        if (valid(n)) status(ok ? '已绑定选区朗读' : '未绑定。请开启网页朗读并在目标页选中文字。')
+        return
+      }
+      op = binding.exec(body)
+      if (!op) return status('不支持此命令。说「小音小音，帮助，完毕」查看命令。')
+    } else if (op) {
+      tone('command')
+      chat(line)
+    }
     if (op) {
       composing = null
-      const name = op[2]
-      if (op[1].startsWith('解')) {
+      const name = [...bindings.keys()].find(w=>w.toLowerCase() === op[2].toLowerCase()) || op[2]
+      if (/^(解|unbind)/i.test(op[1])) {
         const dest = bindings.get(name)
         if (!dest) return status('未找到此唤醒词')
         bindings.delete(name)
@@ -143,6 +334,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         draw()
         return status('已解绑 ' + name)
       }
+      if (name.toLowerCase() === word.toLowerCase() || /^(otoji|小音小音|小音小[输輸]入框)$/i.test(name)) return status('请避开命令唤醒词')
       if (name === end || (!bindings.has(name) && bindings.size >= 32))
         return status('唤醒词与结束词重复，或已达到 32 个绑定上限')
       if (!msg.tab || !msg.page || !msg.target || !['input','textarea','rich'].includes(msg.field))
@@ -159,10 +351,11 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (composing && now()-composing.at > 30000) composing = null
     let body = raw.trim()
     if (!composing) {
-      const name = [...bindings.keys()].sort((a,b)=>b.length-a.length).find(w=>line.startsWith(w))
+      const name = [...bindings.keys()].sort((a,b)=>b.length-a.length).find(w=>line.toLowerCase().startsWith(w.toLowerCase()))
       if (!name) return
+      tone('route')
       composing = {name,at:now(),text:'',end}
-      body = body.slice(body.indexOf(name)+name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+      body = body.slice(body.toLowerCase().indexOf(name.toLowerCase())+name.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
     task.text += (/[a-z0-9]$/i.test(task.text) && /^[a-z0-9]/i.test(body) ? ' ' : '') + body
@@ -206,7 +399,9 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       }
     })
     on(document,'click',event => {
-      if (!event.isTrusted || event.target !== node('clear') || !valid(epoch)) return
+      if (!event.isTrusted) return
+      if (event.target === node('chat-clear')) return node('chat')?.replaceChildren()
+      if (event.target !== node('clear') || !valid(epoch)) return
       const all = [...bindings.values()]
       reset(true)
       all.forEach(forget)

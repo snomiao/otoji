@@ -100,8 +100,35 @@ try {
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
     f.heartbeat = setInterval(advertise,1700)
+    f.enableWake = () => {
+      f.wake=true
+      f.mode=''
+      f.lastFocus=null
+      const status = hub.createElement('p')
+      status.id='wake-status'
+      const settings = hub.createElement('input')
+      settings.id='wake-adapters'
+      settings.value=JSON.stringify({[location.origin]:{
+        format:{enabled:true,code:'await otoji.sleep(1); document.title = args + input.id; otoji.input.transform(text => text.toUpperCase())'},
+        stop:{enabled:true,code:'otoji.mic.off()'},
+        skip:{enabled:false,code:'document.title = "disabled"'},
+        point:'bind'
+      }})
+      hub.body.append(status,settings)
+      hub.addEventListener('tab-dictation:stop',()=>{f.stopped=true})
+      f.voice = line=>{
+        const h=f.lastFocus
+        status.textContent=''
+        hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify({
+          sentences:[line],finalized:1,target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],
+          start:Date.now(),origin:h['X-TD-Origin'],field:'textarea'
+        })}))
+      }
+      f.status=()=>status.textContent
+      advertise()
+    }
     f.scope = level=>{f.level=level;advertise()}
     f.beacon = flag=>set('tab-dictation.foreground.v1',flag?{tab:'other',tag:'1'.repeat(12),at:Date.now()}:null)
     f.setting = mode=>{f.mode=mode;advertise()}
@@ -370,13 +397,31 @@ try {
   assert.equal(await page.evaluate(()=>{window.fixture.expireMarker();return window.fixture.indicator}),'local')
   await wait(()=>window.fixture.indicator==='')
   console.log('The dashboard drops a stale marker even if its owner cannot delete it')
+  await field.fill('')
+  await field.focus()
+  await page.evaluate(()=>window.fixture.enableWake())
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  const voice = async (phrase,result) => {
+    await page.evaluate(s=>window.fixture.voice(s),phrase)
+    await wait(s=>window.fixture.status().includes(s),result)
+  }
+  await voice('Otoji Otoji skip over','未启用')
+  await voice('Otoji Otoji format Cue over','脚本已执行')
+  assert.equal(await page.title(),'Cuemessage')
+  await voice('Otoji Otoji point delta over','已绑定')
+  await voice('delta hello 完毕','已写入')
+  assert.equal(await field.inputValue(),'HELLO')
+  await voice('Otoji Otoji stop over','已关闭')
+  assert.ok(await page.evaluate(()=>window.fixture.stopped))
+  assert.equal((await sent()).length,5)
+  console.log('Origin-bound page script, disabled script, alias, draft transform and mic stop passed')
   const events = await page.evaluate(()=>{
     clearInterval(window.fixture.heartbeat)
     return {stored:JSON.stringify(window.fixture.stored),results:window.fixture.acks.map(r=>r.result)}
   })
   assert.ok(events.results.includes('stalled'))
   assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
-  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft/)
+  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {

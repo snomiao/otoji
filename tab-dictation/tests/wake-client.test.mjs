@@ -12,12 +12,20 @@ function fixture() {
   function make(local,tabId) {
     const doc = new EventTarget(), ui = {end:{value:'完毕'},bindings:{},status:{},clear:{}}
     doc.getElementById = name=>ui[name.slice(5)]
+    const win = {}
+    win.top = win
+    doc.hasFocus = ()=>tabId==='first'
+    ui.chat = {children:[],append(el){this.children.push(el)},replaceChildren(){this.children=[]}}
+    doc.createElement = ()=>({append(...children){this.children=children}})
+    ui.name = {value:'Otoji'}
+    ui.cues = []
+    doc.addEventListener('tab-dictation:cue',e=>ui.cues.push(e.detail))
     const location = {href:'https://example.test/edit'}
     const el = {isConnected:true,tagName:'TEXTAREA',matches:()=>false,closest:()=>null,
       getAttribute:()=>null,value:'draft'}
     const slice = {id:'target',group:{el}}
     const context = {
-      document:doc,location,clearTimeout,
+      document:doc,location,clearTimeout,CustomEvent,window:win,
       setTimeout(fn,ms){ const t=setTimeout(fn,ms); t.unref(); return t },
       GM_addValueChangeListener(k,fn) {
         if (!listeners.has(k)) listeners.set(k,[])
@@ -28,6 +36,7 @@ function fixture() {
       GM_deleteValue:k=>store.delete(k)
     }
     const sync = runInNewContext(source+'\ninstallWake',context)({
+      bindSelection:()=>{ui.read=true;return true},
       local,tabId,id,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
@@ -84,4 +93,60 @@ test('changed route, changed text, protected field, terminal and session stop pr
     await sleep(5)
     assert.equal(first.el.value,kind==='value'?'manual':'draft',kind)
   }
+})
+
+test('framed commands bind the focused field, report in chat and route a draft once',async()=>{
+  const {hub,first,second,log,disable,sent}=fixture()
+  const lines=['小音，小音。','绑定輸入框tata完毕。','Tata，明天见，完毕。','Otoji Otoji, list, over.']
+  log(lines)
+  log(lines)
+  await sleep(15)
+  assert.equal(first.el.value,'draft明天见')
+  assert.equal(second.el.value,'draft')
+  assert.deepEqual(hub.ui.cues,['command','route','command'])
+  assert.equal(hub.ui.chat.children.length,2)
+  assert.match(hub.ui.chat.children[1].children[1].textContent,/tata/)
+  assert.doesNotMatch(sent.join(''),/tata|明天见/i)
+  hub.ui.name.value='Buddy'
+  log([...lines,'Buddy Buddy unbind tata over','Buddy Buddy bind input box Delta over'])
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'Delta')
+  disable()
+  assert.equal(hub.ui.chat.children.length,0)
+})
+
+test('selection command reaches only the focused document and handles no editor',async()=>{
+  const {hub,first,second,log}=fixture()
+  log(['小音小音绑定选区朗读完毕'],{target:'gap',tab:'',field:'',reason:'no-target'})
+  await sleep(10)
+  assert.equal(first.ui.read,true)
+  assert.equal(second.ui.read,undefined)
+  assert.equal(hub.ui.status.textContent,'已绑定选区朗读')
+})
+
+test('unfinished, stale, unknown and private commands do not write or execute',async()=>{
+  const {hub,first,log}=fixture()
+  log(['Otoji Otoji bind Alpha'])
+  log(['over'],{start:2})
+  log(['Otoji Otoji send everything Otoji'],{start:3})
+  log(['小音小音绑定输入框秘完毕'],{start:4,reason:'sensitive'})
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+  assert.equal(first.el.value,'draft')
+  assert.match(hub.ui.status.textContent,/不支持/)
+})
+
+test('exact origin including port scopes aliases and the short binding form only binds',async()=>{
+  const {log,hub}=fixture()
+  const origin='https://demo.example:444'
+  hub.ui.adapters={value:JSON.stringify({[origin]:{'记住':'bind','绑定':'help'}})}
+  log(['小音小音记住海风完毕'],{origin:'https://demo.example'})
+  await sleep(5)
+  assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+  log(['小音小音记住海风完毕'],{origin,start:2})
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'海风')
+  log(['小音小輸入框绑定 工作'],{origin,start:3})
+  await sleep(10)
+  assert.equal(hub.ui.bindings.textContent,'海风、工作')
 })
