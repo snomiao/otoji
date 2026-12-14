@@ -102,6 +102,8 @@ try {
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
       {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
     f.heartbeat = setInterval(advertise,1700)
+    f.scope = level=>{f.level=level;advertise()}
+    f.beacon = flag=>set('tab-dictation.foreground.v1',flag?{tab:'other',tag:'1'.repeat(12),at:Date.now()}:null)
     f.setting = mode=>{f.mode=mode;advertise()}
     f.active = ()=>!!store.get(LOCK)
     f.stream = ()=>remoteBadge?.querySelector('[aria-hidden=true]')?.textContent || ''
@@ -203,8 +205,27 @@ try {
   await page.evaluate(()=>window.fixture.setting(''))
   await chord()
   await locked(false)
+  await page.evaluate(()=>window.fixture.scope(0))
+  await field.dblclick()
+  await locked(false)
+  await page.evaluate(()=>window.fixture.scope(1))
   await field.dblclick()
   await locked()
+  await wait(()=>window.fixture.destination().includes('仅写入'))
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>false})
+    window.dispatchEvent(new Event('blur'))
+  })
+  await wait(()=>window.fixture.destination().includes('已暂停'))
+  await page.evaluate(()=>{window.fixture.scope(3);window.fixture.beacon(true)})
+  await wait(()=>window.fixture.destination().includes('仅写入'))
+  await page.evaluate(()=>window.fixture.beacon(false))
+  await wait(()=>window.fixture.destination().includes('已暂停'))
+  await page.evaluate(()=>{
+    delete document.hasFocus
+    window.dispatchEvent(new Event('focus'))
+    window.fixture.scope(4)
+  })
   await wait(()=>window.fixture.destination().includes('仅写入'))
   await page.evaluate(()=>{window.fixture.partial=true;window.fixture.raw('Draft only')})
   await wait(()=>window.fixture.stream().includes('Draft only'))

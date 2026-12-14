@@ -154,8 +154,10 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(assets["dictation/app.js"], /tabDictationAuto/);
   new Script(script);
   assert.match(script, /const HUB = 'https:\/\/otoji.org\/dictation'/);
-  assert.doesNotMatch(script, /@connect|@grant\s+GM_(?:xmlhttpRequest|unregisterMenuCommand)|new Function\(|__COMMON_WORDS_BLOOM__/);
-  for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener"]) {
+  assert.doesNotMatch(script, /@connect|@grant\s+GM_xmlhttpRequest|new Function\(|__COMMON_WORDS_BLOOM__/);
+  // Dev takeover removes the production menu as well as its listeners.
+  assert.match(script, /tab-dictation:dev-probe/);
+  for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener", "GM_unregisterMenuCommand"]) {
     assert.equal(script.match(new RegExp("@grant\\s+" + grant + "\\b", "g"))?.length, 1);
   }
 });
