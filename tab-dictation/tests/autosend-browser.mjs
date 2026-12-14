@@ -77,7 +77,7 @@ try {
       const version=enabled && !old ? f.version : 0
       const text=enabled && !old ? f.text : ''
       if (enabled && !old) f.requests.push(headers)
-      return {version,text,finalLength:f.partial ? 0 : text.length,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
+      return {version,text,hotwordSpans:f.partial ? [[0,5]] : [],finalLength:f.partial ? 0 : text.length,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
         closed:enabled && f.fault==='closed',polish:store.get(STATE)?.sendMode==='cloud'}
     }
     const drop = headers => f.fault==='silent' && store.get(LOCK)?.target===headers['X-TD-Target']
@@ -106,6 +106,7 @@ try {
     f.beacon = flag=>set('tab-dictation.foreground.v1',flag?{tab:'other',tag:'1'.repeat(12),at:Date.now()}:null)
     f.setting = mode=>{f.mode=mode;advertise()}
     f.active = ()=>!!store.get(LOCK)
+    f.matches = ()=>Array.from(remoteBadge.querySelectorAll('mark'),el=>el.textContent)
     f.stream = ()=>remoteBadge?.querySelector('[aria-hidden=true]')?.textContent || ''
     f.destination = ()=>remoteBadge?.querySelector('[role=status]')?.textContent || ''
     f.raw = text=>{ f.text=text; f.version++ }
@@ -229,6 +230,7 @@ try {
   await wait(()=>window.fixture.destination().includes('仅写入'))
   await page.evaluate(()=>{window.fixture.partial=true;window.fixture.raw('Draft only')})
   await wait(()=>window.fixture.stream().includes('Draft only'))
+  assert.deepEqual(await page.evaluate(()=>window.fixture.matches()),['Draft'])
   assert.equal(await field.inputValue(),'')
   await page.evaluate(()=>{window.fixture.partial=false})
   await value('Draft only')

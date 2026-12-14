@@ -136,6 +136,23 @@ class SenseOnly:
         self.decode = models.decode
 
 
+def hotword_spans(text, words):
+    """UTF-16 offsets only. Include one term of context before the 240-unit preview."""
+    start = max(0, len(text) - 265)
+    pattern = "|".join(
+        (r"(?<![a-z0-9])" if w[0].isascii() and w[0].isalnum() else "") +
+        re.escape(w) +
+        (r"(?![a-z0-9])" if w[-1].isascii() and w[-1].isalnum() else "")
+        for w in sorted(filter(bool, words), key=len, reverse=True))
+    if not pattern:
+        return []
+    offsets = [len(text[:start].encode("utf-16-le")) // 2]
+    for char in text[start:]:
+        offsets.append(offsets[-1] + (2 if ord(char) > 0xffff else 1))
+    return [[offsets[m.start()-start], offsets[m.end()-start]]
+            for m in re.compile(pattern, re.I).finditer(text, start)]
+
+
 class Session:
     """One microphone owns all audio, preferences, focus history and replies."""
 
@@ -197,6 +214,8 @@ class Session:
                 self.set_hints(engine)
             result = target.snapshot(since)
             target.entry.remember(result)
+            if result.get("text") and engine.hotwords:
+                result["hotwordSpans"] = hotword_spans(result["text"], engine.hotwords)
             return reply(200, dict(result, hotwordCount=len(engine.hotwords), polish=self.polish,
                                    manual=engine.word_source, hintCost=engine.hint_cost,
                                    hintLimit=HINTS if self.models.precise else 0,

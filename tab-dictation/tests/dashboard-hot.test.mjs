@@ -223,6 +223,49 @@ test('the old installer keeps dictation available and prompts for a vocabulary u
   assert.equal(h.field('install').textContent,'重新安装脚本')
 })
 
+test('installation card distinguishes missing, old and current client versions numerically', () => {
+  const h = fixture({browser:true, dev:false})
+  const data = h.document.documentElement.dataset
+  data.tabDictationWords = '128'
+  const row = h.field('script-version')
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.13\.1/)
+  assert.equal(h.field('loader-version').hidden, true)
+  data.tabDictationVersion = '1.9.9'
+  h.emit('installed')
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.13\.1 · 有更新/)
+  assert.equal(h.field('install').textContent, '更新用户脚本')
+  assert.equal(h.field('toggle').disabled, false)
+  data.tabDictationVersion = '1.13.1'
+  h.emit('installed')
+  assert.equal(row.dataset.status, 'current')
+  data.tabDictationVersion = '1.14.0'
+  h.emit('installed')
+  assert.equal(row.dataset.status, 'newer')
+  delete data.tabDictation
+  h.emit('installed')
+  assert.match(row.textContent, /未检测到/)
+  assert.equal(h.field('toggle').disabled, true)
+})
+
+test('a current Dev client can report an older installed loader separately', () => {
+  const h = fixture({browser:true,loader:true})
+  const data = h.document.documentElement.dataset
+  const row = h.field('loader-version')
+  assert.equal(row.hidden,false)
+  assert.match(row.textContent,/当前版本未知/)
+  data.tabDictationVersion = '1.13.1'
+  data.tabDictationLoaderVersion = '1.4.0'
+  h.emit('installed')
+  assert.equal(h.field('script-version').dataset.status,'current')
+  assert.equal(h.field('installed').dataset.status,'outdated')
+  assert.match(row.textContent,/当前 1\.4\.0 · 最新 1\.4\.1 · 有更新/)
+  assert.equal(h.field('dev').textContent,'更新开发版加载器')
+  data.tabDictationLoaderVersion = '1.4.1'
+  h.emit('installed')
+  assert.equal(h.field('installed').textContent,'脚本已连接')
+  assert.equal(row.dataset.status,'current')
+})
+
 test('production ignores updates and personal words, even with arbitrary URL payloads', async () => {
   const h = fixture({dev:false, browser:true})
   h.emit('personal', ['Name'])

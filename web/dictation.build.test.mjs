@@ -48,6 +48,9 @@ test("development dashboard uses the native Vite client and a loopback-only load
   const url = "/dictation/tab-dictation.dev.user.js";
   const installer = await get(url);
   new Script(installer.body);
+  const version = installer.body.match(/@version\s+([\d.]+)/)[1];
+  assert.ok(installer.body.includes("tabDictationLoaderVersion = '" + version + "'"));
+  assert.ok((await get("/dictation/app.js")).body.includes("latestLoader = '" + version + "'"));
   assert.equal(installer.headers["Cache-Control"], "no-store");
   assert.match(installer.body, /@grant\s+GM_unregisterMenuCommand/);
   assert.equal(installer.body.includes("__TAB_DICTATION_BASE__"), false);
@@ -143,6 +146,9 @@ test("production emits only the static allowlist, with no development grants or 
   assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);
   for (const id of ["log-list", "log-count", "log-clear"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
+  const version = script.match(/@version\s+([\d.]+)/)[1];
+  assert.ok(script.includes("tabDictationVersion = '" + version + "'"));
+  assert.ok(assets["dictation/app.js"].includes("latestClient = '" + version + "'"));
   assert.match(script, /tabDictationProtocol = '2'/);
   assert.match(script, /tabDictationAuto = '1'/);
   // The installed script and dashboard can upgrade independently.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.13.0
+// @version      1.13.1
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -550,6 +550,7 @@
       state(next)
     })
     const install = () => {
+      document.documentElement.dataset.tabDictationVersion = '1.13.1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1235,19 +1236,37 @@ SOFTWARE.
   }
 
   const STREAM = 'tab-dictation.stream.v1'
-  function streamToast(text) {
+  function streamToast(text,spans=[]) {
     if (!debug || debug.stream === text) return
     debug.stream = text
     clearTimeout(debug.dismiss)
     const toast = debug.toast
-    toast.textContent = text ? '🎙 ' + text.slice(-240) : ''
+    toast.replaceChildren()
+    if (text) {
+      toast.append('🎙 ')
+      let cursor = 0
+      for (const [start,end] of spans) {
+        if (start < cursor || end <= start || end > text.length) continue
+        const mark = document.createElement('mark')
+        mark.style.cssText = 'background:#ffe58f;color:#162e25;font-weight:700;border-radius:3px'
+        mark.textContent = text.slice(start,end)
+        toast.append(text.slice(cursor,start),mark)
+        cursor = end
+      }
+      toast.append(text.slice(cursor))
+    }
     toast.style.bottom = debug.lock.hidden ? '41px' : (debug.lock.offsetHeight+48)+'px'
     toast.style.opacity = text ? '1' : '0'
   }
   function previewSpeech(slice,text) {
     if (active !== slice || slice.until || slice.preview === text) return
     slice.preview = text
-    streamToast(text)
+    const visible = text.slice(-240).replace(/^[\uDC00-\uDFFF]/,'')
+    const base = (slice.transcript?.length ?? text.length)-visible.length
+    const spans = (slice.hotwordSpans || []).filter(pair => Array.isArray(pair) &&
+      pair.length === 2 && pair.every(Number.isSafeInteger) && pair[1] > base)
+      .map(([start,end]) => [Math.max(0,start-base),end-base])
+    streamToast(visible,spans)
     const l = slice.group.lock
     if (!l) return
     const version = l.preview = (l.preview || 0)+1
@@ -1255,7 +1274,7 @@ SOFTWARE.
       if (GM_getValue(STREAM,null)?.nonce === l.nonce) GM_deleteValue(STREAM)
       return
     }
-    keyFor(slice.key).then(key => seal(key,STREAM+l.nonce,text.slice(-240))).then(box => {
+    keyFor(slice.key).then(key => seal(key,STREAM+l.nonce,{text:visible,spans})).then(box => {
       if (active === slice && version === l.preview && pinned(l.el))
         GM_setValue(STREAM,{nonce:l.nonce,box})
     }).catch(() => {})
@@ -1266,8 +1285,10 @@ SOFTWARE.
     if (!remoteNonce) return
     if (item?.nonce !== remoteNonce) return streamToast('')
     try {
-      const text = await openBox(await keyFor(session),STREAM+item.nonce,item.box)
-      if (streamRead === seq && remoteNonce === item.nonce && typeof text === 'string') streamToast(text)
+      const data = await openBox(await keyFor(session),STREAM+item.nonce,item.box)
+      if (streamRead !== seq || remoteNonce !== item.nonce) return
+      if (typeof data === 'string') streamToast(data)
+      else if (typeof data?.text === 'string') streamToast(data.text,data.spans)
     } catch { /* expired session */ }
   }
   GM_addValueChangeListener(STREAM,(_name,_old,item) => void remoteStream(item))
@@ -2045,6 +2066,7 @@ SOFTWARE.
     if (response.version > seen && typeof response.text === 'string') {
       slice.seen = response.version
       slice.transcript = response.text
+      slice.hotwordSpans = Array.isArray(response.hotwordSpans) ? response.hotwordSpans : []
     }
     if (!slice.transcript || response.version !== slice.seen) return
     const text = slice.transcript

@@ -191,7 +191,10 @@ if (isHub) {
     }
   }
   const mark = () => {
-    document.documentElement.dataset.tabDictationDev = '1'
+    const data = document.documentElement.dataset
+    data.tabDictationDev = '1'
+    data.tabDictationLoaderVersion = '1.4.1'
+    if (data.tabDictation === '1') document.dispatchEvent(new Event('tab-dictation:installed'))
     connect()
   }
   if (document.documentElement) mark()
