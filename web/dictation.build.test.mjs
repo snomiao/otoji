@@ -60,15 +60,75 @@ test("development dashboard uses the native Vite client and a loopback-only load
   assert.ok((await get("/editor/")).next);
 });
 
-test("production emits only the eight static assets, with no development grants or loader", async () => {
+test("Dictation installs within its own URL prefix with local PNGs", async () => {
+  const { get } = requests();
+  const result = await get("/dictation/manifest.webmanifest");
+  assert.equal(result.statusCode, 200);
+  assert.match(result.headers["Content-Type"], /^application\/manifest\+json/);
+  const manifest = JSON.parse(result.body);
+  assert.equal(manifest.display, "standalone");
+  for (const path of ["/", "/dictation/", "/preview/dictation/"]) {
+    const base = new URL(path, "https://example.test/");
+    const url = new URL("manifest.webmanifest", base);
+    assert.equal(new URL(manifest.start_url, url).href, base.href);
+    assert.equal(new URL(manifest.scope, url).href, base.href);
+  }
+  assert.deepEqual(manifest.icons.map(icon => icon.sizes), ["192x192", "512x512"]);
+  for (const icon of manifest.icons) {
+    const path = new URL(icon.src, "https://example.test/dictation/manifest.webmanifest").pathname;
+    const { headers, body } = await get(path);
+    assert.equal(headers["Content-Type"], "image/png");
+    assert.equal(body.subarray(0,8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(body.readUInt32BE(16) + "x" + body.readUInt32BE(20), icon.sizes);
+  }
+});
+
+test("install prompt is single-use, survives markup replacement and hides in standalone mode", async () => {
+  const { get } = requests();
+  const { body } = await get("/dictation/install.js");
+  const listeners = {};
+  const addEventListener = (name, fn) => { listeners[name] = fn; };
+  let button = { hidden: true };
+  let helped = 0, prompted = 0;
+  const dialog = { showModal() { helped++; } };
+  const display = { matches: false, addEventListener };
+  runInNewContext(body, {
+    window: { addEventListener },
+    document: { addEventListener, getElementById: id => id === "install-app" ? button : dialog },
+    navigator: {}, isSecureContext: true, matchMedia: () => display,
+  });
+  assert.equal(button.hidden, false);
+  listeners.beforeinstallprompt({ preventDefault() {}, async prompt() { prompted++; } });
+  button = { hidden: true };
+  listeners["tab-dictation:updated"]();
+  assert.equal(button.hidden, false);
+  await listeners.click({ target: button, isTrusted: false });
+  assert.equal(prompted, 0);
+  await listeners.click({ target: button, isTrusted: true });
+  assert.equal(prompted, 1);
+  assert.equal(helped, 0);
+  await listeners.click({ target: button, isTrusted: true });
+  assert.equal(helped, 1);
+  display.matches = true;
+  listeners.change();
+  assert.equal(button.hidden, true);
+  display.matches = false;
+  listeners.appinstalled();
+  assert.equal(button.hidden, true);
+});
+
+test("production emits only the static allowlist, with no development grants or loader", async () => {
   const assets = {};
   await dictationPages.generateBundle.call({ emitFile: ({ fileName, source }) => { assets[fileName] = source; } });
   assert.deepEqual(Object.keys(assets).sort(), [
-    "dictation/app.js", "dictation/engine.js", "dictation/index.html", "dictation/meter.js",
+    "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
+    "dictation/index.html", "dictation/install.js", "dictation/manifest.webmanifest", "dictation/meter.js",
     "dictation/polish.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
+  assert.ok(page.includes('rel="manifest" href="./manifest.webmanifest"'));
+  assert.ok(page.includes('src="./install.js"'));
   assert.match(page, /<script defer src="\.\/polish\.js"><\/script>/);
   // Keep the shipped consent controls separate from the enabled vocabulary
   // preference. An old installer must not silently enable a new send mode.
@@ -135,6 +195,7 @@ test("Vite routes JS, worker and HTML changes through the hot module without ful
     ["../tab-dictation/client.user.js", "client.user.js"],
     ["../tab-dictation/browser/relay.js", "browser/relay.js"],
     ["../tab-dictation/public/polish.js", "public/polish.js"],
+    ["../tab-dictation/browser/qwen.js", "browser/worker.js"],
     ["./src/providers/stt/sensevoice.ts", "browser/worker.js"],
     ["../tab-dictation/public/index.html", "public/index.html"],
   ]) {

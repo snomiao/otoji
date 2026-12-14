@@ -4,11 +4,21 @@ Keep one browser tab open for the microphone. Click into an editor in another ta
 
 Choose a browser-only session or an independent local service. Both offer a Chinese dashboard and a userscript for ordinary web pages. Neither needs an account or a cloud speech API.
 
+## Install the microphone page as an app
+
+On HTTPS or loopback, open the microphone page and choose **安装应用**. Use the browser prompt or follow the instructions for your device. Launching the installed app opens that same Dictation path in its own window. Keep it open during dictation. You still need a connection to the site or local service and a userscript manager in the same browser profile for cross-tab input. Installation does not grant microphone permission.
+
+## Terminal input
+
+Update the userscript to 1.11.0 or use the development loader. Focus the visible WTX or xterm.js pane. Dictation waits for a finalized sentence and uses the terminal's paste handler once. Click **粘贴到终端** to accept the displayed preview early. Early insertion cannot be revised in place. The terminal receives only new suffixes and no Enter, escape or other control characters. Review the line before pressing Enter yourself.
+
+The client skips terminal vocabulary extraction and chat auto-send. Shell programs can interpret plain characters as actions, and the page cannot reliably identify a password prompt inside a terminal. Pause dictation before using a sensitive prompt or a full-screen interactive program.
+
 ## Use the browser edition
 
-Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start downloads about 228 MiB of model data and the WebAssembly runtime. The browser caches model data where available. The microphone prompt follows model initialization.
+Open [Otoji Dictation](https://otoji.org/dictation/) with a userscript manager enabled. Install the script, open the microphone page and click **开启麦克风**. The first start prefers Qwen3-ASR 0.6B on WebGPU with shader-f16 and Float16Array support (about 595 MiB of model files plus runtime). The **识别模型** menu lets you choose Auto, Qwen3-ASR or SenseVoice Small (about 228 MiB). Only Auto falls back to SenseVoice if Qwen initialization fails. An explicit choice runs only that model. The dashboard remembers this preference when browser storage is available. A change during recording takes effect on the next microphone start. A failed download may therefore consume bandwidth for both. The browser caches model data where available. The microphone prompt follows model initialization.
 
-This edition runs Otoji's SenseVoice recognizer in a browser worker. It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
+Both models run in a browser worker. See the [model selection and local measurements](ASR.md). It uses vocabulary to restore spelling, word breaks and letter case. The dashboard retains audio in memory, and the manager exchanges encrypted focus messages and one-use replies. This requires Web Crypto. Use HTTPS or loopback tabs. Keep only one edition of the script enabled.
 
 The independent service below adds Silero voice detection and Qwen3 ASR with per-utterance vocabulary hints. It also works with a private HTTPS host and includes an optional development loader.
 
@@ -16,7 +26,7 @@ The independent service below adds Silero voice detection and Qwen3 ASR with per
 
 Install [uv](https://docs.astral.sh/uv/) and a userscript manager. Chromium with Violentmonkey is the tested combination. Some browsers require enabling “Allow User Scripts” in extension settings.
 
-Run these commands from `tab-dictation/`. The first start fetches the models and prepares the installer with its bundled common-word filter. Allow about 1.15 GiB for the models plus space for dependencies.
+Run these commands from `tab-dictation/`. The service prepares the installer with its bundled common-word filter. Starting the microphone automatically downloads missing files on the service host. SenseVoice requires about 228 MiB. Native Qwen3-ASR uses SenseVoice for drafts and Qwen for final corrections (about 1.15 GiB together). Choose **识别模型** before starting the microphone. Only Auto falls back to SenseVoice when Qwen fails.
 
 On Windows, use PowerShell.
 
@@ -29,7 +39,6 @@ On macOS or Linux, use a Python 3.13 environment with compatible wheels.
 ```sh
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python setup_models.py
 .venv/bin/python server.py
 ```
 
@@ -40,7 +49,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 To release idle model memory, run with `--lazy` or `-Lazy` on Windows. The service loads the recognizers on the first microphone connection. After 30 seconds with no microphone connection, it drops the models and closes their inference pools. A short reconnect or live update reuses the warm models. The next session after eviction waits for a fresh load. Audio and session data are cleared at disconnect, independently of the model retention window.
 
-For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both Python commands. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
+For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to `server.py` to lock the service to SenseVoice. For offline use, prefetch with `python setup_models.py` or `python setup_models.py --fast-only`. This uses SenseVoice alone and omits Qwen3 corrections and vocabulary hints. The installer verifies file sizes and SHA-256 hashes as it downloads. Use `python setup_models.py --verify` with the environment active to recheck installed files.
 
 ## Context and routing
 
@@ -55,6 +64,10 @@ For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to both P
 
 ## Delivery journal
 
+After confirmed insertion, the client checks the last 512 characters for Mandarin homophones of observed 2–8 character words. The offline dictionary uses the primary reading without tones, so alternate readings can be missed. Matches get priority in the next vocabulary update. Only eligible visible matches can enter the cloud context. The generated syllable groups include the MIT notice from pinyin-pro. To regenerate, install pinyin-pro@3.29.5 in .run/bench and run node scripts/pinyin.cjs.
+
+Optional rewrite only replaces a unique recognized span in the original focused plain input when its draft and selection are unchanged. It never clicks send. Unsupported editors retain the suggestion in the journal.
+
 The microphone page shows the recognized sentences, time, destination hostname, a short tab ID and the kind of editor. Select **复制** beside any sentence. A correction updates its existing row. If the field accepted a shorter prefix, the journal also shows the text actually written. A late correction waits for its original field. A receipt reports the version and accepted length in UTF-16 code units, never the pre-existing contents of the editor.
 
 While the microphone is active, otherwise unassigned audio is recognized after a short buffer and marked **未投递**. These intervals never enter a tab's response queue. Paused pages and detectable sensitive fields send a time mask without text. A site that cannot run the script cannot mark sensitive fields. Stop the microphone when speaking privately. Closing a session immediately stops recording and discards pending audio, including any unprocessed tail. The journal stays in this page's memory until cleared or the page closes.
@@ -63,19 +76,19 @@ While the microphone is active, otherwise unassigned audio is recognized after a
 
 Recognition, delivery and the journal run without a cloud account. To add suggestions, configure the [private Workers AI endpoint](worker/README.md), then expand **DeepSeek 润稿** on the microphone page. Supply its HTTPS `<worker>.<account>.workers.dev` address and a dedicated Worker service token. A Cloudflare account credential never belongs in this form. This feature is off until you choose **开启润稿**. Keep the Worker disabled for confidential speech.
 
-The dashboard sends only new, finalized sentences whose exact delivery the target confirmed. The optional request contains one sentence, up to 16 uncommon words from the current viewport and up to six earlier transcript/edit pairs from that same document. Disable automatic vocabulary to omit page words. The page context excludes the manual dictionary, the shared site cache, input values and URL paths. A visible word or the transcript itself may still be private. The dashboard skips recognizable tokens, email addresses, links, long numbers and credential phrases. Filtering is heuristic.
+The dashboard sends only new, finalized sentences whose exact delivery the target confirmed. The optional request contains one sentence, up to 16 uncommon words from the current viewport and up to six earlier transcript/edit pairs from that same origin. Disable automatic vocabulary to omit page words. The page context excludes the manual dictionary, the shared site cache, input values and URL paths. A visible word or the transcript itself may still be private. The dashboard skips recognizable tokens, email addresses, links, long numbers and credential phrases. Filtering is heuristic.
 
-Each document and single-page application route gets an independent in-memory conversation. Switching to another tab on the same site does not share edit history. Up to 32 conversations are retained, with eight pending sentences per page. Pages can work concurrently. Edits for the same page run sequentially. Clearing the journal also cancels pending edits and clears conversations. Stopping, losing permission or replacing code drops the token. A request already delivered to the Worker cannot be retracted.
+Tabs and routes with the same protocol, hostname and port share one in-memory conversation. Each of up to 32 origins has a sequential queue of up to eight pending sentences. Legacy clients without an origin use separate document queues. Expand **润稿轨迹** beside any sentence for that conversation's requests, visible hints, prior turns, results and delivery receipts. Clearing the journal also cancels pending edits and clears conversations. Stopping, losing permission or replacing code drops the token. A request already delivered to the Worker cannot be retracted.
 
 Use **复制润稿** beside an edited sentence to copy it. By default suggestions appear beside the original and require manual review. Automatic sending requires a separate keyboard action in a supported empty chat editor. The original remains available on timeouts, rejected requests and rate limits. The [model requires paid access](https://developers.cloudflare.com/workers-ai/models/deepseek-v4.1-flash-1017/). The static website deployment does not create a Worker or grant it access to a Cloudflare account.
 
 ### Context between consecutive sentences
 
-The private Worker uses [Workers AI prefix caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/). It puts the stable instructions and history first and sends a random 128-bit session affinity value for each document conversation. This value contains no URL, target ID or field content. The current sentence and viewport hints go last. This interface cannot require a cache hit before generation.
+The private Worker uses [Workers AI prefix caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/). It puts the stable instructions and history first and sends a random 128-bit session affinity value for each origin conversation. This value contains no URL, target ID or field content. The current sentence and viewport hints go last. This interface cannot require a cache hit before generation.
 
 The dashboard estimates the probability that a request will reuse at least one token. A hit may cover just the system instructions. The actual cached and total prompt tokens appear next to each suggestion when the service reports them. A missing measurement is shown as unavailable.
 
-- Keep the most recent 12 valid per-page observations. Group them by the time between a completion and the next submission, using gaps up to 10 seconds, over 10 through 60 seconds, and over 60 seconds. These are local heuristics.
+- Keep the most recent 12 valid per-origin observations. Group them by the time between a completion and the next submission, using gaps up to 10 seconds, over 10 through 60 seconds, and over 60 seconds. These are local heuristics.
 - With at least three samples in the current group, a measured preceding response, a gap no longer than 60 seconds and at least 80% hits, allow up to six turns. Otherwise trim to the last two turns before sending. An older turn that was dropped stays dropped. A missing measurement, a failed request or a cold start calls for the shorter history.
 - No probe requests are made. Brief conversations can stay short when the provider reports no cached tokens. Clear the journal or stop to reset the history, observations and affinity values.
 
@@ -83,15 +96,21 @@ The dashboard estimates the probability that a request will reuse at least one t
 
 Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.9.1 or newer and turn on the microphone. Enable **DeepSeek 润稿**, or explicitly select local punctuation and spacing under **锁定聊天框**. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
-1. Focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
+1. Double-click an empty input to pin the destination. Double-clicking text still selects words. Without a provider the pin only writes drafts. For the keyboard shortcut, focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
 2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It previews the edit for about 1.4 seconds before clicking. A new utterance can arrive during a preview. The script keeps the sentences in order.
-3. Press **Esc** or repeat the shortcut to cancel. Manual changes, focus loss, navigation, microphone stop, a changed provider or an ambiguous button also end the lock. A click cannot be recalled. Inspect the chat if delivery is uncertain. The journal reports the click and makes no claim that the recipient received it.
+3. Press **Esc** or repeat the shortcut to cancel. Changing focus or switching tabs keeps the destination pinned. Other tabs display the destination title via an encrypted userscript message. Manual changes to the target, navigation, microphone stop, a changed provider or an ambiguous button also end the lock. A click cannot be recalled. Inspect the chat if delivery is uncertain. The journal reports the click and makes no claim that the recipient received it.
 
-Before each click the microphone page must confirm this same focused interval again during the preview. If confirmation is lost or is 1.2 seconds old, the script cancels automatic sending and leaves the draft in place. Inspect the draft and lock an empty editor again when ready. Ordinary dictation can reconnect without restoring automatic sending.
+Before each click the microphone page must confirm this same pinned interval again during the preview. If confirmation is lost or is 1.2 seconds old, the script cancels automatic sending and leaves the draft in place. Inspect the draft and lock an empty editor again when ready. Ordinary dictation can reconnect without restoring automatic sending.
 
 The client uses a short-lived lock with a fresh random ID. A suggestion for that lock and sentence is encrypted before it enters manager storage. Replayed suggestions cannot send again. The script never retries a click. If the editor is still populated after the click it pauses. Only a clear, visible Send button is supported. There is no fallback to synthetic Enter or a generic form submit. Extra controls, hidden fields, attachments or custom editors may require manual sending.
 
 Speech and model errors can change the meaning or include background voices. Filtering is heuristic. Keep automatic sending off for private, sensitive or consequential conversations. A malicious page controls what its button does. Enable the lock only on trusted sites and check who will receive the message. A blank dashboard test field never sends.
+
+## Review hotwords
+
+Userscript 1.12.0 adds **全部热词** to the microphone dashboard. Search by word or filter by origin. Each site entry includes scheme, host and port. The table shows candidates seen during this session, including words outside the recognizer's current budget. Each frequency is the most recently observed count for that word in its extraction scope.
+
+Delete an individual row or select matching rows for bulk removal. The header checkbox selects every filtered row, including those beyond the first 200. Deleting a manual entry edits the text box. Deleting an automatic entry excludes it from subsequent scans for that origin until recording stops. The table never fetches other pages. Session reports and exclusions use encrypted userscript messages. Stop recording to clear the automatic catalog. Existing text in the manual field stays until you edit it or close the page.
 
 ## Permissions and privacy
 
@@ -109,7 +128,7 @@ The HTTP listener binds to `127.0.0.1`. To reach it from another device, use a t
 python server.py --public-url https://voice.example.test/dictation
 ```
 
-Use the corresponding `-PublicUrl` option on Windows. Forward `/dictation` to `http://127.0.0.1:17860/dictation` and open `https://voice.example.test/dictation/`. Install the script from that address so its destination and manager permissions match. Audio and enabled vocabulary now travel to that host. Use a dedicated trusted origin with access controls. The service checks the host, WebSocket origin and per-recording capability, and allows one microphone connection at a time. It has no multi-user sign-in.
+Use the corresponding `-PublicUrl` option on Windows. Forward `/dictation` to `http://127.0.0.1:17860/dictation` and open `https://voice.example.test/dictation/`. Install the script from that address so its destination and manager permissions match. Audio and enabled vocabulary now travel to that host. Use a dedicated trusted origin with access controls. Each browser profile or device can open its own microphone at the same time. Choosing **开启麦克风** in a second tab requests a handoff through the same userscript storage. Only the previous owner releases its stream and socket. Once the new capture starts, the old tab attempts to close, discarding its in-memory journal. If the browser blocks closing, the tab stays open with its microphone off. Update the userscript for the window.close grant. Web Locks guard against simultaneous starts on the same origin. Keep one userscript edition enabled per profile. Each recording has a separate random capability, timeline, clock, vocabulary, and journal. Sessions share the local model weights and serialized decoding queues, so concurrent speech may increase latency. The service checks the host and WebSocket origin but provides no user accounts. Restrict access to trusted users.
 
 ## Development loader
 
@@ -122,7 +141,7 @@ bun run build
 
 Run the service with `--dev` and keep `bun run dev` running for Vite updates. Open the microphone page and choose **开发版加载器**. Enable only one edition. Vite and [vite-plugin-monkey](https://vite-plugin-monkey.pages.dev/) build a small installer. The development loader requests the latest client from the configured service when the page is active and dictation is enabled. It also runs on the microphone page for setup. Vite sends a revision when a source file changes. The manager compiles the replacement before disposing the previous client, listeners and UI. Active targets update in place. Background tabs apply pending updates on activation. No target page reload is needed. Reinstall the small loader for changes to its own bootstrap or manager permissions.
 
-Optional personal terms belong in a local `.run/personal-words.json` array of strings. Only a trusted private development dashboard should receive this file's content. Keep the Vite server on loopback. Only the dashboard service should be proxied.
+The dashboard never loads a personal dictionary from the server. The native recognizer receives the selected hints for recognition. Only counts and token usage return to the destination. Keep the Vite server on loopback.
 
 The loader executes downloaded JavaScript with userscript privileges. Use it only with a service you control. The regular userscript runs the installed client without that extra code fetch. Both editions request an isolated manager environment. Browser or manager restrictions may block the development loader.
 

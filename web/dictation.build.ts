@@ -44,6 +44,8 @@ for (const input of [
   "lib/fbank.ts", "lib/onnx-meta.ts", "lib/backoff.ts", "lib/mic-vad.ts",
 ]) watchFiles.set(normalize(join(web, "src", input)), "browser/worker.js");
 
+watchFiles.set(normalize(join(root, "browser/qwen.js")), "browser/worker.js");
+
 function devDashboard() {
   const html = inject(dashboard(), "<html ", '<html data-dev="true" ');
   // Our middleware returns raw HTML before Vite can transform it.
@@ -71,6 +73,7 @@ function devLoader(hub: string) {
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        GM_deleteValue
+// @grant        window.close
 // @grant        GM_openInTab
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
@@ -107,6 +110,7 @@ function installer(hub: string) {
 async function worker() {
   const result = await build({
     entryPoints: [join(root, "browser/worker.js")],
+    nodePaths: [join(web, "node_modules")],
     bundle: true,
     platform: "browser",
     format: "esm",
@@ -120,8 +124,12 @@ async function worker() {
 
 // Production and preview share this allowlist. Only the loopback development
 // middleware can add the hot module and privileged development installer.
-const assets: Record<string, (hub: string) => string | Promise<string>> = {
+const assets: Record<string, (hub: string) => string | Buffer | Promise<string>> = {
   "index.html": dashboard,
+  "manifest.webmanifest": () => source("public/manifest.webmanifest"),
+  "install.js": () => source("public/install.js"),
+  "icon-192.png": () => readFileSync(join(root, "public/icon-192.png")),
+  "icon-512.png": () => readFileSync(join(root, "public/icon-512.png")),
   "app.js": () => source("public/app.js"),
   "polish.js": () => source("public/polish.js"),
   "meter.js": () => source("public/meter.js"),
@@ -162,13 +170,16 @@ function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
     }
     const hub = `${secure ? "https" : "http"}://${host}/dictation`;
     try {
-      let body: string;
+      let body: string | Buffer;
       if (preview) body = readFileSync(join(out, file), "utf8").replaceAll(production, hub);
       else if (devLoaderRequest) body = devLoader(hub);
       else if (file === "index.html") body = devDashboard();
       else body = await assets[file](hub);
-      const mime = file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
-      res.writeHead(200, { "Content-Type": mime + "; charset=utf-8", "Cache-Control": "no-store" });
+      const mime = file.endsWith(".png") ? "image/png" :
+        file.endsWith(".webmanifest") ? "application/manifest+json" :
+        file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
+      const contentType = typeof body === "string" ? mime + "; charset=utf-8" : mime;
+      res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "no-store" });
       res.end(req.method === "HEAD" ? undefined : body);
     } catch (error) {
       next(error);

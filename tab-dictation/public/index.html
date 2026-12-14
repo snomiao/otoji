@@ -6,7 +6,10 @@
   <meta name="theme-color" content="#f5f6f1">
   <title>随页听写 · Tab Dictation</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='10' fill='%23122f2b'/%3E%3Cpath d='M7 14v4m6-10v16m6-13v10m6-7v4' stroke='%23bbf6c3' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
+  <script defer src="./install.js"></script>
   <script defer src="./polish.js"></script>
   <script defer src="./app.js"></script>
 </head>
@@ -16,12 +19,29 @@
     <span class="local">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg>
       仅在本机识别
+      <button type="button" id="install-app" hidden>安装应用</button>
     </span>
   </header>
+  <dialog id="install-help" aria-labelledby="install-title" data-no-dictation>
+    <h2 id="install-title">安装随页听写</h2>
+    <p>在 Chrome 或 Edge 的浏览器菜单中，选择“安装应用”或“将网页安装为应用”。</p>
+    <p>在 iPhone 或 iPad 上，用 Safari 打开此页，轻点“分享”，再选择“添加到主屏幕”。</p>
+    <p>安装后仍需连接服务。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
+    <form method="dialog"><button type="submit" autofocus>知道了</button></form>
+  </dialog>
   <main>
     <div class="intro">
       <h1>常驻麦克风</h1>
       <p id="intro">保持此页打开，在其他网页点入输入框即可说话。</p>
+      <div id="asr-picker" hidden>
+        <label for="asr-model">识别模型</label>
+        <select id="asr-model" data-no-dictation aria-describedby="asr-note">
+          <option value="auto">自动 · 优先 Qwen3-ASR</option>
+          <option value="qwen">Qwen3-ASR 0.6B</option>
+          <option value="lite">SenseVoice Small</option>
+        </select>
+        <span id="asr-note" aria-live="polite"></span>
+      </div>
     </div>
     <div class="layout">
       <section class="panel" aria-labelledby="state">
@@ -81,15 +101,15 @@
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
         <p id="scope-info"></p>
       </div>
-      <p class="hint" id="budget">自定义词优先，合计最多 128 个词、1024 个字符。Qwen3 还会为语音和输出预留空间。点听写标记可查看实际采用的词表和用量。</p>
+      <p class="hint" id="budget">自定义词优先，合计最多 128 个词、1024 个字符。Qwen3 还会为语音和输出预留空间。点听写标记可查看网页候选词和用量。</p>
     </section>
     <section id="polish-settings" data-no-dictation></section>
     <section class="try send-settings" data-no-dictation>
       <div class="line"><h2>锁定聊天框</h2><span id="send-state" role="status">自动发送已关闭</span></div>
-      <p class="hint">在网页的空白聊天框中按 <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 锁定。Windows 和 Linux 用 Ctrl 代替 ⌘。每句定稿润色后会短暂预览，再点击发送。</p>
-      <p class="hint">按 <kbd>Esc</kbd> 或再按一次快捷键取消。切页、失焦、连接中断、手动编辑或润稿失败会解除锁定。只支持有明确发送按钮的聊天框。</p>
+      <p class="hint">双击空白输入框即可锁定。也可在空白聊天框中按 <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 锁定。Windows 和 Linux 用 Ctrl 代替 ⌘。每句定稿润色后会短暂预览，再点击发送。</p>
+      <p class="hint">按 <kbd>Esc</kbd> 或再按一次快捷键取消。切到其他页仍投递到锁定框，听写标记会显示目标页标题。手动修改目标、离开原网址或连接中断会解锁。</p>
       <label class="switch"><input id="local-polish" type="checkbox" autocomplete="off">未开启 DeepSeek 时允许本机整理标点和空格，锁定后逐句发送</label>
-      <p class="hint" id="send-hint">需要先开启 DeepSeek，或勾选上方的本机整理。开启 DeepSeek 后，发送只使用成功返回的润稿。</p>
+      <p class="hint" id="send-hint">默认只写入。逐句发送需要明确的发送按钮，并开启 DeepSeek 或勾选本机整理。开启 DeepSeek 后，发送只使用成功返回的润稿。</p>
     </section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>

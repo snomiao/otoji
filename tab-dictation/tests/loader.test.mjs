@@ -275,7 +275,7 @@ test('only the exact trusted hub bridges dev events, and only relevant filenames
   assert.equal(fixture({url:base + '/', dev:false}).sockets.length, 0)
 })
 
-test('native hub replays personal terms locally, forwards only revisions, and ignores a closed socket', () => {
+test('native hub ignores legacy personal terms, forwards only revisions, and ignores a closed socket', () => {
   const h = fixture({url:base + '/', state:null})
   const terms = []
   h.document.addEventListener('tab-dictation:personal', event => terms.push(JSON.parse(event.detail)))
@@ -288,18 +288,18 @@ test('native hub replays personal terms locally, forwards only revisions, and ig
   socket.receive({initial:true, revision:'0', files:['loader.js'], personal:['ExampleTerm']})
   assert.equal(h.values.has(REV), false)
   h.document.dispatchEvent(new Event('tab-dictation:ready'))
-  assert.deepEqual(terms, [['ExampleTerm'],['ExampleTerm']])
+  assert.deepEqual(terms, [])
   h.scripts()[0].finish(program('hub'))
   socket.receive({revision:'1234', files:['common-words.bloom'], personal:['ExampleTerm']})
   assert.equal(h.values.get(REV), '1234')
   assert.equal(h.scripts().length, 2)
-  assert.equal(terms.length, 2)
+  assert.equal(terms.length, 0)
   assert.ok(!JSON.stringify([...h.values]).includes('ExampleTerm'))
   h.window.dispatchEvent(new Event('pagehide'))
   assert.equal(socket.closed, true)
   socket.receive({revision:'1235', files:['loader.js'], personal:['Late']})
   assert.equal(h.values.get(REV), '1234')
-  assert.equal(terms.length, 2)
+  assert.equal(terms.length, 0)
   h.fire(2500)
   assert.equal(h.sockets.length, 1)
   h.window.dispatchEvent(new Event('pageshow'))

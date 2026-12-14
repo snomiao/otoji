@@ -86,7 +86,7 @@
         !['local','cloud'].includes(mode) || typeof raw !== 'string') return
     const safe = !!(localPolish(raw) && localPolish(text))
     document.dispatchEvent(new CustomEvent('tab-dictation:candidate', {detail:JSON.stringify({
-      target, tab, page, index, mode, raw:safe ? raw : '', text:safe ? text : ''
+      target, tab, page, index, mode, rewrite:mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
     })}))
   }
 
@@ -183,6 +183,7 @@
       set(view.status, statuses[entry.reason])
       const phase = entry.done ? '已定稿' : entry.stopped ? '已停止' : '识别中'
       set(view.version, phase + (entry.version > 1 ? ' · 第 ' + entry.version + ' 版' : ''))
+      view.address.title = [entry.destination, view.version.textContent, '第 ' + entry.number + ' 段'].join(' · ')
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
       count += entry.sentences.length - view.rows.length
@@ -265,7 +266,7 @@
       if (!ack || !Number.isSafeInteger(ack.index) || ack.index < 0) return
       const entry = history.entries.get(history.session + '/' + ack.target)
       if (!entry || !entry.sentences[ack.index]) return
-      const messages = {preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
+      const messages = {rewritten:'已回写，未发送', skipped:'未回写，保留建议', preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
         interrupted:'焦点确认中断，已取消自动发送',
         stopped:'自动发送已取消', stalled:'发送后输入框未清空，已暂停且不会重试'}
       if (!Object.hasOwn(messages,ack.result)) return
@@ -273,6 +274,7 @@
       const extra = ack.mode === 'local' && ['clicked','stalled'].includes(ack.result)
         ? ' · ' + localPolish(entry.sentences[ack.index]) : ''
       entry.dispatch.set(ack.index,messages[ack.result]+extra)
+      polish?.receipt?.(entry.key,ack.index,messages[ack.result])
       render(entry)
     })
     listen(box, 'scroll', () => {
@@ -342,6 +344,34 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const picker = $('asr-model')
+    const pref = inBrowser ? 'otoji.asr.browser' : 'otoji.asr.native'
+    let choice = history.asrChoice || 'auto'
+    if (!history.asrChoice) {
+      try {
+        const saved = localStorage.getItem(pref)
+        if (['auto','qwen','lite'].includes(saved)) choice = saved
+      } catch { /* private browsing */ }
+    }
+    function updatePicker() {
+      if (!picker) return
+      picker.value = choice
+      const estimate = choice === 'lite' ? '228 MiB' : inBrowser ? '595 MiB' : '1.15 GiB'
+      const hint = current && choice !== current.choice ? '下次开启生效。' : ''
+      $('asr-note').textContent = hint + '开启时自动下载缺少的文件，首次约 ' + estimate + '。' +
+        (choice === 'auto' ? '不可用时改用 SenseVoice。' : '')
+      if (!current && !$('asr-picker').hidden) {
+        $('model').textContent = choice === 'lite' ? 'SenseVoice Small'
+          : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
+        $('vocabulary').hidden = !inBrowser && choice === 'lite'
+      }
+    }
+    if (picker) listen(picker, 'change', () => {
+      if (!['auto','qwen','lite'].includes(picker.value)) return
+      history.asrChoice = choice = picker.value
+      try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
+      updatePicker()
+    })
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
       state:history.polish,
@@ -366,9 +396,9 @@
     if (local) listen(local,'change',() => { if (current?.key) announce(current.key) })
     const sendState = $('send-state')
     if (sendState) listen(document,'tab-dictation:lock-status', event => {
-      const locked = !!current?.key && ['cloud','local'].includes(event.detail)
+      const locked = !!current?.key && ['cloud','local','draft'].includes(event.detail)
       sendState.dataset.locked = String(locked)
-      sendState.textContent = locked ? (event.detail === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送' : '自动发送已关闭'
+      sendState.textContent = locked && event.detail === 'draft' ? '已锁定 · 仅写入' : locked ? (event.detail === 'cloud' ? 'DeepSeek' : '本机整理') + ' · 已锁定，逐句发送' : '自动发送已关闭'
     })
 
     function announce(key, old = '') {
@@ -403,32 +433,6 @@
       }
     }
 
-    function loadPersonal(event) {
-      if (document.documentElement.dataset.tabDictationDev !== '1') return
-      let list
-      try { list = JSON.parse(event.detail) } catch { return }
-      if (!Array.isArray(list)) return
-      const field = $('words')
-      const names = field.value.split(inputs).map(term => term.trim()).filter(validTerm)
-      const seen = new Set(names.map(term => term.toLowerCase()))
-      let value = field.value
-      for (const item of list.slice(0, 128)) {
-        if (seen.size >= 128) break
-        const term = typeof item === 'string' ? item.trim() : ''
-        if (!validTerm(term) || seen.has(term.toLowerCase())) continue
-        const next = value + (value.trim() && !/[\n,，、;；]\s*$/.test(value) ? ',' : '') + term
-        if (next.length > 1024) continue
-        value = next
-        seen.add(term.toLowerCase())
-      }
-      if (value === field.value) return
-      const {selectionStart, selectionEnd, selectionDirection} = field
-      field.value = value
-      field.setSelectionRange(selectionStart, selectionEnd, selectionDirection)
-      preferences()
-    }
-
-    listen(document, 'tab-dictation:personal', loadPersonal)
     listen($('words'), 'input', preferences)
     listen($('context'), 'change', preferences)
     listen($('scope'), 'change', preferences)
@@ -467,6 +471,7 @@
       const s = current
       if (!s) return
       current = null
+      document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
@@ -503,7 +508,8 @@
       $('echo').textContent = '回声消除待检测'
       setMode(reason ? 'error' : 'off', reason ? '听写已停止' : '麦克风已关闭',
         reason || '再次开启后，切换到任意网页的输入框。')
-      if (keep) return {stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
+      updatePicker()
+      if (keep) return {choice:s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
     }
 
     function protect(s, track, fail) {
@@ -542,13 +548,33 @@
         : mode === false ? '回声消除未开启' : '设备未报告回声消除'
     }
 
+    function claim(signal) {
+      return new Promise(resolve => {
+        const finish = ok => {
+          clearTimeout(timer)
+          document.removeEventListener('tab-dictation:released',released)
+          signal.removeEventListener('abort',cancel)
+          resolve(ok)
+        }
+        const released = () => finish(true)
+        const cancel = () => finish(false)
+        const timer = setTimeout(cancel,5500)
+        document.addEventListener('tab-dictation:released',released)
+        signal.addEventListener('abort',cancel)
+        if (document.dispatchEvent(new Event('tab-dictation:claim',{cancelable:true}))) finish(true)
+        else setMode('starting','正在接管麦克风','等待同一浏览器配置中的旧标签页释放麦克风。')
+      })
+    }
+
     async function start(resume) {
       if (current || !scriptReady() || ui.signal.aborted) {
         releaseStream(resume)
         return
       }
       const s = current = { key:'', ws:null, abort:new AbortController(),
+        choice:resume?.choice || choice,
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
+      updatePicker()
       setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
       const fail = message => { if (current === s) stop(message) }
       try {
@@ -556,7 +582,12 @@
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
           if (current !== s) return
-        } else if (navigator.locks) {
+        } else {
+          const available = await claim(s.abort.signal)
+          if (s !== current) return
+          if (!available) return fail('旧标签页未响应，请确认它仍能运行用户脚本后重试。')
+        }
+        if (!resume && navigator.locks) {
           // Both editions served on the same origin share one microphone.
           const acquired = await new Promise((resolve, reject) => {
             navigator.locks.request('tab-dictation.microphone', {ifAvailable:true}, lock => {
@@ -565,7 +596,7 @@
             }).catch(reject)
           })
           if (s !== current) return
-          if (!acquired) return fail('另一常驻页正在听写，请先关闭那里的麦克风。')
+          if (!acquired) return fail('此浏览器配置中已有常驻页正在听写。请切回该页面，或使用其他浏览器配置。')
         }
         const ctx = s.ctx = new AudioContext({ latencyHint: 'interactive' })
         if (inBrowser) {
@@ -574,15 +605,19 @@
             setMode('starting', '正在准备浏览器模型', detail)
             $('action').textContent = '取消准备'
           }
-          progress('首次使用约需下载 228 MiB，准备完成后再请求麦克风权限。')
+          progress(s.choice === 'lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
-            const prepared = await engine.prepare(progress, s.abort.signal)
+            const prepared = await engine.prepare(progress, s.abort.signal, s.choice)
             if (s !== current) { prepared.close(); return }
             s.engine = prepared
+            $('model').textContent = prepared.model === 'qwen'
+              ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
-            return fail('浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
+            return fail(s.choice === 'qwen'
+              ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'
+              : '浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
           }
           setMode('starting', '正在开启麦克风', '请允许此页面使用麦克风。')
         }
@@ -603,20 +638,31 @@
         const echo = await checkEcho(track)
         if (s !== current) return
         $('echo').textContent = echo
-        const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(wsUrl)
+        const endpoint = new URL(wsUrl)
+        if (!inBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
+        const ws = s.ws = inBrowser ? s.engine.connect() : new WebSocket(endpoint)
         s.timeout = setTimeout(() => fail('连接超时，请确认本机服务正在运行。'), 6000)
         ws.onclose = ws.onerror = () => fail(inBrowser ? '浏览器识别已停止，请重新开启。' :
-          '连接已关闭。请检查本机服务，或确认没有其他常驻页正在听写。')
+          '听写连接已关闭。请检查网络和听写服务，然后重新开启麦克风。')
         ws.onmessage = e => {
           if (s !== current) return
           const msg = JSON.parse(e.data)
           if (!inBrowser && msg.type === 'loading' && !s.key) {
             clearTimeout(s.timeout)
             s.timeout = setTimeout(() => fail('本机识别模型加载超时，请检查服务与可用内存。'), 120000)
-            setMode('starting', '正在加载本机识别模型', '首次启动可能需要一段时间。')
+            setMode('starting', '正在加载本机识别模型', msg.model
+              ? '正在检查并下载缺少的模型文件 · ' + (msg.model === 'lite' ? 'SenseVoice' : 'Qwen3-ASR + SenseVoice')
+              : '首次启动可能需要一段时间。')
             return
           }
+          if (!inBrowser && msg.type === 'model-error') {
+            return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
+          }
           if (msg.type === 'log') {
+            if (s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+              document.dispatchEvent(new CustomEvent('tab-dictation:final', {
+                detail:JSON.stringify({target:msg.target, version:msg.version})
+              }))
             if (s.key) journal?.record(msg)
             return
           }
@@ -673,9 +719,14 @@
             s.source.connect(node)
             node.connect(ctx.destination)
             s.vocabulary = !!msg.vocabulary
+            if (!inBrowser) {
+              $('vocabulary').hidden = !s.vocabulary
+              $('model').textContent = s.vocabulary ? 'SenseVoice + Qwen3-ASR 0.6B' : 'SenseVoice Small'
+            }
             if (s.vocabulary) preferences()
             heartbeat()
             s.keepAlive = setInterval(heartbeat, 5000)
+            if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
             setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
           } catch { fail('无法启动音频处理，请检查浏览器权限。') }
         }
@@ -697,10 +748,11 @@
     listen(document, 'tab-dictation:stop', () => stop())
     reflectInstallation()
     if (inBrowser) {
-      $('model').textContent = 'SenseVoice Small · 浏览器本地识别'
-      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。首次开启下载约 228 MiB，录音留在浏览器。'
+      if (picker) $('asr-picker').hidden = false
+      updatePicker()
+      $('intro').textContent = '保持此页打开，在其他网页点入输入框即可说话。录音留在浏览器。'
       $('vocabulary').hidden = false
-      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看实际采用的词表。'
+      $('budget').textContent = '热词用于校正专名的大小写与断词。自定义词优先，合计最多 128 个词、1024 个字符。点听写标记可查看网页候选词。'
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}
@@ -708,10 +760,16 @@
         const devReady = health.loader ?? await fetch(asset('tab-dictation.dev.user.js'), options)
           .then(r => r.ok).catch(() => false)
         if (ui.signal.aborted) return
-        $('model').textContent = health.model
-        $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
+        if (!current) {
+          $('model').textContent = health.model
+          $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
+        }
+        if (health.modelSelection && picker) {
+          $('asr-picker').hidden = false
+          updatePicker()
+        }
         $('dev').hidden = $('edition').hidden = !devReady
-        if (health.active && !current) setMode('off', '另一页面已开启麦克风', '请使用之前的常驻页，或先在那一页关闭听写。')
+        if (!health.multiSession && health.active && !current) setMode('off', '另一页面已开启麦克风', '点击开启即可接管同一浏览器配置中的麦克风。')
       }).catch(() => { if (!ui.signal.aborted) $('model').textContent = '本机服务未连接' })
     }
 
@@ -721,6 +779,7 @@
       bars.forEach(el => el.remove())
       return next
     }))
+    document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
   }

@@ -51,7 +51,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -107,8 +107,9 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
   class Socket extends EventTarget {
     static OPEN = 1
     static CLOSED = 3
-    constructor() {
+    constructor(url) {
       super()
+      this.url = url?.href
       this.readyState = 1
       this.sent = []
       state.sockets.push(this)
@@ -141,9 +142,10 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     connect() {}
     disconnect() { this.disconnected = true }
   }
-  const engine = () => ({prepare:async (_progress, signal) => {
+  const engine = () => ({prepare:async (_progress, signal, mode) => {
+    state.requestedModel = mode
     signal.addEventListener('abort', () => {state.workerAborted = true})
-    return {connect:() => new Socket(), close:() => {state.workerClosed = true}}
+    return {model:mode, connect:() => new Socket(), close:() => {state.workerClosed = true}}
   }})
   let timer = 0
   const remember = (fn, delay) => {
@@ -161,7 +163,7 @@ function fixture({dev = true, loader = false, browser = false, deferMedia = fals
     AbortController, performance, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
-      return {ok:true, json:async () => ({active:false, vocabulary:true, loader:true}),
+      return {ok:true, json:async () => ({active:multiSession, multiSession, vocabulary:true, loader:true, modelSelection:true}),
         text:async () => page}
     }
   })
@@ -232,7 +234,7 @@ test('production ignores updates and personal words, even with arbitrary URL pay
   assert.equal(h.ready, 1)
 })
 
-test('personal terms require the loader and append without losing the manual draft or caret', async () => {
+test('private terms cannot be injected by a legacy loader', async () => {
   const h = fixture({browser:true})
   const field = h.field('words')
   assert.equal(h.field('dev').hidden, false)
@@ -243,14 +245,9 @@ test('personal terms require the loader and append without losing the manual dra
   assert.equal(field.value, 'Manual, Cardamom')
   h.document.documentElement.dataset.tabDictationDev = '1'
   h.emit('personal', ['NewName','manual','newname','<bad>',null,'山茶花'])
-  assert.equal(field.value, 'Manual, Cardamom,NewName,山茶花')
+  assert.equal(field.value, 'Manual, Cardamom')
   assert.deepEqual([field.selectionStart,field.selectionEnd,field.selectionDirection],[2,6,'backward'])
-  h.emit('personal', Array.from({length:150}, (_,i) => 'LongName' + i))
-  assert.ok(field.value.length > 256 && field.value.length <= 1024)
-  assert.ok(field.value.split(',').length > 48 && field.value.split(',').length <= 128)
-  field.value = ''
-  h.emit('personal', Array.from({length:150}, (_,i) => 'T' + i))
-  assert.equal(field.value.split(',').length,128)
+
 })
 
 test('stylesheet swaps without detaching the current track or accepting other filenames', async () => {
@@ -397,6 +394,59 @@ test('browser worker reload closes the old engine and preserves one microphone',
   assert.equal(h.timers.size, 0)
 })
 
+function choose(h, mode) {
+  const selector = h.field('asr-model')
+  selector.value = mode
+  selector.dispatchEvent(new Event('change'))
+}
+
+test('browser selection waits for start, survives HMR, then switches on the next recording', async () => {
+  const h = fixture({browser:true})
+  assert.equal(h.field('asr-picker').hidden, false)
+  choose(h, 'lite')
+  assert.equal(h.requestedModel, undefined)
+  await h.start()
+  assert.equal(h.requestedModel, 'lite')
+  choose(h, 'qwen')
+  assert.equal(h.requestedModel, 'lite')
+  assert.match(h.field('asr-note').textContent, /下次开启生效/)
+  assert.equal(h.sockets.length, 1)
+  h.update('asr', 'public/index.html')
+  await flush()
+  assert.equal(h.field('asr-model').value, 'qwen')
+  assert.equal(h.requestedModel, 'lite')
+  h.sockets.at(-1).message('ready')
+  h.emit('stop')
+  await h.start()
+  assert.equal(h.requestedModel, 'qwen')
+})
+
+test('native model choice is sent only on a new connection', async () => {
+  const h = fixture()
+  await flush()
+  assert.equal(h.field('asr-picker').hidden, false)
+  choose(h,'lite')
+  await h.start()
+  assert.match(h.sockets[0].url, /live\?model=lite$/)
+  choose(h,'qwen')
+  assert.equal(h.sockets.length, 1)
+  h.emit('stop')
+  await h.start()
+  assert.match(h.sockets[1].url, /live\?model=qwen$/)
+})
+
+test('only a complete log revision signals the terminal and carries no transcript', async () => {
+  const h = fixture()
+  const signals = []
+  h.document.addEventListener('tab-dictation:final', e => signals.push(JSON.parse(e.detail)))
+  await h.start()
+  const socket = h.sockets[0]
+  socket.log({sentences:['first','second'],finalized:1})
+  assert.deepEqual(signals, [])
+  socket.log({sentences:['first','second'],finalized:2,version:2})
+  assert.deepEqual(signals, [{target:'A',version:2}])
+})
+
 test('lazy native service receives a two-minute startup budget until ready', async () => {
   const h = fixture()
   h.field('toggle').click()
@@ -533,4 +583,87 @@ test('log history and polish state survive hot updates with distinct keys after 
   assert.equal(list.childNodes.length, 0)
   h.emit('stop')
   assert.equal(after.stopped, true)
+})
+
+test('an active microphone in another profile does not block a new session', async () => {
+  const h = fixture({multiSession:true})
+  await flush()
+  assert.doesNotMatch(h.field('state').textContent || '', /另一页面/)
+  assert.equal(h.field('toggle').disabled, false)
+  await h.start()
+  assert.equal(h.sockets.length, 1)
+  assert.equal(h.field('action').textContent, '关闭麦克风')
+})
+
+const managerCode = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+const handoffCode = managerCode.slice(managerCode.indexOf('  function handoff()'),
+  managerCode.indexOf('  if (local) {\n    const noteOwner')) + '\nhandoff()'
+
+function profile() {
+  const storage = new Map(), handlers = new Map()
+  const write = (name,value) => {
+    const old = storage.get(name)
+    storage.set(name,value)
+    for (const fn of handlers.get(name) || []) queueMicrotask(() => fn(name,old,value))
+  }
+  return () => {
+    const h = fixture({multiSession:true})
+    const context = createContext({
+      document:h.document,window:{close(){h.closed=true}},hot:null,Event,
+      location:{origin:'https://test.invalid',pathname:'/'},HUB:'https://test.invalid',
+      now:Date.now,id:()=>crypto.randomUUID().replaceAll('-',''),STATE:'live',
+      GM_getValue:name=>storage.get(name),GM_setValue:write,
+      GM_addValueChangeListener(name,fn) {
+        if (!handlers.has(name)) handlers.set(name,[])
+        handlers.get(name).push(fn)
+      },
+      on:(node,...args)=>node.addEventListener(...args),setTimeout:fn=>queueMicrotask(fn)
+    })
+    const note = runInContext(handoffCode,context)
+    h.document.addEventListener('tab-dictation:state',event=>{
+      const state = JSON.parse(event.detail)
+      note(state)
+      write('live',state)
+    })
+    return h
+  }
+}
+
+test('trusted same-profile handoff stops only the owner and closes it only on successor ready', async () => {
+  const open = profile()
+  const old = open(), next = open(), bystander = open(), independent = profile()()
+  await old.start()
+  await independent.start()
+  next.field('toggle').click(false)
+  await flush()
+  assert.equal(old.requests[0].readyState,'live')
+  next.field('toggle').click()
+  assert.equal(next.requests.length,0)
+  await flush()
+  assert.equal(old.requests[0].readyState,'ended')
+  assert.equal(old.sockets[0].readyState,3)
+  assert.equal(next.requests.length,1)
+  assert.ok(!old.closed)
+  next.sockets[0].message('ready')
+  await flush()
+  assert.ok(old.closed)
+  assert.ok(!bystander.closed && !independent.closed)
+  assert.equal(next.requests[0].readyState,'live')
+  assert.equal(independent.requests[0].readyState,'live')
+})
+
+test('failed handoff leaves the previous page available and a cancelled wait cannot reopen the mic', async () => {
+  const open = profile(), old = open(), next = open()
+  await old.start()
+  next.field('toggle').click()
+  await flush()
+  next.sockets[0].close()
+  await flush()
+  assert.ok(!old.closed)
+  await old.start()
+  next.field('toggle').click()
+  next.field('toggle').click()
+  await flush()
+  assert.equal(next.requests.length,1)
+  assert.ok(!old.closed)
 })

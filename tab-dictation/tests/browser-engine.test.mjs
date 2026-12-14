@@ -11,11 +11,11 @@ const engine = source('engine.js')
 const a = 'a'.repeat(32), b = 'b'.repeat(32)
 const words = terms => Buffer.from(JSON.stringify(terms)).toString('base64')
 
-function harness() {
+function harness(mode = 'auto') {
   const document = new EventTarget()
   document.baseURI = 'https://example.test/dictation/'
   const controller = new AbortController()
-  const events = [], tasks = [], progress = [], errors = []
+  const events = [], tasks = [], progress = [], errors = [], modes = []
   let worker, socket, now = 1000, counter = 0
   class Worker {
     constructor(url, options) {
@@ -26,7 +26,7 @@ function harness() {
     }
     postMessage(message, transfer = []) {
       assert.equal(this.terminated, false)
-      if (message.type === 'prepare') return
+      if (message.type === 'prepare') return modes.push(message.mode)
       assert.equal(message.type, 'decode')
       assert.equal(transfer[0], message.samples.buffer)
       tasks.push(structuredClone(message, {transfer}))
@@ -37,9 +37,9 @@ function harness() {
   const context = { document, Worker, URL, queueMicrotask, CustomEvent, DOMException,
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
-  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal)
+  const pending = context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
   return {
-    worker, tasks, pending, controller, events, progress, errors,
+    get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
     get socket() { return socket },
     get logs() { return events.filter(event => event.type === 'log') },
     polish(enabled) { socket.send(JSON.stringify({ type:'polish', enabled })) },
@@ -114,6 +114,8 @@ test('worker cancellation and startup errors reject before the microphone starts
   assert.ok(stopped.worker.terminated)
   const failed = harness()
   failed.worker.emit({ type:'error', message:'模型不可用' })
+  await new Promise(resolve => setImmediate(resolve))
+  failed.worker.emit({ type:'error', message:'模型不可用' })
   await assert.rejects(failed.pending, /模型不可用/)
   assert.ok(failed.worker.terminated)
 })
@@ -161,7 +163,8 @@ test('draft and delayed final preserve target, term spelling and revision number
   h.vocabulary(['Otoji', 'otoji', 'Kaka'], true)
   const view = h.query(a, 1000, 1000, false, 0, words(['NimbusZebra', 'kaka', '張凌嶸'])).body
   assert.equal(view.manual, 2)
-  assert.deepEqual(view.hotwords, ['Otoji', 'Kaka', 'NimbusZebra', '張凌嶸'])
+  assert.equal(view.hotwordCount, 4)
+  assert.ok(!('hotwords' in view))
   h.audio(1000, 23)
   h.query(a, 1000, 1460)
   assert.equal(h.tasks[0].final, false)
@@ -170,7 +173,7 @@ test('draft and delayed final preserve target, term spelling and revision number
   assert.equal(draft.text, 'Otoji')
   assert.equal(draft.version, 1)
   assert.equal(h.tasks[1].final, true)
-  assert.deepEqual(h.query(b, 1460, 1460).body.hotwords, ['Otoji', 'Kaka'])
+  assert.deepEqual(h.query(b, 1460, 1460).body.hotwordCount, 2)
   h.finish(1, 'o to ji 和張 凌 嶸 nimbuszebra Kakashi')
   const final = h.query(a, 1000, 1460, true, 1).body
   assert.equal(final.text, 'Otoji 和張凌嶸 NimbusZebra Kakashi')
@@ -183,22 +186,18 @@ test('page vocabulary follows the session setting and clears when disabled', asy
   const h = harness()
   await h.start()
   h.vocabulary(['OwnTerm'], false)
-  assert.deepEqual(h.query(a, 1000, 1000, false, 0, words(['PrivateTerm'])).body.hotwords, ['OwnTerm'])
+  assert.deepEqual(h.query(a, 1000, 1000, false, 0, words(['PrivateTerm'])).body.hotwordCount, 1)
   h.vocabulary(['OwnTerm'], true)
   const terms = Array.from({length:150}, (_, i) => 'Name' + i)
   const view = h.query(a, 1000, 1000, false, 0, words(['<bad>', '123', null, ...terms])).body
-  assert.equal(view.hotwords.length,128)
-  assert.equal(view.hotwords.at(-1),'Name126')
-  assert.ok(view.hotwords.join(',').length <= 1024)
+  assert.equal(view.hotwordCount,128)
   const long = Array.from({length:64}, (_,i)=>'LongSyntheticTerm' + i)
-  const restricted = h.query(a, 1000, 1000, false, 0, words(long)).body.hotwords
-  assert.ok(restricted.join(',').length > 980 && restricted.join(',').length <= 1024)
-  assert.ok(restricted.length < long.length)
-  assert.deepEqual(view.hotwords.slice(0, 3), ['OwnTerm', 'Name0', 'Name1'])
+  const restricted = h.query(a, 1000, 1000, false, 0, words(long)).body.hotwordCount
+  assert.ok(restricted > 48 && restricted < long.length)
   h.vocabulary([], false)
-  assert.deepEqual(h.query(a, 1000, 1000).body.hotwords, [])
+  assert.deepEqual(h.query(a, 1000, 1000).body.hotwordCount, 0)
   h.vocabulary([], true)
-  assert.deepEqual(h.query(a, 1000, 1000, false, 0, '!invalid').body.hotwords, [])
+  assert.deepEqual(h.query(a, 1000, 1000, false, 0, '!invalid').body.hotwordCount, 0)
 })
 
 test('stale heartbeat and invalid focus never claim the microphone-only interval', async () => {
@@ -291,6 +290,7 @@ test('only the microphone can enable polish and logs exclude private hints and u
   h.vocabulary(['PrivateAlias'], true)
   const headers = { 'X-TD-Site':'user@test.local/path?secret=1', 'X-TD-Field':'password',
     'X-TD-Tab':'invalid', 'X-TD-Page':identity['X-TD-Page'], 'X-TD-Polish':'true',
+    'X-TD-Hints':words(['VisibleTopic','privatealias','Other']),
     'X-TD-Context':words(['VisibleTopic','privatealias','<markup>','user@example.com','Case123',
       ...Array(11).fill(''), 'OutsideLimit']) }
   assert.equal(h.query(a, 1000, 1000, false, 0, undefined, headers).body.polish, false)
@@ -303,7 +303,9 @@ test('only the microphone can enable polish and logs exclude private hints and u
   assert.equal(active.polish, true)
   assert.ok(!('context' in active))
   assert.deepEqual(h.logs.at(-1).context, ['VisibleTopic'])
+  assert.deepEqual(h.logs.at(-1).homophones, ['VisibleTopic'])
   h.vocabulary(['PrivateAlias','visibletopic'], true)
+  assert.deepEqual(h.logs.at(-1).homophones, [])
   assert.deepEqual(h.logs.at(-1).context, [])
   h.vocabulary([], false)
   h.query(a, 1000, 1400, false, 1, undefined, headers)
@@ -488,7 +490,7 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   const self = { postMessage: message => sent.push(message) }
   let seen
   // Replace just the external provider import with a deterministic test double.
-  runInNewContext(source('worker.js').replace(/^import .*$/m, ''), {
+  runInNewContext(source('worker.js').replace(/^import .*$/gm, ''), {
     self,
     warmSenseVoice:async (_id, notify) => notify({stage:'ready'}),
     sttRecognize:async samples => {
@@ -507,4 +509,55 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   assert.ok(seen.subarray(0, 2560).every(x => x === 0))
   assert.ok(seen.subarray(-2560).every(x => x === 0))
   assert.ok(seen.subarray(2560, -2560).every(x => x === .25))
+})
+
+test('a failed WebGPU worker is terminated before using the lightweight recognizer', async () => {
+  const h = harness()
+  const first = h.worker
+  assert.deepEqual(h.modes, ['qwen'])
+  first.emit({ type:'error', message:'GPU unavailable' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(first.terminated)
+  assert.deepEqual(h.modes, ['qwen', 'lite'])
+  h.worker.emit({type:'ready'})
+  const ready = await h.pending
+  assert.equal(ready.model, 'lite')
+  ready.close()
+})
+
+test('explicit Qwen failure never silently starts another model', async () => {
+  const h = harness('qwen')
+  h.worker.emit({type:'error', message:'GPU unavailable'})
+  await assert.rejects(h.pending, /GPU unavailable/)
+  assert.deepEqual(h.modes, ['qwen'])
+  assert.equal(h.worker.terminated, true)
+})
+
+test('lightweight selection skips GPU setup and download', async () => {
+  const h = harness('lite')
+  assert.deepEqual(h.modes, ['lite'])
+  h.worker.emit({type:'ready'})
+  const ready = await h.pending
+  assert.equal(ready.model, 'lite')
+  ready.close()
+})
+
+test('Qwen byte-level BPE joins UTF-8 split between adjacent tokens', async () => {
+  const {detokenizer} = await import('../browser/qwen.js')
+  const decode = detokenizer({'ĠAlice':1, 'Ġä':2, '½ł':3, 'å¥½':4})
+  assert.equal(decode([1,2,3,4]), 'Alice 你好')
+})
+
+test('log-mel drops the final centered frame and clamps silent input', async () => {
+  const {logMel} = await import('../browser/qwen.js')
+  const filters = Array(128).fill(new Float32Array(201).fill(1))
+  const mel = logMel(new Float32Array(1600), filters)
+  assert.equal(mel.length, 128 * 10)
+  assert.ok(mel.every(n => n === -1.5))
+})
+
+test('Qwen rejects corrupted assets before creating a model session', async () => {
+  const context = { crypto:webcrypto, fetch:async () => new Response('corrupt') }
+  runInNewContext(source('qwen.js').replace(/^export /gm, ''), context)
+  await assert.rejects(context.asset('tokenizer.json'), /Invalid model checksum/)
 })

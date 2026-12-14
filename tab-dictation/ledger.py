@@ -34,6 +34,8 @@ class Entry:
     tab: str = ""
     field_type: str = ""
     page: str = ""
+    origin: str = ""
+    phonetic: tuple = ()
     context: tuple = ()
     reason: str = "waiting"
     written: int = 0
@@ -45,12 +47,14 @@ class Entry:
     @classmethod
     def read(cls, get):
         return cls(site=bounded_header(get, "Site", r"[a-zA-Z0-9.-]{1,253}"),
+                   origin=bounded_header(get, "Origin", r"https?://(?:[a-z0-9.-]{1,253}|\[[a-f0-9:]{2,45}\])(?::[0-9]{1,5})?"),
                    tab=bounded_header(get, "Tab", r"[a-f0-9]{16}"),
                    field_type=bounded_header(get, "Field", "input|textarea|rich"),
                    page=bounded_header(get, "Page", r"[a-f0-9]{32}"))
 
     def acknowledge(self, get, polish):
         if polish and self.page:
+            self.phonetic = hints(get("X-TD-Hints"))
             raw = get("X-TD-Context")
             if raw:
                 self.context = hints(raw)
@@ -86,13 +90,14 @@ class Entry:
         if not engine.live and not engine.jobs:
             self.finalized = len(engine.results)
         reason = "waiting" if self.reason == "written" and self.written < engine.version else self.reason
-        stamp = (engine.version, self.written, len(self.delivered), reason,
+        matches = tuple(w for w in self.phonetic if polish and w in self.context)
+        stamp = (matches, engine.version, self.written, len(self.delivered), reason,
                  engine.done, self.finalized, self.context if polish else ())
         if stamp == self.previous:
             return None
         self.previous = stamp
         return dict(type="log", target=key, start=target.start, version=engine.version,
                     text=engine.text, sentences=list(engine.results), delivered=self.delivered,
-                    tab=self.tab, site=self.site, field=self.field_type, page=self.page,
+                    tab=self.tab, site=self.site, origin=self.origin, homophones=list(matches), field=self.field_type, page=self.page,
                     context=list(self.context) if polish else [], reason=reason,
                     done=engine.done, finalized=self.finalized)

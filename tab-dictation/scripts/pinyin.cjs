@@ -1,0 +1,16 @@
+// Run from tab-dictation after installing pinyin-pro@3.29.5 under .run/bench.
+const fs = require('node:fs')
+const dir = '../.run/bench/node_modules/pinyin-pro'
+const {pinyin} = require(dir)
+if (require(dir + '/package.json').version !== '3.29.5') throw Error('Unexpected dictionary version')
+const groups = new Map()
+for (let code = 0x3400; code <= 0x9fff; code++) {
+  const c = String.fromCharCode(code)
+  const sound = pinyin(c,{toneType:'none'})
+  if (/^[a-zü]+$/.test(sound)) groups.set(sound,(groups.get(sound) || '') + c)
+}
+const source = fs.readFileSync('client.user.js','utf8')
+const license = fs.readFileSync(require.resolve(dir+'/LICENSE'),'utf8').trim().replace(/\r/g,'')
+const table = [...groups.values()].join('|')
+fs.writeFileSync('client.user.js',source.replace(/(?:  \/\* pinyin-pro data\n[^]*?\*\/\n)?  const syllables = '[^']*'/,
+  "  /* pinyin-pro data\n"+license+"\n  */\n  const syllables = '"+table+"'"))

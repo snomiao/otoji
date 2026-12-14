@@ -5,7 +5,7 @@ const client = base + '/tab-dictation.user.js'
 const state = 'tab-dictation.live.v1'
 const changes = 'tab-dictation.hmr.v1'
 const isHub = location.origin + location.pathname === base + '/'
-let requested = false, current, personal, socket, retry
+let requested = false, current, socket, retry
 let wanted = GM_getValue(changes, '') || 'initial'
 let applied = ''
 const data = {}
@@ -135,11 +135,6 @@ document.addEventListener('visibilitychange', load, true)
 if (!isHub) GM_registerMenuCommand('打开常驻页 · Dev', () => GM_openInTab(base + '/', {active:true}))
 
 if (isHub) {
-  const deliverTerms = () => {
-    if (personal?.length) document.dispatchEvent(new CustomEvent('tab-dictation:personal',
-      {detail:JSON.stringify(personal)}))
-  }
-  document.addEventListener('tab-dictation:ready', deliverTerms)
   document.addEventListener('tab-dictation:update', event => {
     let change
     try { change = JSON.parse(event.detail) } catch { return }
@@ -159,10 +154,6 @@ if (isHub) {
       let payload
       try { payload = JSON.parse(event.data) } catch { return }
       if (socket !== ws || !payload || typeof payload !== 'object') return
-      if (Array.isArray(payload.personal) && JSON.stringify(personal) !== JSON.stringify(payload.personal)) {
-        personal = payload.personal
-        deliverTerms()
-      }
       const {files, revision} = payload
       if (!Array.isArray(files) || !/^\d{1,24}$/.test(revision)) return
       if (!payload.initial || (applied && revision !== '0' && revision !== wanted))

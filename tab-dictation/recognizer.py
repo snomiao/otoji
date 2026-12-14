@@ -49,16 +49,24 @@ class Models:
         self.precise = None
         self.prompt = None
         if not fast_only and (q / "decoder.int8.onnx").is_file():
-            self.precise = so.OfflineRecognizer.from_qwen3_asr(
-                conv_frontend=str(q / "conv_frontend.onnx"),
-                encoder=str(q / "encoder.int8.onnx"), decoder=str(q / "decoder.int8.onnx"),
-                tokenizer=str(q / "tokenizer"), num_threads=threads, max_total_len=CONTEXT,
-                max_new_tokens=OUTPUT)
-            self.prompt = PromptBudget(q / "tokenizer" / "merges.txt")
+            self.enable_precise(root, threads)
         # A cancelled asyncio task cannot cancel a native inference in progress.
         # Dedicated single-worker pools keep each recognizer serialized even then.
         self.quick_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live")
         self.final_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="final")
+
+    def enable_precise(self, root, threads):
+        # The loader serializes upgrades. Publish only fully constructed
+        # components so a failed download cannot change a running session.
+        import sherpa_onnx as so
+        q = root / "qwen3-asr-0.6b"
+        prompt = PromptBudget(q / "tokenizer" / "merges.txt")
+        precise = so.OfflineRecognizer.from_qwen3_asr(
+            conv_frontend=str(q / "conv_frontend.onnx"),
+            encoder=str(q / "encoder.int8.onnx"), decoder=str(q / "decoder.int8.onnx"),
+            tokenizer=str(q / "tokenizer"), num_threads=threads, max_total_len=CONTEXT,
+            max_new_tokens=OUTPUT)
+        self.prompt, self.precise = prompt, precise
 
     def close(self):
         # Native calls in progress retain their own model references. Cancel

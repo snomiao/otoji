@@ -33,13 +33,16 @@ function samples(name) {
 
 const clips = process.argv.slice(2).map(samples)
 assert.equal(clips.length,2,'Pass two distinct 16 kHz mono PCM16 WAV files')
-const ort = resolve(process.env.ORT_DIR || '../web/node_modules/onnxruntime-web/dist')
-const model = resolve(process.env.SENSEVOICE_DIR || 'models/sense-voice')
+const qwen = !!process.env.QWEN_DIR
+const ort = resolve(process.env.ORT_DIR || (qwen ? '../web/node_modules/ort-qwen/dist' : '../web/node_modules/onnxruntime-web/dist'))
+const model = resolve(process.env.QWEN_DIR || process.env.SENSEVOICE_DIR || 'models/sense-voice')
 const site = await serveSite()
 const fixtures = createServer((req,res)=>{
   const name = basename(req.url)
   const runtime = /^ort-wasm-simd-threaded(?:\.\w+)?\.(mjs|wasm)$/.test(name)
-  if (!runtime && !['tokens.txt','model.int8.onnx'].includes(name)) return res.writeHead(404).end()
+  if (!runtime && !(qwen ? ['encoder.int4f16.onnx', 'decoder.gqa-q4f16.onnx', 'decoder_weights.q4f16.data',
+    'embed_tokens.int8.bin', 'embed_scales.f32.bin', 'tokenizer.json', 'prompt_config.json', 'mel_filters.json']
+    : ['tokens.txt','model.int8.onnx']).includes(name)) return res.writeHead(404).end()
   const file = resolve(runtime ? ort : model, name)
   const mime = name.endsWith('.mjs') ? 'text/javascript' :
     name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream'
@@ -52,7 +55,7 @@ await new Promise((ready,reject)=>fixtures.once('error',reject).listen(0,'127.0.
 fixtures.unref()
 const local = 'http://127.0.0.1:' + fixtures.address().port + '/'
 const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_PATH || chromium.executablePath(),
-  args:['--disable-gpu','--disable-background-networking']})
+  args:[qwen ? '--enable-gpu' : '--disable-gpu','--disable-background-networking']})
 try {
   const context = await browser.newContext()
   const page = await context.newPage()
@@ -71,7 +74,7 @@ try {
     return route.abort()
   })
   await page.goto(site.root)
-  const texts = await page.evaluate(async waves=>{
+  const texts = await page.evaluate(async ({waves,qwen})=>{
     const worker = new Worker('./worker.js', {type:'module'})
     const request = payload => new Promise((resolve, reject)=>{
       const timeout = setTimeout(()=>reject(new Error('Worker timed out')),120000)
@@ -85,7 +88,7 @@ try {
       worker.postMessage(payload)
     })
     try {
-      await request({type:'prepare'})
+      await request({type:'prepare',mode:qwen ? 'qwen' : 'lite'})
       const result = []
       for (const wave of waves) {
         const pcm = Uint8Array.from(atob(wave),c=>c.charCodeAt(0))
@@ -95,11 +98,11 @@ try {
       }
       return result
     } finally {worker.terminate()}
-  }, clips)
+  }, {waves:clips,qwen})
   assert.deepEqual(blocked,[])
   assert.ok(texts.every(Boolean))
   assert.notEqual(texts[0],texts[1])
-  console.log('Browser SenseVoice',texts)
+  console.log(qwen ? 'Browser Qwen3-ASR' : 'Browser SenseVoice',texts)
 } finally {
   await browser.close()
   fixtures.close()
