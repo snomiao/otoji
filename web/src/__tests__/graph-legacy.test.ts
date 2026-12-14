@@ -21,6 +21,13 @@ describe("old graph bookmarks", () => {
     expect(replacement("/#g=abc")).toBe("/graph/#g=abc");
     expect(replacement("/?local#g=abc")).toBe("/graph/?local#g=abc");
   });
+  it("rescues room links when a static host serves the microphone shell", () => {
+    expect(replacement("/graph/kru-dfmq-atg?tr=abc#k")).toBe("/graph/?tr=abc&joinPath=kru-dfmq-atg#k");
+    expect(replacement("/graph/kru-dfmq-atg/")).toBe("/graph/?joinPath=kru-dfmq-atg");
+    expect(replacement("/graph/?joinPath=kru-dfmq-atg")).toBeUndefined();
+    expect(replacement("/graph/legacy.js")).toBeUndefined();
+    expect(replacement("/graph/kru-dfmq-atg", "complete")).toBeUndefined();
+  });
   it("leaves the microphone, unrelated routes and loaded pages alone", () => {
     for (const path of ["/", "/?foo=local", "/editor/", "/dictation/", "/graph/?direct", "/blog/?mesh"]) {
       expect(replacement(path)).toBeUndefined();

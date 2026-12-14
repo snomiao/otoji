@@ -2,6 +2,6 @@
 /editor      /editor/           301
 /dictation   /dictation/        301
 /graph       /graph/            301
-/graph/*     /graph/index.html  200
+/graph/:room /graph/            200
 # Old top-level room links are canonicalized by graph/legacy.js on first load.
 /*           /index.html        200

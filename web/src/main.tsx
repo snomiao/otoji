@@ -12,6 +12,12 @@ if (import.meta.env.DEV) void import("./bench/zipformer-bench");
 
 const el = document.getElementById("root");
 const params = new URLSearchParams(location.search);
+const joinPath = params.get("joinPath");
+if (location.pathname === "/graph/" && joinPath && isRoomCode(joinPath)) {
+  params.delete("joinPath");
+  const search = params.toString();
+  history.replaceState(history.state, "", "/graph/" + joinPath + (search ? "?" + search : "") + location.hash);
+}
 const path = roomFromPath(location.pathname);
 
 let view: React.ReactNode;
