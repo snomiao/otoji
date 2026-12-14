@@ -332,10 +332,17 @@
       <div class="line">
         <div class="log-heading"><h2 id="log-title">笔记</h2><span id="log-count">0 句</span></div>
         <div class="note-actions">
+          <button type="button" id="notes-filter" popovertarget="notes-options" title="重复短句过滤">降噪</button>
           <button type="button" id="notes-mode" aria-pressed="false">详情</button>
           <button type="button" id="notes-copy">复制</button>
           <button type="button" id="log-clear" disabled>清空</button>
         </div>
+      </div>
+      <div id="notes-options" popover class="model-menu" data-no-dictation data-no-reading>
+        <label><input type="checkbox" id="notes-auto" checked autocomplete="off"> 自动过滤密集重复的短句</label>
+        <p>仅影响笔记。单独的简短回答保留，原始听写可在本次「详情」中查看。</p>
+        <button type="button" id="notes-clean" disabled>清理旧笔记</button>
+        <small>清理后可在笔记中按 Ctrl / ⌘ + Z 撤销。</small>
       </div>
       <p class="log-note">可直接编辑，悬停查看详情。<span id="notes-storage">笔记自动保存到此浏览器，清空时删除。</span></p>
       <textarea id="notes" aria-label="笔记" data-no-dictation data-no-reading autocomplete="off" spellcheck="false" placeholder="开始说话，或直接打字…"></textarea>
@@ -540,7 +547,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.28</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.29</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

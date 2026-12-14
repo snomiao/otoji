@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import * as Y from 'yjs'
-import {notebook} from '../notes.js'
+import {notebook,quietNotes} from '../notes.js'
 const words=(...values)=>values.map((text,i)=>({id:'id'+i,text}))
 test('manual correction and deletion survive late ASR versions; undo restores only user edits',()=>{
   const n=notebook()
@@ -36,4 +36,27 @@ test('independent CRDT edits merge without replay or a shared server',()=>{
   Y.applyUpdate(b,Y.encodeStateAsUpdate(a))
   assert.equal(left.body.toString(),'手稿。')
   assert.equal(right.body.toString(),left.body.toString())
+})
+
+test('mixed short ASR loops drop across snapshots and within a single sentence',()=>{
+  const {texts,count}=quietNotes(words('Yeah.','The.','Yeah.','嗯。','Yeah.','天气点样。','Yeah. Yeah. Okay. Yeah. 柳兔灯笼。','立即发送'))
+  assert.equal(texts.join(''),'天气点样。柳兔灯笼。立即发送')
+  assert.equal(count,9)
+  assert.deepEqual(quietNotes(words('Buzz.','Buzz.','Buzz.','Buzz.')).texts,['Buzz.','','',''])
+  assert.equal(quietNotes(words('Yeah yeah yeah yeah')).count,1)
+})
+test('short answers, numbers, commands, names, pauses and distinct sessions stay intact',()=>{
+  const items=words('Yeah.','Okay.','No.','No.','No.','No.','完毕','完毕','over','over','柳兔灯笼。','123.','嗯。')
+  assert.deepEqual(quietNotes(items).texts,items.map(x=>x.text))
+  assert.equal(quietNotes([0,1,2,3].map(i=>({text:'Yeah.',start:i*20000}))).count,0)
+  assert.equal(quietNotes([1,1,2,2].map(session=>({text:'Yeah.',session}))).count,0)
+})
+test('a hidden ASR revision can become speech and manual edits survive filtering',()=>{
+  const n=notebook()
+  n.revise(words('Yeah.','Yeah.'))
+  n.change(0,5,'Keep.')
+  n.revise(words(...quietNotes(words('Yeah.','Yeah.','Yeah.')).texts))
+  assert.equal(n.body.toString(),'Keep.')
+  n.revise(words('Yeah.','New.','Yeah.'))
+  assert.equal(n.body.toString(),'Keep.New.Yeah.')
 })

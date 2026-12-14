@@ -69,6 +69,63 @@ function diff(before,after,caret=after.length){
   return [a,b,after.slice(a,c)]
 }
 
+// Work only on the notebook projection. Keep source IDs even for empty
+// passages so a later ASR correction or disabling filtering restores order.
+const filler=/^(?:yeah|yea|yep|uh|um|umm|hmm|mm|oh|ah|the|okay|ok|and|嗯+|唔+|呃+|啊+|哦+|えー|あの)$/u
+const protectedWord=/^(?:no|yes|stop|help|send|over|cancel|otoji|好|是|不|对|對|停|发送|發送|完毕|完畢)$/u
+export function quietNotes(items){
+  const window=[]
+  let count=0,previous
+  function omit(p){
+    if(!p.omit){p.omit=true;count++}
+  }
+  const rows=items.map(item=>{
+    if(previous && (previous.session!==item.session || item.start-previous.start>15000))window.length=0
+    previous=item
+    return item.text.split(/(?<=[。！？.!?\n])(?=[^。！？.!?\n])/u).map(text=>{
+      const part={text}
+      const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
+      if(!key)return part
+      if(/^(?:yeah|uh|um|okay|the|嗯)(?:[\s,，]+(?:yeah|uh|um|okay|the|嗯)){3,}$/u.test(key)){
+        omit(part)
+        return part
+      }
+      part.key=key
+      part.filler=filler.test(key)
+      window.push(part)
+      if(window.length>10)window.shift()
+      // Three fillers in a tight burst, or an alternating loop among
+      // otherwise sparse speech. Do not blacklist an isolated answer.
+      if(part.filler){
+        let hits=0,repeats=0
+        for(let i=window.length-1;i>=0;i--){
+          const w=window[i]
+          if(w.filler)hits++
+          if(w.key===key)repeats++
+          const span=window.length-i
+          if((repeats>=3 && hits*2>span) || (hits>=4 && repeats>=2 && hits*3>=2*span)){
+            for(let j=i;j<window.length;j++)if(window[j].filler)omit(window[j])
+          }
+        }
+      }
+      // Unknown short loops retain the first occurrence. Protect names,
+      // numbers, confirmations and whole sentences from fuzzy deletion.
+      if(!part.filler && !protectedWord.test(key) && /^(?:[a-z]{1,6}|[\p{Script=Han}]{1,2})$/u.test(key)){
+        const same=window.filter(w=>w.key===key)
+        if(same.length>=4 && window.indexOf(same.at(-4))>=window.length-7)
+          for(const w of same.slice(-3))omit(w)
+      }
+      return part
+    })
+  })
+  const texts=rows.map((parts,i)=>{
+    if(!parts.some(p=>p.omit))return items[i].text
+    const kept=parts.filter(p=>!p.omit).map(p=>p.text).join('')
+    return parts[0].omit ? kept.trimStart() : kept
+  })
+  return {texts,count}
+}
+
 export function mount(history,listen,signal){
   const field=document.getElementById('notes')
   if(!field)return
@@ -99,6 +156,26 @@ export function mount(history,listen,signal){
   const mirror=document.getElementById('notes-mirror')
   const toggle=document.getElementById('notes-mode')
   const panel=field.closest('.log-panel')
+  const filter=document.getElementById('notes-filter')
+  const enabled=document.getElementById('notes-auto')
+  const clean=document.getElementById('notes-clean')
+  let old=history.notePrefix||''
+  let prior=quietNotes([{text:old}])
+  let last=[]
+  enabled.checked=history.quietNotes!==false
+  listen(enabled,'change',()=>{
+    history.quietNotes=enabled.checked
+    sync(last)
+  })
+  listen(clean,'click',()=>{
+    if(!prior.count || composing || !book.body.toString().startsWith(old))return
+    book.undo.stopCapturing()
+    book.change(0,old.length,prior.texts[0])
+    book.undo.stopCapturing()
+    document.getElementById('notes-options').hidePopover()
+    field.focus()
+    paint()
+  })
   const copy=document.getElementById('notes-copy')
   const labels=new Map()
   let composing=false,dirty=true,waiting
@@ -113,6 +190,8 @@ export function mount(history,listen,signal){
       field.scrollTop=pinned?field.scrollHeight:top
     }
     dirty=true
+    clean.disabled=!prior.count || !value.startsWith(old)
+    clean.textContent=clean.disabled?'旧笔记无待清理项':'清理旧笔记 · '+prior.count+' 处'
     copy.disabled=!value
     save(value)
   }
@@ -179,6 +258,7 @@ export function mount(history,listen,signal){
   function sync(entries){
     if(composing){waiting=entries;return}
     waiting=null
+    last=entries
     const items=[]
     let previous=history.notePrefix||''
     labels.clear()
@@ -186,17 +266,26 @@ export function mount(history,listen,signal){
       for(let i=0;i<entry.sentences.length;i++){
         const id=entry.key+'/'+i
         const raw=entry.sentences[i]
-        const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(raw)
         labels.set(id,entry.tip)
-        items.push({id,text:(gap?' ':'')+raw})
-        previous=raw
+        items.push({id,text:raw,start:entry.start,session:entry.session})
       }
+    }
+    if(enabled.checked){
+      const {texts,count}=quietNotes(items)
+      filter.textContent=count?'已滤 '+count:'降噪'
+      items.forEach((item,i)=>{item.text=texts[i]})
+    }else filter.textContent='降噪关'
+    for(const item of items){
+      if(!item.text)continue
+      const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(item.text)
+      if(gap)item.text=' '+item.text
+      previous=item.text
     }
     book.revise(items)
     paint()
   }
   mode()
   paint()
-  return {sync,clear(){waiting=null;history.notePrefix='';book.reset();labels.clear();mirror.replaceChildren();paint()}}
+  return {sync,clear(){waiting=null;history.notePrefix=old='';prior={count:0};book.reset();labels.clear();mirror.replaceChildren();sync([])}}
 }
 if(typeof window!=='undefined')window.otojiNotes={mount}

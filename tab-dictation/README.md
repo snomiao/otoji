@@ -84,6 +84,8 @@ For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to `serve
 
 ## Delivery journal
 
+The notebook automatically omits dense loops of short speech fragments. **降噪** restores the raw view when disabled and offers a separate, undoable cleanup of unchanged notes saved before this session. Original session details, speech routing and delivery are independent of this display filter. Only the visible notebook text persists after reload.
+
 After confirmed insertion, the client checks the last 512 characters for Mandarin homophones of observed 2–8 character words. The offline dictionary uses the primary reading without tones, so alternate readings can be missed. Matches get priority in the next vocabulary update. Only eligible visible matches can enter the cloud context. The generated syllable groups include the MIT notice from pinyin-pro. To regenerate, install pinyin-pro@3.29.5 in .run/bench and run node scripts/pinyin.cjs.
 
 Optional rewrite only replaces a unique recognized span in the original focused plain input when its draft and selection are unchanged. It never clicks send. Unsupported editors retain the suggestion in the journal.
