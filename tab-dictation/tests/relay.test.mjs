@@ -168,3 +168,48 @@ test('a lost manager change event recovers the encrypted reply from storage', {t
   assert.equal(store.events.size, 0)
   assert.equal(timers.size, 0)
 })
+
+test('receipt promotes visible homophones above top K without forwarding offscreen matches', async () => {
+  const slice = {key,polish:true,group:{},text:'查看元马和服物',length:0}
+  const state = {...env,active:slice,topK:2,scope:'page',useContext:true,now:Date.now,
+    pageWords:visible => [['原样',4],['另外',3],['源码',1],...(visible ? [] : [['服务',1]])]}
+  const api = runInNewContext(codec + '\n' + words + '\n;({updateWords,prioritize,homophones})',state)
+  await api.updateWords(slice)
+  const decode = raw => JSON.parse(Buffer.from(raw,'base64').toString())
+  assert.deepEqual(decode(slice.terms),['原样','另外'])
+  slice.length = slice.text.length
+  api.prioritize(slice)
+  assert.deepEqual(decode(slice.terms),['源码','服务'])
+  assert.deepEqual(decode(slice.publicTerms),['源码','原样'])
+  assert.deepEqual(plain(slice.hints),['源码'])
+  assert.deepEqual(plain(api.homophones('源码 元，马',['源码','园码'])),['园码'])
+  assert.deepEqual(plain(api.homophones('元，马',['源码'])),[])
+})
+
+test('rewrite updates a unique span, preserves subsequent drafts and rejects moved carets and edits', () => {
+  const el = {value:'a 元马',maxLength:-1}
+  const group = {slices:[],el,prefix:'a ',suffix:'',points:[4,4],expected:el.value}
+  const slice = {group,written:2,version:2,text:'元马',length:2}
+  group.slices.push(slice)
+  const state = {active:slice,value:el=>el.value,eligible:()=>true,deepFocus:()=>el,samePage:()=>true,
+    document:{hasFocus:()=>true},suspended:false,blocked:false,composing:false,rendering:false,
+    validUntil:100,now:()=>50,selection:()=>[4,4],space:()=>'',
+    replaceDraft(g,next){g.expected = el.value = next}}
+  const api = runInNewContext(section('  function displayed(', '  if (!local) GM_addValueChangeListener(REWRITE') +
+    '\n;({rewriteDraft,displayed})',state)
+  const apply = () => api.rewriteDraft(slice,{raw:'元马',text:'源码'})
+  el.value += '!'
+  assert.equal(apply(),false)
+  el.value = group.expected
+  group.points = [3,3]
+  assert.equal(apply(),false)
+  group.points = [4,4]
+  group.lock = {}
+  assert.equal(apply(),false)
+  group.lock = null
+  assert.equal(apply(),true)
+  assert.equal(el.value,'a 源码')
+  assert.equal(apply(),false)
+  slice.text += '展示'
+  assert.equal(api.displayed(slice),'源码展示')
+})

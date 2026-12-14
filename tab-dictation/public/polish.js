@@ -1,5 +1,5 @@
 // Optional Workers AI suggestions. The microphone page alone owns this module.
-// Keep credentials and history here. Only a matching locked editor receives
+// Keep credentials and history here. Only a matching editor receives
 // a suggestion, encrypted by the isolated manager before transport.
 (() => {
   'use strict'
@@ -71,9 +71,17 @@
     return '近 ' + turns + ' 轮 · ' + tokens + ' · 前缀命中估计 ' + plan.label
   }
 
-  // Each live document and SPA route has a random ID. A page is its own
-  // serialized queue, so a second sentence sees the first sentence's edit.
-  // Independent pages can complete out of order. Nothing survives a stop.
+  // Only canonical HTTP(S) origins share history. A legacy client keeps
+  // its document queue. Routing still requires the exact tab, page and field.
+  function sourceOf(msg) {
+    try {
+      const url = new URL(msg.origin)
+      if (['https:', 'http:'].includes(url.protocol) && url.origin === msg.origin &&
+          url.hostname === msg.site) return url.origin
+    } catch { /* no trusted origin */ }
+    return ''
+  }
+
   function conversations(endpoint, token, report, onPolish) {
     const pages = new Map()
     const seen = new Map()
@@ -85,7 +93,7 @@
     function complete(key,job,result) {
       if (!open) return
       const {target,tab,page,index,raw} = job
-      report(key,index,result)
+      report(key,index,{...result,trace:job.trace})
       // UI restoration and cancellation never pass through this completion path.
       // A page that hit the capacity limit may retry for display only.
       if (!open || !onPolish || typeof target !== 'string' || !target || !raw ||
@@ -103,7 +111,7 @@
         if (keep?.(job)) continue
         jobs.delete(controller)
         controller.abort()
-        if (open) report(key,job.index,{note:'已取消润稿，保留原句'})
+        if (open) report(key,job.index,{trace:job.trace,note:'已取消润稿，保留原句'})
       }
       if (!jobs.size) calls.delete(key)
     }
@@ -131,7 +139,9 @@
         history.shift()
         body = JSON.stringify({text, context, history})
       }
+      Object.assign(job.trace,{request:JSON.parse(body),sent:Date.now()})
       const finish = result => {
+        job.trace.elapsed = Date.now() - job.trace.sent
         if (open && calls.get(key)?.delete(controller)) complete(key,job,result)
       }
       const fail = () => finish({note:'润稿未完成，已保留原句'})
@@ -147,6 +157,7 @@
             'X-Session-Affinity':page.affinity}, body
         })
         if (!open || controller.signal.aborted) return
+        job.trace.status = response.status
         if (!response.ok) {
           const reason = response.status === 429 ? '请求较多，已保留原句' :
             response.status === 401 ? '服务口令无效' : '服务暂不可用，已保留原句'
@@ -180,8 +191,10 @@
       if (msg.reason !== 'written' || msg.text !== msg.delivered) return
       const offset = seen.get(key) || 0
       if (count <= offset) return
-      const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index]})
-      const name = tab + '/' + pageId
+      const origin = sourceOf(msg)
+      const name = origin || tab + '/' + pageId
+      const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index],
+        trace:{origin,queued:Date.now()}})
       let page = pages.get(name)
       if (!page) {
         if (pages.size >= 32) {
@@ -196,7 +209,7 @@
         }
         const affinity = Array.from(crypto.getRandomValues(new Uint8Array(16)),
           byte => byte.toString(16).padStart(2,'0')).join('')
-        page = {affinity,history:[],samples:[],completedAt:null,measured:false,pending:0,tail:Promise.resolve()}
+        page = {affinity,conversation:{},turn:0,history:[],samples:[],completedAt:null,measured:false,pending:0,tail:Promise.resolve()}
       }
       pages.delete(name)
       pages.set(name,page)
@@ -204,6 +217,8 @@
       const context = publicTerms(msg.context)
       for (let i=offset; i<count && open; i++) {
         const job = item(i)
+        Object.assign(job.trace,{conversation:page.conversation,turn:++page.turn,
+          matches:context.filter(w => Array.isArray(msg.homophones) && msg.homophones.includes(w))})
         if (!safe(job.raw,512) || job.raw.includes(token)) {
           if (job.raw) complete(key,job,{note:'可能含隐私信息或句子过长，仅本地保留'})
           continue
@@ -216,7 +231,7 @@
         if (!calls.has(key)) calls.set(key,new Map())
         calls.get(key).set(controller,job)
         page.pending++
-        report(key,i,{note:'正在润稿…'})
+        report(key,i,{trace:job.trace,note:'正在润稿…'})
         const next = () => submit(page,key,job,context,controller)
         page.tail = page.tail.then(next,next).finally(() => {
           page.pending--
@@ -248,8 +263,12 @@
     const status = build('span',header,'polish-mode','已关闭')
     const marker = build('span',document.querySelector('header .local'),'polish-live','云端润稿已开启')
     marker.hidden = true
-    build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和本页最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。不同页面分别处理。生效前的语音、未投递的语音和自定义词表不会上传。')
+    build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和同源最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。协议、域名、端口相同的标签页共享润稿历史。同音候选优先。生效前的语音、未投递的语音和自定义词表不会上传。')
     build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。默认只在听写记录里显示建议，可单独复制。仅手动锁定的聊天输入框可自动发送。')
+    const option = build('label',form,'switch','允许润稿回写当前普通文本框（仅原文、焦点和光标未变时，不发送）')
+    const rewrite = build('input',option,'')
+    rewrite.type = 'checkbox'
+    rewrite.id = 'polish-rewrite'
     const fields = build('div',form,'polish-fields')
     const makeInput = (name,id,type,placeholder) => {
       const wrapper = build('label',fields,'',name)
@@ -278,7 +297,7 @@
       agent = null
       for (const [key,rows] of entries) {
         for (const [index,result] of rows) if (result.note === '正在润稿…')
-          report(key,index,{note:'已停止润稿，保留原句'})
+          report(key,index,{trace:result.trace,note:'已停止润稿，保留原句'})
       }
     }
 
@@ -288,6 +307,38 @@
       let block = row.querySelector('.polish-result')
       block ??= build('div',row,'polish-result')
       block.replaceChildren()
+      if (result.trace) {
+        const trace = result.trace
+        let details = row.querySelector('.polish-trace')
+        details ??= build('details',row,'polish-trace')
+        details.replaceChildren()
+        build('summary',details,'','润稿轨迹 · ' + (trace.origin || '本页') +
+          (trace.turn ? ' · 第 ' + trace.turn + ' 轮' : ''))
+        const list = build('pre',details,'')
+        const show = () => {
+          const turns = []
+          for (const rows of entries.values()) for (const item of rows.values()) {
+            const t = item.trace
+            if (t && (t === trace || (trace.conversation && t.conversation === trace.conversation))) turns.push(item)
+          }
+          list.textContent = turns.sort((a,b) => a.trace.turn - b.trace.turn).map(item => {
+            const t = item.trace, req = t.request
+            return [
+              new Date(t.queued).toLocaleTimeString() + ' · 第 ' + (t.turn || '—') + ' 轮',
+              req && '上屏原文　' + req.text,
+              req && '同音候选　' + (t.matches.join('、') || '无'),
+              req && '可见词　' + (req.context.join('、') || '无'),
+              ...(req?.history || []).map(h => '历史　' + h.user + ' → ' + h.assistant),
+              req && '排队 ' + (t.sent - t.queued) + ' ms' + (t.status ? ' · HTTP ' + t.status : '') +
+                (t.elapsed != null ? ' · ' + t.elapsed + ' ms' : ''),
+              item.cacheInfo, item.text ? '润稿　' + item.text : item.note,
+              t.delivery || (item.text && '仅建议，尚无回写确认')
+            ].filter(Boolean).join('\n')
+          }).join('\n\n')
+        }
+        details.ontoggle = show
+        if (details.open) show()
+      }
       if (!result.text) {
         build('span',block,'',result.note)
         return
@@ -296,7 +347,7 @@
       build('span',content,'','DeepSeek 建议')
       if (result.cacheInfo) {
         const info = build('small',content,'polish-cache',result.cacheInfo)
-        info.title = '按本页相近间隔的历史请求估计。仅命中系统提示也计入一次。'
+        info.title = '按同源相近间隔的历史请求估计。仅命中系统提示也计入一次。'
       }
       build('p',content,'polish-text',result.text).dir = 'auto'
       const copy = build('button',block,'polish-copy','复制润稿')
@@ -312,17 +363,23 @@
       },{signal:lifetime.signal})
     }
 
+    function refresh() {
+      for (const section of slots.values())
+        for (const node of section.querySelectorAll('.polish-trace[open]')) node.ontoggle?.()
+    }
+
     function report(key,index,result) {
       if (!entries.has(key)) entries.set(key,new Map())
       entries.get(key).set(index,result)
       const section = slots.get(key)
       if (section && !lifetime.signal.aborted) render(section,index,result)
+      refresh()
     }
 
     function reflect() {
       const active = !!agent
       marker.hidden = !active
-      status.textContent = active ? '已开启 · 每页独立' : '已关闭'
+      status.textContent = active ? '已开启 · 按来源共享' : '已关闭'
       url.disabled = secret.disabled = active
       toggle.textContent = active ? '关闭润稿' : '开启润稿'
       toggle.setAttribute('aria-pressed',String(active))
@@ -332,6 +389,7 @@
 
     function disable() {
       clearPending()
+      rewrite.checked = false
       endpoint = token = secret.value = ''
       if (ready) send({type:'polish',enabled:false})
       reflect()
@@ -359,6 +417,12 @@
     reflect()
 
     return {
+      receipt(key,index,message) {
+        const trace = entries.get(key)?.get(index)?.trace
+        if (!trace) return
+        trace.delivery = message
+        refresh()
+      },
       isEnabled() { return !!agent },
       ready() {
         ready = true

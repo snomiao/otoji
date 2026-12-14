@@ -86,7 +86,7 @@
         !['local','cloud'].includes(mode) || typeof raw !== 'string') return
     const safe = !!(localPolish(raw) && localPolish(text))
     document.dispatchEvent(new CustomEvent('tab-dictation:candidate', {detail:JSON.stringify({
-      target, tab, page, index, mode, raw:safe ? raw : '', text:safe ? text : ''
+      target, tab, page, index, mode, rewrite:mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
     })}))
   }
 
@@ -183,6 +183,7 @@
       set(view.status, statuses[entry.reason])
       const phase = entry.done ? '已定稿' : entry.stopped ? '已停止' : '识别中'
       set(view.version, phase + (entry.version > 1 ? ' · 第 ' + entry.version + ' 版' : ''))
+      view.address.title = [entry.destination, view.version.textContent, '第 ' + entry.number + ' 段'].join(' · ')
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
       count += entry.sentences.length - view.rows.length
@@ -265,7 +266,7 @@
       if (!ack || !Number.isSafeInteger(ack.index) || ack.index < 0) return
       const entry = history.entries.get(history.session + '/' + ack.target)
       if (!entry || !entry.sentences[ack.index]) return
-      const messages = {preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
+      const messages = {rewritten:'已回写，未发送', skipped:'未回写，保留建议', preview:'润稿预览中，按 Esc 取消', clicked:'已点击发送，送达状态以网站为准',
         interrupted:'焦点确认中断，已取消自动发送',
         stopped:'自动发送已取消', stalled:'发送后输入框未清空，已暂停且不会重试'}
       if (!Object.hasOwn(messages,ack.result)) return
@@ -273,6 +274,7 @@
       const extra = ack.mode === 'local' && ['clicked','stalled'].includes(ack.result)
         ? ' · ' + localPolish(entry.sentences[ack.index]) : ''
       entry.dispatch.set(ack.index,messages[ack.result]+extra)
+      polish?.receipt?.(entry.key,ack.index,messages[ack.result])
       render(entry)
     })
     listen(box, 'scroll', () => {

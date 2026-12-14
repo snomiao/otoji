@@ -34,7 +34,7 @@ function session(handler, ui, callback) {
   const calls = [], reports = [], timers = new Map(), events = []
   let clock = now
   const { conversations, mount } = load({
-    Date: { now: () => clock }, document: ui?.document,
+    Date: class extends Date { static now() { return clock } }, document: ui?.document,
     setTimeout(fn, ms) { timers.set(fn, ms); return fn },
     clearTimeout(fn) { timers.delete(fn) },
     fetch(url, options) {
@@ -562,6 +562,11 @@ test('dashboard enables by trusted click only and never replays callbacks on res
   await flush()
   const info = rendered.find(child => child.className === 'polish-cache')
   assert.match(info.textContent, /缓存 256\/400 tokens · 前缀命中估计 样本不足/)
+  const details = rendered.findLast(child => child.className === 'polish-trace')
+  details.ontoggle()
+  const trajectory = rendered.findLast(child => child.className === '' && child.textContent?.includes('上屏原文'))
+  assert.match(trajectory.textContent,/hello[\s\S]*Hello\./)
+  assert.ok(!trajectory.textContent.includes(token))
   assert.equal(events.length, 1)
   dashboard.restore('test-target', node(), 'first')
   assert.equal(events.length, 1)
@@ -586,4 +591,34 @@ test('dashboard enables by trusted click only and never replays callbacks on res
   }
   enable(true)
   assert.equal(isEnabled(), false)
+})
+
+test('origin shares a queue and complete traces across tabs while scheme, port and host stay isolated', async () => {
+  const s = session()
+  const origin = 'https://private.example'
+  const second = {origin, tab:'c'.repeat(16),page:'d'.repeat(32)}
+  s.update(log('元马',{origin,context:['源码'],homophones:['源码','omitted']}),'one')
+  s.update(log('second',second),'two')
+  s.update(log('third',{origin:origin + ':8443'}),'port')
+  s.update(log('fourth',{origin:'http://private.example'}),'scheme')
+  s.update(log('fifth',{origin:'https://other.example',site:'other.example'}),'host')
+  await flush()
+  assert.equal(s.calls.length,4)
+  assert.equal(new Set(s.calls.map(affinity)).size,4)
+  s.calls[0].answer('源码',hit)
+  await flush()
+  const next = s.calls[4]
+  assert.deepEqual(next.data.history,[{user:'元马',assistant:'源码'}])
+  assert.equal(affinity(s.calls[0]),affinity(next))
+  assert.ok(!next.options.body.includes(origin))
+  next.answer('Second.')
+  await flush()
+  const first = s.reports.find(r => r.text === '源码').trace
+  assert.equal(first.matches.join(','),'源码')
+  assert.equal(first.status,200)
+  assert.equal(s.reports.at(-1).trace.conversation,first.conversation)
+  assert.equal(JSON.stringify(s.reports.at(-1).trace.request),next.options.body)
+  assert.ok(!JSON.stringify(s.reports).includes(token))
+  assert.equal(s.events.at(-1).tab,second.tab)
+  s.close()
 })

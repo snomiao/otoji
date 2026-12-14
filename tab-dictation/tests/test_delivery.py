@@ -382,7 +382,7 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
 
         async def packets():
             yield json.dumps(prefs)
-            off = await self.query(A, 1000, 1000, **META, Words=encode(["OtherHint"]),
+            off = await self.query(A, 1000, 1000, **META, Origin="https://editor.example.test:8443", Words=encode(["OtherHint"]),
                                    Context=encode(terms), Polish="true")
             self.assertFalse(off["polish"])
             self.assertNotIn("hotwords", off)
@@ -393,7 +393,8 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
             yield struct.pack("<d", 1000) + PCM
 
             yield json.dumps({"type": "polish", "enabled": True})
-            on = await self.query(A, 1000, 1020, **META, Context=encode(terms))
+            on = await self.query(A, 1000, 1020, **META, Context=encode(terms),
+                                  Hints=encode(["privatealias", "注音", "Absent"]))
             self.assertTrue(on["polish"])
             self.assertNotIn("context", on)
             self.now = 1180
@@ -421,6 +422,8 @@ class DeliveryServiceTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules, {"recognizer": SimpleNamespace(Recognizer=Probe)}):
             await self.session.run(Socket())
         logs = [msg for msg in messages if msg["type"] == "log"]
+        self.assertTrue(all(msg["origin"] == "https://editor.example.test:8443" for msg in logs))
+        self.assertEqual([msg["homophones"] for msg in logs], [[], ["注音"], ["注音"], []])
         self.assertEqual([msg["context"] for msg in logs], [[], ["Visible", "注音"], ["注音"], []])
         self.assertTrue(all(msg["text"] == "Speech" and "hotwords" not in msg for msg in logs))
         self.assertIsNone(self.session.timeline)

@@ -285,3 +285,38 @@ footer { padding: 22px 3px 30px; line-height: 1.55; }
   #td-catalog td button { padding: 6px 3px; }
   #td-catalog select { flex: 1 1 130px; }
 }
+
+/* Size the journal against its own column, including the three-column dashboard. */
+#log-list { container: journal / inline-size; margin-top: 5px; }
+.log-note { font-size: 12px; margin-top: 2px; line-height: 1.4; }
+.log-segment { padding: 3px 1px; }
+.log-segment:hover { background: #f6faf6; }
+.log-meta { gap: 2px 7px; line-height: 1.35; font-size: 11px; }
+.log-meta .log-status { padding: 1px 5px; white-space: nowrap; flex-shrink: 0; }
+.log-meta .log-destination { flex: 1 1 90px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container journal (max-width: 385px) {
+  .log-version { display: none; }
+  .log-time { white-space: nowrap; overflow: hidden; flex: 0 0 8ch; }
+}
+@container journal (max-width: 459px) {
+  .log-meta .log-destination:hover { white-space: normal; }
+}
+.log-row { grid-template-columns: 16px minmax(0,1fr) auto; gap: 2px 4px; margin: 0; }
+.log-row > span { font-size: 11px; padding-top: 4px; color: #627568; }
+.log-text { padding: 2px 0; margin: 0; font-size: 14px; line-height: 1.4; }
+.log-row button { font-size: 12px; padding: 3px 7px; min-height: 24px; border-radius: 5px; }
+.log-delivered, .polish-result { margin: 1px 0; padding: 2px 6px; font-size: 12px; }
+.polish-text { margin: 0; font-size: 14px; line-height: 1.4; }
+.polish-cache { margin: 0; }
+@container journal (min-width: 460px) {
+  .log-segment { display: grid; grid-template-columns: minmax(196px, 34%) minmax(0,1fr); gap: 0 8px; align-items: start; }
+  .log-meta { padding-top: 3px; flex-wrap: nowrap; }
+  .log-time { white-space: nowrap; flex: 0 0 8ch; overflow: hidden; }
+  .log-version { display: none; }
+  .log-delivered { grid-column: 2; }
+  .log-row:only-child { grid-template-columns: 0 minmax(0,1fr) auto; }
+  .log-row:only-child > .log-ordinal { visibility: hidden; }
+}
+.polish-trace { grid-column: 2 / -1; font-size: 12px; color: #38594d; min-width: 0; }
+.polish-trace summary { cursor: pointer; overflow-wrap: anywhere; }
+.polish-trace pre { margin: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }

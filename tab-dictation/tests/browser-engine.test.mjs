@@ -290,6 +290,7 @@ test('only the microphone can enable polish and logs exclude private hints and u
   h.vocabulary(['PrivateAlias'], true)
   const headers = { 'X-TD-Site':'user@test.local/path?secret=1', 'X-TD-Field':'password',
     'X-TD-Tab':'invalid', 'X-TD-Page':identity['X-TD-Page'], 'X-TD-Polish':'true',
+    'X-TD-Hints':words(['VisibleTopic','privatealias','Other']),
     'X-TD-Context':words(['VisibleTopic','privatealias','<markup>','user@example.com','Case123',
       ...Array(11).fill(''), 'OutsideLimit']) }
   assert.equal(h.query(a, 1000, 1000, false, 0, undefined, headers).body.polish, false)
@@ -302,7 +303,9 @@ test('only the microphone can enable polish and logs exclude private hints and u
   assert.equal(active.polish, true)
   assert.ok(!('context' in active))
   assert.deepEqual(h.logs.at(-1).context, ['VisibleTopic'])
+  assert.deepEqual(h.logs.at(-1).homophones, ['VisibleTopic'])
   h.vocabulary(['PrivateAlias','visibletopic'], true)
+  assert.deepEqual(h.logs.at(-1).homophones, [])
   assert.deepEqual(h.logs.at(-1).context, [])
   h.vocabulary([], false)
   h.query(a, 1000, 1400, false, 1, undefined, headers)

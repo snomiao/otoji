@@ -78,6 +78,9 @@
     const tab = headers['X-TD-Tab'], page = headers['X-TD-Page']
     const site = headers['X-TD-Site'], field = headers['X-TD-Field']
     const info = {}
+    const origin = headers['X-TD-Origin']
+    if (typeof origin === 'string' && /^https?:\/\/(?:[a-z0-9.-]{1,253}|\[[a-f0-9:]{2,45}\])(?::[0-9]{1,5})?$/.test(origin))
+      info.origin = origin
     if (typeof tab === 'string' && /^[0-9a-f]{16}$/.test(tab)) info.tab = tab
     if (typeof page === 'string' && /^[0-9a-f]{32}$/.test(page)) info.page = page
     if (typeof site === 'string' && /^(?:[a-z0-9.-]{1,253}|\[[a-f0-9:]{2,45}\])$/i.test(site)) info.site = site
@@ -117,6 +120,7 @@
       this.emit({ type:'log', target:this.id, start:this.start, version:this.version,
         ...this.meta, sentences:this.results.filter(Boolean), text, delivered:this.delivered,
         reason:this.reason, done:this.closed && !this.jobs, context:this.context,
+        homophones:this.context?.filter(w => this.phonetic?.includes(w)),
         finalized:this.results.slice(0, this.finalized).filter(Boolean).length })
     }
 
@@ -338,6 +342,16 @@
       if (target.start !== start || (mode && !target.blocked)) return { status:410 }
       // A release may be repeated to acknowledge a late revision after the
       // recognizer has finished. It must never restart or extend that target.
+      if (!target.blocked && this.polish && this.context && target.meta.page) {
+        target.phonetic = publicContext(headers['X-TD-Hints'] || '', this.manual)
+        if (headers['X-TD-Context'] !== undefined) {
+          const terms = publicContext(headers['X-TD-Context'], this.manual)
+          if (JSON.stringify(terms) !== JSON.stringify(target.context)) {
+            target.context = terms
+            target.report()
+          }
+        }
+      }
       target.acknowledge(headers)
       if (target.blocked) {
         if (!target.closed) {
@@ -350,13 +364,6 @@
           target.clipped = false
         }
       } else if (!target.released && !target.closed) {
-        if (this.polish && this.context && target.meta.page && headers['X-TD-Context'] !== undefined) {
-          const terms = publicContext(headers['X-TD-Context'], this.manual)
-          if (JSON.stringify(terms) !== JSON.stringify(target.context)) {
-            target.context = terms
-            target.report()
-          }
-        }
         const raw = headers['X-TD-Words']
         // Preserve the immutable list between heartbeats. An in-flight
         // decode keeps the exact spelling rules it started with.
