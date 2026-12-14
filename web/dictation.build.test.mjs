@@ -123,7 +123,7 @@ test("production emits only the static allowlist, with no development grants or 
   assert.deepEqual(Object.keys(assets).sort(), [
     "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
     "dictation/index.html", "dictation/install.js", "dictation/manifest.webmanifest", "dictation/meter.js",
-    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];

@@ -38,6 +38,8 @@ PUBLIC = {
     "/polish.js": ("polish.js", "text/javascript"),
     "/reading.js": ("reading.js", "text/javascript"),
     "/reading.css": ("reading.css", "text/css"),
+    "/screen.js": ("screen.js", "text/javascript"),
+    "/screen.css": ("screen.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/install.js": ("install.js", "text/javascript"),

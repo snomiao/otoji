@@ -34,7 +34,7 @@ const watchFiles = new Map<string, string>();
 for (const name of [
   "client.user.js", "loader.js", "wake-client.js", "reading-client.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js",
-  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/style.css",
+  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/screen.js", "public/screen.css", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
 
 // The worker is built by esbuild, outside Vite's normal module graph. A change
@@ -137,6 +137,8 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "meter.js": () => source("public/meter.js"),
   "reading.css": () => source("public/reading.css"),
   "reading.js": () => source("public/reading.js"),
+  "screen.css": () => source("public/screen.css"),
+  "screen.js": () => source("public/screen.js"),
   "style.css": () => source("public/style.css"),
   "engine.js": () => source("browser/engine.js"),
   "worker.js": worker,

@@ -821,6 +821,7 @@
       bars.forEach(el => el.remove())
       return next
     }))
+    window.TabDictationScreen?.mount({signal:ui.signal})
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
@@ -912,7 +913,7 @@
   }
 
   function updates(revision, signal, history, dispose) {
-    const known = new Set(['public/reading.css','public/reading.js','public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
+    const known = new Set(['public/reading.css','public/reading.js','public/screen.css','public/screen.js','public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
     let latest = revision, busy = false
@@ -926,6 +927,7 @@
         const previousPolish = window.TabDictationPolish
         try {
           for (const ext of ['css','js']) if (files.has('public/reading.'+ext)) await stage('reading.'+ext,next,signal)
+          for (const ext of ['css','js']) if (files.has('public/screen.'+ext)) await stage('screen.'+ext,next,signal)
           if (files.has('public/style.css')) await stage('style.css', next, signal)
           const remount = [...files].some(file => !file.endsWith('.css'))
           if (remount) {
