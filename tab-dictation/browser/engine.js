@@ -115,6 +115,7 @@
       this.released = this.closed = false
       this.version = this.jobs = 0
       this.results = []
+      this.speechTimes = []
       this.page = this.words = []
       this.manual = 0
       this.live = false
@@ -127,7 +128,11 @@
     report() {
       if (!this.version || this.blocked || this.discarded) return
       const text = join(this.results)
+      const times = this.speechTimes.filter(Boolean)
       this.emit({ type:'log', target:this.id, start:this.start, version:this.version,
+        focusStart:this.orphan ? undefined : this.start,
+        focusEnd:!this.orphan && (this.released || this.closed) ? this.at : undefined,
+        recognizedAt:this.recognizedAt, speechStart:times[0]?.start, speechEnd:times.at(-1)?.end,
         ...this.meta, sentences:this.results.filter(Boolean), text, delivered:this.delivered,
         reason:this.reason, done:this.closed && !this.jobs, context:this.context,
         homophones:this.context?.filter(w => this.phonetic?.includes(w)),
@@ -157,12 +162,18 @@
     }
 
     // Each detector starts empty. No pre-roll can come from any other field.
-    feed(samples, queue) {
+    feed(samples, queue, left) {
       let energy = 0
       for (const v of samples) energy += v * v
       const voiced = energy > .012 ** 2 * samples.length
       this.chunks.push(samples)
       this.length += samples.length
+      // Frame offsets are epoch sample positions, including a clipped first
+      // or last frame. Exclude pre-roll, trailing silence and worker latency.
+      if (voiced) {
+        if (!this.live && !this.voiced) this.speechStart = Math.round(left / PER_MS)
+        this.speechEnd = Math.round((left + samples.length) / PER_MS)
+      }
       if (!this.live) {
         while (this.length > RATE * .30) this.length -= this.chunks.shift().length
         this.voiced = voiced ? this.voiced + samples.length : 0
@@ -172,7 +183,7 @@
         this.nextDraft = this.length + RATE * .28
       }
       this.silent = voiced ? 0 : this.silent + samples.length
-      if (this.silent >= RATE * .48 || this.length >= RATE * 12) {
+      if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
         this.finish(queue)
       } else if (this.length >= this.nextDraft && !this.jobs && !queue.busy) {
         this.nextDraft = this.length + RATE * .6
@@ -240,6 +251,7 @@
   class Queue {
     constructor(worker) {
       this.worker = worker
+      this.endpointSamples = 200 * PER_MS
       this.waiting = []
       this.busy = null
       this.id = 0
@@ -260,7 +272,10 @@
         samples.set(count === chunk.length ? chunk : chunk.subarray(-count),remaining)
       }
       target.jobs++
-      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, words:target.words })
+      // Freeze the voiced range with its PCM so a delayed result cannot
+      // acquire timing from the following sentence on the same target.
+      const speech = {start:target.speechStart, end:target.speechEnd}
+      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words })
       this.next()
     }
 
@@ -273,7 +288,7 @@
 
     result({ id, text }) {
       if (!this.busy || id !== this.id) return
-      const { target, index, words, final, rolling } = this.busy
+      const { target, index, words, final, rolling, speech } = this.busy
       this.busy = null
       target.jobs--
       if ((text || final) && !target.discarded) {
@@ -281,6 +296,7 @@
         // words rejected by the full decode into an automatic send.
         const recognized = restore(text || '', words)
         const next = rolling ? mergePreview(target.results[index], recognized) : recognized
+        target.speechTimes[index] = next ? speech : undefined
         if (next !== target.results[index]) {
           target.results[index] = next
           target.version++
@@ -288,7 +304,10 @@
         }
       }
       // The serial worker finishes final jobs in utterance order.
-      if (final) target.finalized = index + 1
+      if (final) {
+        target.finalized = index + 1
+        target.recognizedAt = Date.now()
+      }
       target.report()
       this.next()
     }
@@ -465,7 +484,7 @@
         const left = Math.max(target.cursor, lo)
         const right = Math.min(hi, until)
         if (right > left) {
-          target.feed(samples.subarray(left - lo, right - lo), this.queue)
+          target.feed(samples.subarray(left - lo, right - lo), this.queue, left)
           target.cursor = right
         }
         if (hi >= until) break
@@ -519,7 +538,7 @@
       if (this.orphan && this.orphan.cursor !== left) this.closeOrphan()
       const t = this.orphan ??= new Target(Math.floor(left / PER_MS), left,
         'no-target-' + ++this.orphanId, this.emit)
-      t.feed(frame.samples.subarray(left - frame.lo, right - frame.lo), this.queue)
+      t.feed(frame.samples.subarray(left - frame.lo, right - frame.lo), this.queue, left)
       t.cursor = right
       if (!t.live && !t.results.length) t.start = Math.floor((right - t.length) / PER_MS)
       if (!t.live && t.results.length) this.closeOrphan()
@@ -661,6 +680,8 @@
         try {
           if (typeof packet === 'string') {
             const settings = JSON.parse(packet)
+            if (settings.type === 'endpoint' && Number.isInteger(settings.ms) &&
+                settings.ms >= 100 && settings.ms <= 1500) timeline.queue.endpointSamples = settings.ms * PER_MS
             if (settings.type === 'vocabulary') timeline.configure(settings)
             if (settings.type === 'polish') timeline.setPolish(settings.enabled)
             return

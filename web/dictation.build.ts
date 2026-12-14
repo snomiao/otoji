@@ -21,9 +21,11 @@ function inject(text: string, marker: string | RegExp, value: string) {
   return result;
 }
 
+const updatedAt = Date.now();
 function dashboard() {
+  const version = source("client.user.js").match(/^\/\/ @version\s+([\d.]+)/m)?.[1];
   const app = '<script defer src="./app.js"></script>';
-  const html = inject(source("public/index.html"), "<html ", '<html data-browser="true" ');
+  const html = inject(source("public/index.html"), "<html ", '<html data-browser="true" data-version="' + version + '" data-updated-at="' + updatedAt + '" ');
   return inject(html, app, `<script defer src="./engine.js"></script>\n  ${app}`);
 }
 
@@ -32,7 +34,7 @@ const web = fileURLToPath(new URL("./", import.meta.url));
 const bridge = normalize(join(web, "dictation.hot.js"));
 const watchFiles = new Map<string, string>();
 for (const name of [
-  "client.user.js", "loader.js", "edition.js", "wake-client.js", "reading-client.js", "common-words.bloom",
+  "client.user.js", "loader.js", "edition.js", "wake-client.js", "reading-client.js", "public/identity.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js",
   "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/screen.js", "public/screen.css", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
@@ -46,11 +48,22 @@ for (const input of [
 
 watchFiles.set(normalize(join(root, "browser/qwen.js")), "browser/worker.js");
 
-function devDashboard() {
+// Badge modules are inlined into the userscript, so refresh its installer.
+for (const name of ["badge-panel.js", "badge-data.js"]) watchFiles.set(normalize(join(root, name)), "client.user.js");
+watchFiles.set(bridge, "dictation.hot.js");
+for (const name of ["public/install.js", "public/manifest.webmanifest", "public/icon-192.png", "public/icon-512.png"]) {
+  watchFiles.set(normalize(join(root, name)), name);
+}
+
+function revisions() {
+  const started = Date.now();
+  return { started, revision: started, files: {} as Record<string, number> };
+}
+
+function devDashboard(dev: ReturnType<typeof revisions>) {
   const html = inject(dashboard(), "<html ", '<html data-dev="true" ');
-  // Our middleware returns raw HTML before Vite can transform it.
-  return inject(html, "</head>", `  <script type="module" src="/@vite/client"></script>
-  <script type="module" src="/dictation.hot.js"></script>
+  // The dashboard and its bridge are both served before Vite transforms them.
+  return inject(html, "</head>", `  <script defer src="./dictation.hot.js" data-started="${dev.started}" data-revision="${dev.revision}"></script>
 </head>`);
 }
 
@@ -96,6 +109,8 @@ function installer(hub: string) {
   if (filter.length !== 256 * 1024) throw new Error("Invalid dictation word filter");
   let client = source("client.user.js");
   client = inject(client, "/*__edition__*/", source("edition.js"));
+  client = inject(client, "/*__badge-panel__*/", source("badge-panel.js"));
+  client = inject(client, "/*__badge-data__*/", source("badge-data.js"));
   client = inject(client, "/*__wake-client__*/", source("wake-client.js"));
   client = inject(client, "/*__reading-client__*/", source("reading-client.js"));
   client = inject(client, /^\/\/[ \t]+@name[ \t]+[^\r\n]+/m, "// @name         Otoji 随页听写 · Browser");
@@ -133,6 +148,7 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "install.js": () => source("public/install.js"),
   "icon-192.png": () => readFileSync(join(root, "public/icon-192.png")),
   "icon-512.png": () => readFileSync(join(root, "public/icon-512.png")),
+  "identity.js": () => source("public/identity.js"),
   "app.js": () => source("public/app.js"),
   "polish.js": () => source("public/polish.js"),
   "meter.js": () => source("public/meter.js"),
@@ -153,7 +169,8 @@ export async function buildDictation({ hub = production } = {}) {
   }
 }
 
-function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
+function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.NextHandleFunction {
+  const preview = !dev;
   return async (req, res, next) => {
     const url = req.url ?? "";
     const path = url.split("?")[0];
@@ -164,7 +181,8 @@ function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
     if (!path.startsWith("/dictation/")) return next();
     const file = path.slice("/dictation/".length) || "index.html";
     const devLoaderRequest = !preview && file === "tab-dictation.dev.user.js";
-    if (!devLoaderRequest && !Object.hasOwn(assets, file)) {
+    const devAsset = dev && (file === "dictation.hot.js" || file === "revisions.json");
+    if (!devLoaderRequest && !devAsset && !Object.hasOwn(assets, file)) {
       res.statusCode = 404;
       return res.end();
     }
@@ -180,9 +198,11 @@ function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
       let body: string | Buffer;
       if (preview) body = readFileSync(join(out, file), "utf8").replaceAll(production, hub);
       else if (devLoaderRequest) body = devLoader(hub);
-      else if (file === "index.html") body = devDashboard();
+      else if (file === "dictation.hot.js") body = readFileSync(bridge, "utf8");
+      else if (file === "revisions.json") body = JSON.stringify(dev);
+      else if (file === "index.html") body = devDashboard(dev);
       else body = await assets[file](hub);
-      const mime = file.endsWith(".png") ? "image/png" :
+      const mime = file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
         file.endsWith(".webmanifest") ? "application/manifest+json" :
         file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
       const contentType = typeof body === "string" ? mime + "; charset=utf-8" : mime;
@@ -194,8 +214,6 @@ function serve(secure: boolean, preview: boolean): Connect.NextHandleFunction {
   };
 }
 
-let lastRevision = 0;
-
 export const dictationPages: Plugin = {
   name: "dictation-pages",
   async generateBundle() {
@@ -204,25 +222,17 @@ export const dictationPages: Plugin = {
     }
   },
   configureServer(server) {
+    const dev = revisions();
     server.watcher.add([...watchFiles.keys()]);
-    server.middlewares.use(serve(!!server.config.server.https, false));
-  },
-  handleHotUpdate({ file, timestamp, server }) {
-    const name = watchFiles.get(normalize(file));
-    if (!name) return;
-    lastRevision = Math.max(timestamp, lastRevision + 1);
-    server.ws.send({
-      type: "custom",
-      event: "tab-dictation:update",
-      data: { revision: String(lastRevision), files: [name] },
+    server.watcher.on("change", (file) => {
+      const name = watchFiles.get(normalize(file));
+      if (!name) return;
+      dev.revision = Math.max(Date.now(), dev.revision + 1);
+      dev.files[name] = dev.revision;
     });
-    const client = server.moduleGraph.getModuleById(bridge);
-    if (!client?.isSelfAccepting) return;
-    // An empty update list for an HTML file triggers Vite's full-page reload.
-    // Give that update a real, self-accepting module boundary instead.
-    return name === "public/index.html" ? [client] : [];
+    server.middlewares.use(serve(!!server.config.server.https, dev));
   },
   configurePreviewServer(server) {
-    server.middlewares.use(serve(!!server.config.preview.https, true));
+    server.middlewares.use(serve(!!server.config.preview.https));
   },
 };

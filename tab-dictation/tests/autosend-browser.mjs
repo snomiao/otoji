@@ -74,10 +74,11 @@ try {
       const enabled=store.get(LOCK)?.target === key
       const old=url.endsWith('/release')
       if (!old) f.lastFocus = headers
+      if (old && f.late === key) return {version:1,text:'Late result',finalLength:11,done:true,closed:true}
       const version=enabled && !old ? f.version : 0
       const text=enabled && !old ? f.text : ''
       if (enabled && !old) f.requests.push(headers)
-      return {version,text,hotwordSpans:f.partial ? [[0,5]] : [],finalLength:f.partial ? 0 : text.length,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
+      return {version,text,speech:!!f.speech,refining:!!f.refining,hotwordSpans:f.partial ? [[0,5]] : [],finalLength:f.partial ? 0 : text.length,hotwords:[],manual:0,done:old || (enabled && f.fault==='done'),
         closed:enabled && f.fault==='closed',polish:store.get(STATE)?.sendMode==='cloud'}
     }
     const drop = headers => f.fault==='silent' && store.get(LOCK)?.target===headers['X-TD-Target']
@@ -146,7 +147,8 @@ try {
       let pillRoot
       Element.prototype.attachShadow=function(options){
         const root=attach.call(this,options)
-        if(this.ownerDocument===document) pillRoot=root
+        if(this.hasAttribute('data-otoji-panel')) f.panel=root
+        else if(this.ownerDocument===document) pillRoot=root
         return root
       }
       document.activeElement?.blur()
@@ -229,6 +231,19 @@ try {
     await value(text)
     await wait(i=>window.fixture.acks.some(r=>r.result==='preview' && r.index===i),index)
   }
+  await field.fill('')
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.lastFocus=null})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Target'])
+  await page.evaluate(()=>{window.fixture.late=window.fixture.lastFocus['X-TD-Target']})
+  await page.locator('#second').focus()
+  await value('Late result')
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
+  assert.equal(await page.locator('#second').inputValue(),'')
+  console.log('Late final delivered to original composer without changing focus')
+  await field.fill('')
+  await field.blur()
   // A protected focus must emit only a mask. Treating it as an unassigned
   // utterance would still put private speech into the microphone journal.
   await page.evaluate(()=>{
@@ -331,6 +346,10 @@ try {
   assert.deepEqual(await sent(),[])
   await reply('First utterance')
   await preview('First utterance.')
+  await page.evaluate(()=>{window.fixture.refining=true})
+  await page.waitForTimeout(1850)
+  assert.deepEqual(await sent(),[])
+  await page.evaluate(()=>{window.fixture.refining=false})
   await reply('First utterance')
   await wait(()=>window.fixture.sent.length===1)
   assert.equal(await page.evaluate(()=>document.activeElement.id),'second')
@@ -484,6 +503,40 @@ try {
   await wait(()=>window.fixture.read==='Sample reading area')
   assert.equal(await page.evaluate(()=>getSelection().toString()),'Sample reading area')
   console.log('Selection-only pill bound a reading region and retained the selected text')
+  for(const [side,x] of [['left',1],['right',999]]){
+    const p=await page.evaluate(()=>window.fixture.point('#td-pill'))
+    await page.mouse.move(...p)
+    await page.mouse.down()
+    await page.mouse.move(x,350,{steps:12})
+    await page.mouse.up()
+    await wait(side=>!!window.fixture.point('#td-pill[data-dock='+side+']'),side)
+    await page.mouse.click(...await page.evaluate(()=>window.fixture.point('#td-pill')))
+    await wait(()=>!!window.fixture.point('#td-pill:not([data-dock])'))
+  }
+  await page.mouse.move(...await page.evaluate(()=>window.fixture.point('#td-pill')))
+  console.log('Dragged to both edges, collapsed and restored the badge')
+  const tap=async selector=>{
+    await wait(s=>!!window.fixture.point(s),selector)
+    const xy=await page.evaluate(s=>window.fixture.point(s),selector)
+    await page.mouse.click(...xy)
+  }
+  await tap('#td-panel')
+  await wait(()=>window.fixture.panel?.querySelector('main')?.textContent.includes('send me'))
+  const panelTap=async label=>{
+    const xy=await page.evaluate(name=>{
+      const button=[...window.fixture.panel.querySelectorAll('button')].find(b=>b.textContent===name)
+      const r=button.getBoundingClientRect()
+      return [r.x+r.width/2,r.y+r.height/2]
+    },label)
+    await page.mouse.click(...xy)
+  }
+  await panelTap('热词')
+  await page.evaluate(()=>window.fixture.panel.querySelector('textarea').value='ExampleToken')
+  await panelTap('保存热词')
+  await wait(()=>window.fixture.panel.querySelector('footer').textContent.includes('已保存'))
+  await page.keyboard.press('Escape')
+  await wait(()=>!window.fixture.panel.host.isConnected)
+  console.log('Encrypted delivery history and hotword popup opened and closed')
   await page.evaluate(()=>{ getSelection().removeAllRanges(); window.fixture.lastFocus=null })
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
@@ -497,7 +550,7 @@ try {
   })
   assert.ok(events.results.includes('stalled'))
   assert.equal(events.stored.includes('tab-dictation.focus'),hosted)
-  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage|send me|send again|orbit|Sample reading area/)
+  assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage|send me|send again|orbit|Sample reading area|ExampleToken|Late result/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
 } catch (error) {

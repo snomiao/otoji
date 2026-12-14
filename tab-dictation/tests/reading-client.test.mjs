@@ -37,7 +37,7 @@ function fixture() {
     document.querySelector = css => { page.queries++; return css === '#feed' ? page.feed : null }
     document.addEventListener('tab-dictation:read',e=>page.messages.push(JSON.parse(e.detail)))
     const api = runInNewContext(cryptoHelpers + '\n' + src + '\n;({installReading,seal,keyFor,openBox})',{
-      document,window,URL,location:{origin},crypto:webcrypto,btoa,atob,TextDecoder,
+      document,window,URL,AbortController,location:{origin},crypto:webcrypto,btoa,atob,TextDecoder,
       encoder:new TextEncoder(),CustomEvent,clearTimeout:()=>{},
       setTimeout(fn,ms){ if(ms===450) page.scans.push(fn); return 1 },
       GM_setValue:set, GM_getValue:k=>cache.get(k), GM_deleteValue:k=>set(k,null),
@@ -165,4 +165,29 @@ test('voice binding requires a focused page and a small nonprivate selection, re
   assert.equal(bind(),false)
   state.key=''
   assert.equal(bind(),false)
+})
+
+test('panel pause and pick observe the active reading session', async()=>{
+  const {tab,key} = fixture()
+  const hub = tab(true,'https://hub.example',key), page=tab(false)
+  const {paused,setPaused,pick} = page.sync
+  assert.equal(pick(),false)
+  assert.equal(setPaused(true),false)
+  page.feed = element('Existing')
+  hub.configure([rule])
+  await until(()=>page.mutate)
+  assert.equal(setPaused(true),true)
+  assert.equal(paused(),true)
+  assert.equal(page.mutate,null)
+  assert.equal(setPaused(false),true)
+  assert.equal(paused(),false)
+  assert.ok(page.mutate)
+  let tip
+  page.document.createElement = ()=>({style:{},setAttribute(){},remove(){tip=null}})
+  page.document.documentElement = {appendChild(el){tip=el}}
+  assert.equal(pick(),true)
+  assert.ok(tip)
+  hub.configure([],false)
+  await until(()=>!tip)
+  assert.equal(pick(),false)
 })

@@ -7,7 +7,7 @@ import {resolve} from 'node:path'
 export async function serveSite() {
   const dist = resolve(process.env.SITE_DIST || '../web/dist/dictation')
   const assets = new Map(['index.html','app.js','style.css','engine.js','worker.js','meter.js','polish.js',
-    'reading.js','reading.css','screen.js','screen.css',
+    'identity.js','reading.js','reading.css','screen.js','screen.css',
     'manifest.webmanifest','install.js','icon-192.png','icon-512.png','tab-dictation.user.js']
     .map(name=>[name,readFileSync(resolve(dist,name),name.endsWith('.png') ? null : 'utf8')]))
   const unexpected = []

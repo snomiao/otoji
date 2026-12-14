@@ -3,7 +3,7 @@ import { join, relative } from 'node:path'
 import { Script } from 'node:vm'
 
 const files = new Set([
-  'client.user.js', 'loader.js', 'edition.js', 'wake-client.js', 'reading-client.js', 'common-words.bloom', 'public/index.html',
+  'client.user.js', 'loader.js', 'edition.js', 'wake-client.js', 'reading-client.js', 'badge-panel.js', 'badge-data.js', 'public/identity.js', 'common-words.bloom', 'public/index.html',
   'public/app.js', 'public/meter.js', 'public/polish.js', 'public/reading.css', 'public/reading.js', 'public/screen.css', 'public/screen.js', 'public/style.css',
 ])
 

@@ -199,15 +199,30 @@ class Timeline:
         while self.frames and self.frames[0][1] < (now - RETAIN) * SAMPLES_MS:
             self.frames.popleft()
 
+    @staticmethod
+    def _feed(engine, start, data):
+        # Keep the exact capture position, even when a delayed tick drains
+        # several frames together or the audio clock skipped a packet.
+        if hasattr(engine, "feed_at"):
+            engine.feed_at(start, data)
+        else:
+            engine.feed(data)
+
     def _deliver(self, target):
         if target.engine.closed:
             return
         until = target.confirmed * SAMPLES_MS
         chunks = []
+        first = None
         for lo, hi, data in self.frames:
             a, b = max(target.cursor, lo), min(hi, until)
             if b > a:
                 if not target.mode:
+                    if chunks and a != target.cursor:
+                        self._feed(target.engine, first, b"".join(chunks))
+                        chunks.clear()
+                    if not chunks:
+                        first = a
                     chunks.append(data[(a-lo)*2:(b-lo)*2])
                     if self.log_gaps:
                         if self.claims and self.claims[-1][1] == a:
@@ -218,7 +233,7 @@ class Timeline:
             if hi >= until:
                 break
         if chunks:
-            target.engine.feed(b"".join(chunks))
+            self._feed(target.engine, first, b"".join(chunks))
         if target.released and self.last_frame >= until:
             target.engine.end()
 
@@ -237,7 +252,7 @@ class Timeline:
             self.gap = Target(a // SAMPLES_MS, a, a // SAMPLES_MS, self.create_engine(),
                               entry=Entry(reason="no-target"))
             self.gaps[f"no-target-{self.serial}"] = self.gap
-        self.gap.engine.feed(data)
+        self._feed(self.gap.engine, a, data)
         self.gap.cursor = b
         self.gap.confirmed = b // SAMPLES_MS
 

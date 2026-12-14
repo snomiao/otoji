@@ -1,4 +1,4 @@
-﻿function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner}) {
+function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner}) {
   // This transport exists only inside one userscript manager storage partition.
   // Neither selectors nor page text belong in plaintext manager storage.
   const config = 'tab-dictation.reading.v1'
@@ -252,8 +252,20 @@
       paused = false
       say({id:'manual-' + id()}, snapshot(el, range))
     })
-    GM_registerMenuCommand('选择区域并朗读更新', () => {
-      if (!ready()) return
+    const available = () => !!token && token === current() && enabled
+    sync.monitoring = () => available() && !paused && watches.length > 0
+    sync.paused = () => paused
+    sync.setPaused = next => {
+      if (!available() || typeof next !== 'boolean') return false
+      if (paused !== next) {
+        paused = next
+        generation++
+        rebind()
+      }
+      return true
+    }
+    sync.pick = () => {
+      if (!available()) return false
       picker?.abort()
       picker = new AbortController()
       const options = {capture:true, signal:picker.signal}
@@ -271,7 +283,9 @@
         picker?.abort()
         bindRegion(e.target)
       }, options)
-    })
+      return true
+    }
+    GM_registerMenuCommand('选择区域并朗读更新', () => ready() && sync.pick())
     GM_registerMenuCommand('停止本页朗读监控', () => {
       paused = true
       generation++

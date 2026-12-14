@@ -54,7 +54,7 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(redirect.headers["Location"], "/asr/")
         home = await self.get("/asr/", "voice.example.test")
         self.assertIn("wss://voice.example.test", home.headers["Content-Security-Policy"])
-        self.assertIn("私网设备识别", home.body.decode())
+        self.assertIn('data-remote="true"', home.body.decode())
         self.assertNotIn("Access-Control-Allow-Origin", home.headers)
         self.assertEqual(home.headers["Cache-Control"], "no-store")
         user = await self.get("/asr/tab-dictation.user.js", "voice.example.test")

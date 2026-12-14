@@ -114,6 +114,7 @@ class Resources:
 ORIGIN = f"http://{HOST}:{PORT}"
 PUBLIC = {
     "/": ("index.html", "text/html"),
+    "/identity.js": ("identity.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/meter.js": ("meter.js", "text/javascript"),
     "/polish.js": ("polish.js", "text/javascript"),
@@ -265,6 +266,7 @@ class Session:
         self.manual = ()
         self.context = False
         self.polish = False
+        self.endpoint_ms = 200
         self.clock = 0
         self.synced = False
         self.timeline = None
@@ -376,7 +378,13 @@ class Session:
         last_status = 0
         try:
             from recognizer import Recognizer
-            self.timeline = Timeline(lambda: Recognizer(self.models), log_gaps=True)
+            def create_engine():
+                engine = Recognizer(self.models)
+                engine.endpoint = lambda: self.endpoint_ms
+                engine.clock_ms = lambda: now_ms() + self.clock
+                return engine
+
+            self.timeline = Timeline(create_engine, log_gaps=True)
             ready = {"type": "ready", "key": self.capability,
                      "vocabulary": bool(self.models.precise), "timing": True}
             reported = None
@@ -391,6 +399,11 @@ class Session:
                 if isinstance(packet, str):
                     try:
                         prefs = json.loads(packet)
+                        if isinstance(prefs, dict) and prefs.get("type") == "endpoint":
+                            ms = prefs.get("ms")
+                            if type(ms) is int and 100 <= ms <= 1500:
+                                self.endpoint_ms = ms
+                            continue
                         if isinstance(prefs, dict) and prefs.get("type") == "clock":
                             self.sync_clock(prefs.get("at"), now_ms())
                             continue
@@ -564,10 +577,17 @@ class Hub:
                                                "const HUB = '" + origin + prefix + "'")
                 body = source.replace("@connect      127.0.0.1",
                                       "@connect      " + (self.external.hostname if external else HOST)).encode()
+            if name == "index.html":
+                version = re.search(rb"^// @version\s+([\d.]+)", (ROOT / "client.user.js").read_bytes(), re.M)[1]
+                updated = max(p.stat().st_mtime_ns for p in (
+                    *ROOT.glob("*.py"), *ROOT.glob("*.js"), *file.parent.glob("*.js"),
+                    *file.parent.glob("*.css"), file)) // 1_000_000
+                body = body.replace(b"<html ", b'<html data-version="' + version +
+                                    b'" data-updated-at="' + str(updated).encode() + b'" ', 1)
             if self.dev and name == "index.html":
                 body = body.replace(b"<html ", b'<html data-dev="true" ', 1)
             if external and name == "index.html":
-                body = body.decode().replace("仅在本机识别", "私网设备识别").encode()
+                body = body.replace(b"<html ", b'<html data-remote="true" ', 1)
             if name == "index.html" and not (ROOT / "dist/tab-dictation.dev.user.js").is_file():
                 body = body.replace(b'id="dev"', b'id="dev" hidden')
             response = reply(200, body, mime)
@@ -576,6 +596,11 @@ class Hub:
                 response.headers["Content-Security-Policy"] = SHARED_HEADERS["Content-Security-Policy"].replace(
                     "ws://127.0.0.1:17860", ("wss://" if external else "ws://") + host)
             return response
+        if path == "/local-models":
+            if header(request, "X-TD-Dashboard") != "1":
+                return reply(403, {"error":"dashboard only"})
+            from offline_polish import available_models
+            return reply(200, {"models": await asyncio.to_thread(available_models)})
         if path == "/health":
             return reply(200, {"ok": True, "resources": self.pressure(), "service": "tab-dictation",
                                "model": "SenseVoice + Qwen3 ASR" if self.precise else "SenseVoice",

@@ -1,0 +1,91 @@
+"""Capture timing and per-session silence settings without native inference."""
+import asyncio
+import json
+from types import SimpleNamespace
+import unittest
+
+from ledger import Entry
+from recognizer import Recognizer, WINDOW
+from server import Session
+from timeline import Timeline
+
+
+class Audio:
+    precise = False
+
+    def __init__(self):
+        self.created = []
+
+    def detector_for_endpoint(self, ms):
+        self.created.append(ms)
+        return SimpleNamespace(is_speech=lambda w: bool(w[0]),
+                               min_speech_duration_samples=lambda: WINDOW,
+                               min_silence_duration_samples=lambda: WINDOW)
+
+    async def decode(self, *args):
+        return "test"
+
+
+VOICE = b"\1\0" * WINDOW
+SILENT = bytes(WINDOW * 2)
+
+
+class Endpoint(unittest.IsolatedAsyncioTestCase):
+    async def test_preference_changes_next_segment_only(self):
+        model = Audio()
+        session, other = Session(model), Session(model)
+
+        async def packets():
+            engine = session.timeline.create_engine()
+            engine.feed(VOICE)
+            yield json.dumps({"type": "endpoint", "ms": 350})
+            for bad in (True, 99, 1501, "500", 200.5):
+                yield json.dumps({"type": "endpoint", "ms": bad})
+            engine.feed(VOICE + SILENT)
+            self.assertEqual(model.created, [200])
+            engine.feed(VOICE + SILENT)
+            self.assertEqual(model.created, [200, 350])
+            self.assertEqual(other.endpoint_ms, 200)
+            engine.end()
+            await asyncio.gather(*engine.jobs)
+            yield "stop"
+
+        class Socket:
+            def __aiter__(self):
+                return packets()
+
+            async def send(self, data):
+                pass
+
+            async def close(self):
+                pass
+
+        await session.run(Socket())
+
+    async def test_focus_audio_and_completion_use_distinct_clocks(self):
+        timeline = Timeline(lambda: Recognizer(Audio()))
+        target = timeline.tick("a", 1000, 1000, False, 1000)
+        target.entry = Entry()
+        target.engine.clock_ms = lambda: 2500
+        # Microphone starts after focus. A missing packet splits the batch.
+        pcm = SILENT * 2 + VOICE * 2 + SILENT
+        for i in range(8):
+            stamp = 1040 + 20*i + (60 if i >= 5 else 0)
+            timeline.frame(stamp, pcm[i*640:(i+1)*640], stamp+20)
+        timeline.tick("a", 1000, 1260, True, 1300)
+        await asyncio.gather(*target.engine.jobs)
+        event, = timeline.log_events()
+        self.assertEqual((event["focusStart"], event["focusEnd"]), (1000, 1260))
+        self.assertEqual((event["speechStart"], event["speechEnd"]), (1072, 1228))
+        self.assertEqual(event["recognizedAt"], 2500)
+        self.assertFalse(list(timeline.log_events()))
+
+    async def test_gap_has_no_focus_and_padded_tail_does_not_extend_speech(self):
+        timeline = Timeline(lambda: Recognizer(Audio()), log_gaps=True)
+        timeline.frame(1000, VOICE[:640], 2300)
+        engine = timeline.gap.engine
+        engine.end()
+        await asyncio.gather(*engine.jobs)
+        event, = timeline.log_events()
+        self.assertEqual((event["focusStart"], event["focusEnd"]), (None, None))
+        self.assertEqual((event["speechStart"], event["speechEnd"]), (1000, 1020))

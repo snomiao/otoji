@@ -29,7 +29,7 @@ function fixture() {
   let clock = 10000, sequence = 0, focused
   const requests = [], timers = new Map()
   const env = {
-    transform:null,wakeMode:false, now:() => clock, currentLock:()=>null, pinned:()=>false,
+    recordDelivery(){},closePanel:null,transform:null,wakeMode:false,focusTime:true, now:() => clock, currentLock:()=>null, pinned:()=>false,
     setTimeout(fn, delay = 0) {
       timers.set(++sequence, {at:clock + delay, fn})
       return sequence
@@ -45,7 +45,7 @@ function fixture() {
       'X-TD-Target':s.id, 'X-TD-Start':String(s.start),
       'X-TD-At':String(at), 'X-TD-Version':String(s.version)
     }),
-    eligible:el => !!el && el === focused,
+    eligible:(el,routed) => !!el && (routed || el === focused) && !el.private,
     deepFocus:() => focused,
     newGroup:el => ({el, expected:el.value, slices:[], prefix:'Before ', suffix:' after'}),
     value:el => el.value, selection:() => [7, 8], HTMLInputElement:Input, InputEvent:class {},
@@ -105,7 +105,7 @@ test('lost release and server error preserve the slice and version until the fin
   }
   previous.reply(200, {version:2, text:'Alpha done', done:true})
   assert.equal(f.slice.done, true)
-  assert.equal(f.input.value, 'Before Alpha after')
+  assert.equal(f.input.value, 'Before Alpha done after')
   assert.equal(other.value, 'Before X after')
   f.focus(f.input)
   assert.equal(f.input.value, 'Before Alpha done after')
@@ -199,7 +199,7 @@ test('terminal paste appends only finalized text in the same focused terminal', 
   const group = {el, expected:'', terminal:{}}
   const active = {id:'a', key:'test', group, text:'draft', version:1}
   const env = {
-    active, session:'test', rendering:false, debug:null, deepFocus:() => el,
+    recordDelivery(){},active, session:'test', rendering:false, debug:null, deepFocus:() => el,
     samePage:() => true, eligible:() => true, terminalScreen:() => group.terminal,
     selection:() => [0,0], acknowledge:(_, length) => written.push(length),
     DataTransfer:class { setData(type, text) { assert.equal(type, 'text/plain'); this.text = text } },
@@ -248,4 +248,46 @@ test('streaming is toast-only until the same version is confirmed, including a s
   poll({version:3,text:null,finalLength:11})
   assert.equal(f.input.value,'Before Hello world after')
   assert.equal(f.slice.preview,'')
+})
+
+test('original focus interval owns late finals, including when results arrive in reverse',()=>{
+  const f=fixture()
+  f.take('/tick').reply(200,{version:1,text:'partial',finalLength:0})
+  f.advance(50)
+  const other = new Input('Before X after')
+  f.focus(other)
+  const late=f.take('/release')
+  f.take('/tick').reply(200,{version:1,text:'second',finalLength:6})
+  late.reply(200,{version:2,text:'first',done:true})
+  assert.equal(f.input.value,'Before first after')
+  assert.equal(other.value,'Before second after')
+  assert.equal(f.env.deepFocus(),other)
+})
+
+test('late results cannot overwrite edits, replacement, opt-out or private targets',()=>{
+  for(const mode of ['edit','move','off','private']) {
+    const f=pendingRelease()
+    if(mode==='edit') f.input.value='manual'
+    if(mode==='move') f.input.parentElement={}
+    if(mode==='off') f.env.focusTime=false
+    if(mode==='private') f.input.private=true
+    f.release.reply(200,{version:2,text:'Alpha revised',done:true})
+    assert.equal(f.input.value,mode==='edit'?'manual':'Before Alpha after')
+  }
+})
+
+test('stable punctuation commits continuously and final correction replaces only the owned span',()=>{
+  const f=fixture()
+  let v=0
+  const hear=(text,end=0)=>{f.take('/tick').reply(200,{text,version:++v,finalLength:end});f.advance(140)}
+  hear('真的？第二')
+  hear('真的？第二句，继续')
+  assert.equal(f.input.value,'Before 真的？ after')
+  hear('真的？第二句，继续说')
+  assert.equal(f.input.value,'Before 真的？第二句， after')
+  hear('真的？第二句，继续说。','真的？第二句，继续说。'.length)
+  assert.equal(f.input.value,'Before 真的？第二句，继续说。 after')
+  for(const prefix of ['Price 3.14','Dr. Smith','1,200','example.com']) {
+    assert.equal(f.env.punctuationEnd(prefix,prefix+' next',0),0)
+  }
 })
