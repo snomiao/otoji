@@ -6,7 +6,7 @@ Choose a browser-only session or an independent local service. Both offer a Chin
 
 ## Microphone controls
 
-You can start the microphone and enroll a speaker without installing a userscript. These sessions keep transcripts in the microphone tab only. Other pages cannot report focus or sensitive fields in this mode. Pause before speaking private information. Install the userscript and start a new session to enable cross-tab delivery.
+You can start the microphone and enroll a speaker without installing a userscript. These sessions keep transcripts in the microphone tab only. Other pages cannot report focus or sensitive fields in this mode. Pause before speaking private information. When an enabled, compatible userscript connects, cross-tab delivery starts with new speech on the existing microphone session. An active owner in another tab takes precedence.
 
 The model panel lists wake routing, required ASR, optional speaker filtering, polish and delivery in order. Wake routing matches finalized text. Select a polish provider and a context scope. Automatic scope shares bounded recent history by origin. Page scope restricts history to the current page and uses extracted terms. It never uploads the full DOM. Sentence scope omits history and hints. Cloud processing requires explicit consent and a configured Worker.
 
@@ -84,7 +84,7 @@ For less memory use, run `.\start.ps1 -FastOnly` or pass `--fast-only` to `serve
 
 ## Delivery journal
 
-The notebook automatically omits dense loops of short speech fragments. **降噪** restores the raw view when disabled and offers a separate, undoable cleanup of unchanged notes saved before this session. Original session details, speech routing and delivery are independent of this display filter. Only the visible notebook text persists after reload.
+The notebook automatically omits dense loops of short speech fragments. **2c 短句过滤** restores the raw view when disabled and offers a separate, undoable cleanup of unchanged notes saved before this session. Original session details, speech routing and delivery are independent of this display filter. Only the visible notebook text persists after reload.
 
 After confirmed insertion, the client checks the last 512 characters for Mandarin homophones of observed 2–8 character words. The offline dictionary uses the primary reading without tones, so alternate readings can be missed. Matches get priority in the next vocabulary update. Only eligible visible matches can enter the cloud context. The generated syllable groups include the MIT notice from pinyin-pro. To regenerate, install pinyin-pro@3.29.5 in .run/bench and run node scripts/pinyin.cjs.
 

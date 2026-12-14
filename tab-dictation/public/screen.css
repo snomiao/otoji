@@ -413,7 +413,7 @@ footer > span:last-child { margin-inline-start:auto; }
 #reply-dialog { width:min(720px,94vw); box-sizing:border-box; }
 #reply-dialog #reading-settings { padding:10px 0; margin:0; border:none; }
 
-.td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto auto;column-gap:5px}
+.td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto auto;column-gap:4px}
 .pipeline #named-settings #name-style {grid-column:2}
 .pipeline #named-settings .naming-actions {gap:4px;flex-wrap:nowrap}
 #naming-help {border:1px solid currentColor;border-radius:50%;width:19px;height:19px;padding:0;background:none;color:#396758;font:600 13px/1 system-ui;cursor:pointer}
@@ -574,3 +574,6 @@ dialog.polish-config { width:min(580px,94vw); box-sizing:border-box; max-height:
   .log-panel .note-actions { gap:2px; }
   .log-panel .note-actions button { font-size:12px; padding:7px 4px; }
 }
+
+.pipeline #repeat-settings #notes-filter {grid-column:2/-1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.pipeline #capability-list.model-menu {padding:6px;}

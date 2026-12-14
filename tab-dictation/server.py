@@ -117,6 +117,8 @@ PUBLIC = {
     "/latency.js": ("latency.js", "text/javascript"),
     "/locations.js": ("locations.js", "text/javascript"),
     "/identity.js": ("identity.js", "text/javascript"),
+    "/engine.js": ("engine.js", "text/javascript"),
+    "/speaker-api.js": ("speaker-api.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/meter.js": ("meter.js", "text/javascript"),
     "/polish.js": ("polish.js", "text/javascript"),
@@ -142,7 +144,7 @@ SHARED_HEADERS = {
     "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
     "Content-Security-Policy": (
         "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 https://*.workers.dev; "
+        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 https:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
 }
@@ -617,6 +619,8 @@ class Hub:
             name, mime = PUBLIC[path]
             loader = name == "tab-dictation.dev.user.js"
             file = ROOT / ("dist" if loader else "public") / name
+            if name == "engine.js":
+                file = ROOT / "browser" / name
             if name == "tab-dictation.user.js":
                 file = build_client()
             if not file.is_file():
