@@ -58,7 +58,7 @@ function pageData({local,on,hot,id,now,session,owner,pageId,seal,openBox,keyFor}
         state.history.length = Math.min(50,state.history.length)
         document.dispatchEvent(new CustomEvent('tab-dictation:cue',{detail:'write'}))
         document.dispatchEvent(new CustomEvent('tab-dictation:delivered',{detail:JSON.stringify({origin,
-          target:value.target,text:value.text,visible:value.visible})}))
+          target:value.target,page,text:value.text,visible:value.visible})}))
         return
       }
       if (action === 'clear') {

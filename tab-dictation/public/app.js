@@ -476,10 +476,10 @@
       const words = Array.isArray(row.visible) ? row.visible.filter(w=>typeof w==='string' &&
         /^\p{L}[\p{L}\p{M}]{1,23}$/u.test(w) && localPolish(w)).slice(0,32) : []
       const entries = (recent.get(row.origin)||[]).filter(item=>item.target!==row.target)
-      entries.push({target:row.target,text:localPolish(row.text) ? row.text.slice(0,256) : '',words})
+      entries.push({target:row.target,page:row.page,text:localPolish(row.text) ? row.text.slice(0,256) : '',words})
       recent.set(row.origin,entries.slice(-6))
     })
-    listen(document,'change',event=>{ if (event.target?.id==='polish-context') recent.clear() })
+    listen(document,'change',event=>{ if (['polish-context','polish-range'].includes(event.target?.id)) recent.clear() })
     listen($('log-clear'),'click',()=>recent.clear())
     let nextSuggestion = 0
     const suggestions = new Map()
@@ -489,8 +489,9 @@
         if (!s?.key || s.ws?.readyState !== WebSocket.OPEN || signal.aborted)
           return reject(new Error('Microphone unavailable'))
         const id = ++nextSuggestion
-        const {origin,includeContext=true,...payload}=body
-        const rows=includeContext && origin ? recent.get(origin)||[] : []
+        const {origin,page,includeContext=true,...payload}=body
+        const rows=includeContext && origin ? (recent.get(origin)||[]).filter(row=>
+          page === undefined || (typeof page === 'string' && page.length === 32 && row.page === page)) : []
         const texts=rows.map(r=>r.text).filter(t=>t && !t.includes(body.text)).slice(-4)
         const context=includeContext ? [...new Set([...body.context,...(rows.at(-1)?.words||[])])].slice(0,32) : []
         const packet={type:'local-polish',id,body:{...payload,context,recent:texts,history:includeContext ? body.history.slice(-2) : []}}
@@ -706,6 +707,12 @@
       draw()
     }
     mountAdapters()
+    const input = $('auto-input')
+    if (input) {
+      try { history.autoInput ??= localStorage.getItem('otoji.autoInput') !== 'off' } catch {}
+      input.checked = history.autoInput !== false
+    }
+    const writing = () => input?.checked !== false
     const wake = $('wake-enabled'), wakeFilter = $('wake-filter')
     if (wakeFilter && wake) {
       wakeFilter.checked = false
@@ -790,13 +797,14 @@
       wakeSend.checked = false
       listen(wakeSend,'change',()=>{ if (current?.key) announce(current.key) })
       listen(document,'tab-dictation:check-wake-send',event=>{
-        if (current?.key && wake?.checked && wakeSend.checked && localPolish(event.detail))
+        if (writing() && current?.key && wake?.checked && wakeSend.checked && localPolish(event.detail))
           event.preventDefault()
       })
     }
     if (wake) {
       wake.checked = false
       listen(wake,'change',() => {
+        if (!writing()) wake.checked = false
         if (wakeFilter) wakeFilter.checked = wake.checked
         if (wakeSend) {
           wakeSend.disabled = !wake.checked
@@ -806,12 +814,16 @@
       })
     }
     const delay = $('send-delay')
-    const sendDelay = () => Math.max(500,Math.min(5000,Math.round((Number(delay?.value)||1.5)*1000)))
+    const sendDelay = () => Math.max(500,Math.min(5000,Math.round(Number(delay?.value)||1500)))
     if (delay) {
-      try { delay.value = localStorage.getItem('otoji.sendDelaySeconds') || '1.5' } catch { delay.value='1.5' }
+      try {
+        delay.value = localStorage.getItem('otoji.sendDelayMs') ||
+          String((Number(localStorage.getItem('otoji.sendDelaySeconds'))||1.5)*1000)
+      } catch { delay.value='1500' }
+      delay.value=String(sendDelay())
       listen(delay,'change',()=>{
-        delay.value=String(sendDelay()/1000)
-        try { localStorage.setItem('otoji.sendDelaySeconds',delay.value) } catch {}
+        delay.value=String(sendDelay())
+        try { localStorage.setItem('otoji.sendDelayMs',delay.value) } catch {}
         if (current?.key) announce(current.key)
       })
     }
@@ -822,8 +834,10 @@
     function reflectRule(fromCheckbox = false) {
       if (!level || !local) return
       if (fromCheckbox && [1,2].includes(rule())) level.value = local.checked ? '2' : '1'
-      local.disabled = rule() === 0
-      if (rule() < 3) local.checked = rule() === 2
+      local.disabled = !writing() || rule() === 0 || !!polish?.isLocal?.() ||
+        (scriptReady() && document.documentElement.dataset.tabDictationAuto !== '1')
+      if (local.disabled) local.checked = false
+      else if (rule() < 3) local.checked = rule() === 2
       $('lock-note').textContent = [
         '双击不会锁定。定稿写入当前焦点所在的输入框。',
         '切到其他页暂停，返回后继续。可在本页操作其他控件。',
@@ -840,8 +854,39 @@
         if (current?.key) announce(current.key)
       })
     }
+    function reflectInput() {
+      const enabled = writing()
+      for (const field of [level,focusTime,wake,wakeFilter]) if (field) field.disabled = !enabled
+      if (!enabled) {
+        if (wake) wake.checked = false
+        if (wakeFilter) wakeFilter.checked = false
+        if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
+      }
+      if (!enabled || polish?.isLocal?.()) {
+        if (local) local.checked = false
+        if (level && rule() === 2) level.value = '1'
+      }
+      reflectRule()
+      if ($('write-path')) $('write-path').textContent = enabled ? '其他标签页的输入框' : '仅听写记录'
+      if ($('delivery-note')) $('delivery-note').textContent = !enabled ? '仅保留听写记录，不写入或发送。' :
+        polish?.isLocal?.() ? '本机润稿仅提供建议，自动发送暂停。' :
+        '仅向已锁定的聊天框自动发送。新语音或待写入内容会重新计时。'
+    }
+    reflectInput()
+    if (input) listen(input,'change',()=>{
+      history.autoInput = input.checked
+      try { localStorage.setItem('otoji.autoInput',input.checked ? 'on' : 'off') } catch {}
+      reflectInput()
+      if (current?.key) announce(current.key)
+    })
+    listen(document,'click',event=>{
+      if (['polish-toggle','polish-offline-toggle'].includes(event.target?.id)) reflectInput()
+    })
+    listen(document,'change',event=>{
+      if (['polish-enabled','polish-model','polish-range'].includes(event.target?.id)) reflectInput()
+    })
     function sendMode() {
-      if (polish?.isLocal?.()) return ''
+      if (!writing() || polish?.isLocal?.()) return ''
       return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
@@ -859,8 +904,8 @@
     function announce(key, old = '') {
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
-          focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
-          wake:!!(key && wake?.checked), sendDelay:sendDelay(), wakeSend:!!(key && wake?.checked && wakeSend?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(key && !polish?.isLocal?.() && rule() && local?.checked),
+          autoInput:writing(), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(),
+          wake:!!(writing() && key && wake?.checked), sendDelay:sendDelay(), wakeSend:!!(writing() && key && wake?.checked && wakeSend?.checked), sendMode:key ? sendMode() : '', level:rule(), autoSend:!!(writing() && key && !polish?.isLocal?.() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
     }
@@ -897,7 +942,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.17.1', latestLoader = '1.4.1'
+    const latestClient = '1.18.0', latestLoader = '1.4.1'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -915,10 +960,14 @@
       const ready = scriptReady()
       const oldClient = ready && document.documentElement.dataset.tabDictationAuto !== '1'
       if (sendHint) sendHint.textContent = oldClient ? '锁定发送需要 1.9.0 或更新版脚本。普通听写仍然可用。' : sendGuide
-      if (local) local.disabled = oldClient
+      if (local) local.disabled = oldClient || !writing() || rule() === 0 || !!polish?.isLocal?.()
       const legacy = !ready && document.documentElement.dataset.tabDictation === '1'
       const data = document.documentElement.dataset
       const clientUpdate = showVersion($('script-version'), '用户脚本', data.tabDictationVersion, latestClient, ready || legacy)
+      if (input && ready && clientUpdate) {
+        input.disabled = true
+        $('delivery-note').textContent = '请先更新用户脚本并重新打开目标页面，再切换自动输入。'
+      } else if (input) input.disabled = false
       const loader = $('loader-version')
       const hasLoader = data.tabDictationDev === '1'
       if (loader) loader.hidden = !hasLoader && data.dev !== 'true' && $('dev').hidden
@@ -933,7 +982,7 @@
         clientUpdate ? '更新用户脚本' : ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
       if (legacy) $('detail').textContent = '当前脚本缺少敏感内容保护协议，请先更新用户脚本。'
       $('test').disabled = !ready
-      if (!current) toggle.disabled = !ready
+      if (!current) toggle.disabled = !ready || (!writing() && clientUpdate)
       if (ready && !current && document.body.dataset.mode === 'off')
         $('detail').textContent = '开启后，切到目标输入框。'
     }
@@ -1008,7 +1057,7 @@
       polish?.stop?.()
       if (local) local.checked = false
       if (level && rule() === 2) level.value = '1'
-      reflectRule()
+      reflectInput()
       if (sendState) {
         sendState.dataset.locked = 'false'
         sendState.textContent = '自动发送已关闭'
@@ -1077,7 +1126,7 @@
     }
 
     async function start(resume) {
-      if (current || !scriptReady() || ui.signal.aborted) {
+      if (current || !scriptReady() || (!writing() && input?.disabled) || ui.signal.aborted) {
         releaseStream(resume)
         return
       }
@@ -1208,9 +1257,9 @@
             return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
           }
           if (msg.type === 'log') {
-            if (s.key && wake?.checked && msg.finalized > 0)
+            if (writing() && s.key && wake?.checked && msg.finalized > 0)
               document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(msg)}))
-            if (s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+            if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
               document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                 detail:JSON.stringify({target:msg.target, version:msg.version})
               }))
@@ -1218,6 +1267,11 @@
             return
           }
           if (msg.type === 'status') {
+            if (!writing()) {
+              s.target = undefined
+              setMode('listening','仅记录','自动输入已关闭。')
+              return
+            }
             const route = msg.target ? msg.route || 'active' : ''
             if (route !== (s.route || '')) {
               s.route = route

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.17.1
+// @version      1.18.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -107,7 +107,39 @@
   let transform = null
   let sendDelay = 1500
   let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
+  let autoInput = true, inputSince = 0
+  // Re-read the shared switch at each delivery boundary. A suspended tab
+  // can miss both edges of the switch and resume with its old editor intact.
+  function inputAllowed(live = GM_getValue(STATE,null)) {
+    return !!session && autoInput && live?.key === session && live.autoInput !== false &&
+      (live.inputSince || 0) === inputSince
+  }
+
+  function inputSettings(status,previous) {
+    const enabled = status.autoInput !== false
+    const same = status.key && status.key === previous?.key
+    const since = same ? (enabled && previous.autoInput === false ? status.at : previous.inputSince || 0) : 0
+    return {autoInput:enabled, inputSince:since, autoSend:enabled && status.autoSend === true,
+      wake:enabled && status.wake === true, wakeSend:enabled && status.wake === true && status.wakeSend === true}
+  }
+
+  // Wake commands can originate from a no-target journal entry. Ignore
+  // delayed finals whose audio predates re-enabling automatic input.
+  function onWake(node,name,fn,options) {
+    if (name !== 'tab-dictation:wake-log') return on(node,name,fn,options)
+    on(node,name,event => {
+      if (!inputAllowed()) return
+      if (inputSince) {
+        let start
+        try { start = JSON.parse(event.detail)?.start } catch { return }
+        if (!Number.isFinite(start) || start <= inputSince) return
+      }
+      fn(event)
+    },options)
+  }
+
   function currentLock() {
+    if (!autoInput) return null
     const item = GM_getValue(LOCK,null)
     return item && session && item.tag === session.slice(0,12) &&
       item.until > now() && item.until - now() <= 7000 ? item : null
@@ -132,7 +164,7 @@
     })
     on(document,'tab-dictation:candidate',async event => {
       const lock = currentLock()
-      if (!session || !crypto.subtle || !event.detail || event.detail.length > 8192) return
+      if (!inputAllowed() || !crypto.subtle || !event.detail || event.detail.length > 8192) return
       try {
         const result = JSON.parse(event.detail)
         const {target,tab,page,index,mode} = result
@@ -397,15 +429,27 @@
     if (!key || key !== session) transform = null
     sendDelay = delayMs(value?.sendDelay)
     focusTime = value?.focusTime !== false
-    const wake = !!(key && value?.wake)
-    if (wakeMode !== wake) {
+    const enabled = value?.autoInput !== false
+    const since = value?.inputSince || 0
+    const switched = enabled !== autoInput || since !== inputSince
+    if (switched) {
+      // Cancel outstanding wake commands even after a missed off/on pair.
+      autoInput = false
+      syncWake?.()
+      transform = null
+      inputSince = since
+      autoInput = enabled
+    }
+    const wake = !!(enabled && key && value?.wake)
+    if (wakeMode !== wake || switched) {
       wakeMode = wake
-      release(true)
+      if (!active?.mode) release(true)
       fields = new WeakMap()
+      if (remoteNonce) syncLock()
     }
     const previousRule = level + '/' + autoSend
     level = Number.isInteger(value?.level) && value.level >= 0 && value.level <= 4 ? value.level : 1
-    autoSend = !!(key && level && value?.autoSend === true)
+    autoSend = !!(autoInput && key && level && value?.autoSend === true)
     sendMode = key && ['cloud','local'].includes(value.sendMode) ? value.sendMode : ''
     if (active?.group.lock && key === session && key) {
       const l = active.group.lock
@@ -555,12 +599,14 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, echo: status.echo, context: status.context,
-        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, autoSend:status.autoSend === true, sendDelay:delayMs(status.sendDelay), focusTime:status.focusTime !== false, wake:status.wake === true, wakeSend:status.wake === true && status.wakeSend === true}
+        scope:status.scope, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay),
+        focusTime:status.focusTime !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
+      if (!next.autoInput && next.key && GM_getValue(LOCK,null)?.tag === next.key.slice(0,12)) GM_deleteValue(LOCK)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.17.1'
+      document.documentElement.dataset.tabDictationVersion = '1.18.0'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -708,7 +754,7 @@
   function terminalPaste(group, confirm = false) {
     const slice = active
     const el = group.el
-    if (!slice || slice.group !== group || group.dead || !slice.id || slice.key !== session ||
+    if (!inputAllowed() || !slice || slice.group !== group || group.dead || !slice.id || slice.key !== session ||
         slice.until || deepFocus() !== el || !samePage() || !eligible(el) ||
         terminalScreen(el) !== group.terminal || el.value !== group.expected) return
     const previous = group.pasted || ''
@@ -2065,7 +2111,7 @@ SOFTWARE.
   function rewriteDraft(slice,reply) {
     const g = slice.group, el = g.el
     const {raw,text} = reply
-    if (active !== slice || slice.until || slice.done || g.dead || g.lock || g.terminal || g.slices.length !== 1 ||
+    if (!inputAllowed() || active !== slice || slice.until || slice.done || g.dead || g.lock || g.terminal || g.slices.length !== 1 ||
         el.isContentEditable || !eligible(el) || deepFocus() !== el || !samePage() || !document.hasFocus() ||
         document.hidden || suspended || blocked || composing || rendering || validUntil < now() ||
         slice.written !== slice.version || slice.length !== slice.text.length || g.expected !== value(el) ||
@@ -2110,7 +2156,7 @@ SOFTWARE.
         !samePage() || currentLock()?.nonce !== l.nonce || !eligible(l.el) ||
         l.el.parentElement !== l.parent || l.el.form !== l.form || hot?.signal.aborted) return false
     const state = GM_getValue(STATE,null)
-    return state?.key === session && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000 &&
+    return inputAllowed(state) && state.sendMode === l.mode && Math.abs(now() - state.at) < 15000 &&
       (l.draft || (state.autoSend === true && autoSend && state.level === level))
   }
 
@@ -2123,7 +2169,7 @@ SOFTWARE.
       syncLock()
       return
     }
-    if (wakeMode || local || window !== window.top || !session || !level) return
+    if (wakeMode || local || window !== window.top || !inputAllowed() || !level) return
     if (event.type === 'dblclick' && (!active || active.mode) && editing && deepFocus() === editing &&
         event.composedPath().includes(editing) && value(editing) === '') {
       editing = null
@@ -2326,7 +2372,7 @@ SOFTWARE.
   function render(group) {
     const el = group.el
     const late = active?.group !== group
-    if (wakeMode || group.dead || !samePage()) return
+    if (wakeMode || group.dead || !samePage() || !inputAllowed()) return
     if (late ? !lateOwner(group) : (el !== deepFocus() && !pinned(el)) || !eligible(el)) return
     if (group.terminal) return terminalPaste(group)
     if (group.lock?.busy) return
@@ -2389,12 +2435,13 @@ SOFTWARE.
   }
 
   function replaceDraft(group,next,data,cursor,accepted,late=false) {
+    if (!inputAllowed() || group.dead) return
     const el = group.el
     const props = {inputType:'insertReplacementText', data, bubbles:true, composed:true}
     rendering = true
     try {
       if (!el.dispatchEvent(new InputEvent('beforeinput', {...props, cancelable:true}))) return invalidate(group)
-      if (value(el) !== group.expected || (late ? !lateOwner(group) :
+      if (group.dead || !inputAllowed() || value(el) !== group.expected || (late ? !lateOwner(group) :
           (el !== deepFocus() && !pinned(el)) || !eligible(el))) return invalidate(group)
       if (el.isContentEditable) {
         if (!richInsert(group, data, cursor - group.prefix.length)) return invalidate(group)
@@ -2632,6 +2679,15 @@ SOFTWARE.
       }
       return
     }
+    // Keep the ordinary no-target journal path while log-only is active.
+    // Check eligibility first so password/paused intervals still mask audio.
+    // A focused field may become private without firing another focus event.
+    if (!inputAllowed()) {
+      release(true)
+      clearTimeout(restart)
+      restart = setTimeout(reconcile, 140)
+      return
+    }
     if (!active?.mode && active?.group.el === el &&
         (active.group.expected === value(el) || (active.group.lock?.clicked && value(el) === ''))) return
     release()
@@ -2730,7 +2786,7 @@ SOFTWARE.
   // Only an explicit wake command can append to a bound, unfocused editor.
   // Use the native setter so controlled inputs see exactly one edit.
   function routeDraft(el,text,sending=false) {
-    if (!wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
+    if (!inputAllowed() || !wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
     const before = value(el)
     if (!sending) text = transformDraft(el,text) || text
     if (!eligible(el,true) || value(el) !== before) return false
@@ -2741,7 +2797,7 @@ SOFTWARE.
     rendering = true
     try {
       if (!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) ||
-          !eligible(el,true) || value(el) !== before) return false
+          !inputAllowed() || !wakeMode || !eligible(el,true) || value(el) !== before) return false
       if (slackEditor(el)) {
         if (!slackInsert(el,next,next.length)) return false
       } else if (el.isContentEditable) {
@@ -2761,9 +2817,9 @@ SOFTWARE.
   panelSession = pageData({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
   /*__wake-client__*/
-  syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
-    session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
-    sendButton:el=>sendControl(el,true),
+  syncWake = installWake({local,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+    session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
+    sendButton:el=>inputAllowed() ? sendControl(el,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
     bindSelection:()=>syncReading?.bindSelection?.()})
   /*__reading-client__*/

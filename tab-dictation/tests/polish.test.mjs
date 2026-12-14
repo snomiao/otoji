@@ -535,7 +535,7 @@ function dashboardUI() {
       this[type] = (isTrusted = true) => { if (!signal.aborted) listener({ isTrusted }) }
     },
   })
-  for (const id of ['polish-picker','polish-model','polish-refresh','polish-model-info','polish-context',
+  for (const id of ['polish-picker','polish-enabled','polish-range','polish-model','polish-refresh','polish-model-info','polish-context',
     'polish-local-controls','polish-local-status']) byId.set(id,node())
   const ui = {
     root: node(), state: {}, document: { createElement: node, querySelector: node, getElementById:id=>byId.get(id) },
@@ -657,12 +657,113 @@ test('installed model selection is local, opt-in and never exports disabled cont
   dashboard.dispose()
 })
 
+test('unified native switch cannot silently change provider or share local page context', async()=>{
+  const {ui,byId,node,sent} = dashboardUI()
+  const requests = []
+  ui.localModels = async()=>[{name:'qwen3:4b',size:2048}]
+  ui.localRequest = async body=>{requests.push(body);return {text:'Okay.'}}
+  const dashboard = session(null,ui)
+  dashboard.ready()
+  const check = byId.get('polish-enabled'), model = byId.get('polish-model')
+  const range = byId.get('polish-range')
+  check.checked = true
+  check.change(false)
+  assert.equal(check.checked,false)
+  check.checked = true
+  check.change()
+  assert.equal(dashboard.isLocal(),true)
+  assert.equal(sent.length,1)
+  await flush()
+  range.value = 'page'
+  range.change()
+  const origin = 'https://private.example'
+  for (const key of ['a','b','a']) {
+    dashboard.update(log('okay',{origin,page:key.repeat(32)}),node(),key+requests.length)
+    await flush()
+  }
+  assert.deepEqual(requests.map(r=>r.history.length),[0,0,1])
+  assert.equal(requests[0].page,'a'.repeat(32))
+  assert.equal(requests[0].origin,origin)
+  range.value = 'sentence'
+  range.change()
+  assert.equal(byId.get('polish-context').checked,false)
+  dashboard.update(log('okay',{origin}),node(),'sentence')
+  await flush()
+  assert.equal(requests[3].includeContext,false)
+  assert.equal(requests[3].history.length,0)
+  assert.equal(requests[3].context.length,0)
+  model.value = 'api'
+  model.change()
+  assert.equal(check.checked,false)
+  assert.equal(dashboard.isEnabled(),false)
+  check.checked = true
+  check.change()
+  assert.equal(check.checked,false)
+  assert.match(byId.get('polish-notice').textContent,/确认发送范围/)
+  assert.equal(dashboard.calls.length,0)
+  assert.equal(requests.length,4)
+})
+
+test('browser auto requires explicit API consent, page affinity isolates history, sentence discloses only text',async()=>{
+  const {ui,byId,node,rendered} = dashboardUI()
+  ui.document.documentElement = {dataset:{browser:'true'}}
+  const dashboard = session(null,ui)
+  dashboard.ready()
+  const check = byId.get('polish-enabled'), model = byId.get('polish-model')
+  const range = byId.get('polish-range')
+  check.checked = true
+  check.change()
+  assert.equal(check.checked,false)
+  assert.equal(dashboard.isEnabled(),false)
+  assert.ok(rendered.some(e=>e.open))
+  const consent = () => {
+    byId.get('polish-url').value = endpoint
+    byId.get('polish-token').value = token
+    byId.get('polish-toggle').click()
+    assert.equal(check.checked,true)
+    assert.equal(model.value,'api')
+  }
+  range.value = 'page'
+  range.change()
+  consent()
+  const run = async (page,key)=>{
+    dashboard.update(log('hello',{origin:'https://private.example',page:page.repeat(32)}),node(),key)
+    await flush()
+    const call = dashboard.calls.at(-1)
+    assert.deepEqual(Object.keys(call.data).sort(),['context','history','text'])
+    call.answer('Hello.')
+    await flush()
+    return call
+  }
+  const a = await run('a','a1'), b = await run('b','b1'), again = await run('a','a2')
+  assert.notEqual(affinity(a),affinity(b))
+  assert.equal(affinity(a),affinity(again))
+  assert.equal(b.data.history.length,0)
+  assert.equal(again.data.history.length,1)
+  assert.deepEqual(again.data.context,['Otoji'])
+  range.value = 'sentence'
+  range.change()
+  assert.equal(check.checked,false)
+  assert.equal(dashboard.isEnabled(),false)
+  assert.equal(byId.get('polish-token').value,'')
+  assert.ok(rendered.some(e=>e.textContent?.includes('不含提示词和历史')))
+  consent()
+  for (const key of ['s1','s2']) {
+    const call = await run('a',key)
+    assert.deepEqual(call.data,{text:'hello',context:[],history:[]})
+  }
+  check.checked = false
+  check.change()
+  assert.equal(dashboard.isEnabled(),false)
+})
+
 test('browser mode hides the local provider even with a transport', () => {
   const { ui, byId } = dashboardUI()
   ui.document.documentElement = { dataset:{browser:'true'} }
   ui.localRequest = ui.localModels = () => assert.fail()
   session(null, ui)
-  assert.equal(byId.get('polish-picker').hidden,true)
+  assert.equal(byId.get('polish-picker').hidden,false)
+  assert.equal(byId.get('polish-refresh').hidden,true)
   assert.equal(byId.has('polish-offline-toggle'), false)
 })
 

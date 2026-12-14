@@ -191,7 +191,7 @@ test('rewrite updates a unique span, preserves subsequent drafts and rejects mov
   const group = {slices:[],el,prefix:'a ',suffix:'',points:[4,4],expected:el.value}
   const slice = {group,written:2,version:2,text:'元马',length:2}
   group.slices.push(slice)
-  const state = {active:slice,value:el=>el.value,eligible:()=>true,deepFocus:()=>el,samePage:()=>true,
+  const state = {inputAllowed:()=>true,active:slice,value:el=>el.value,eligible:()=>true,deepFocus:()=>el,samePage:()=>true,
     document:{hasFocus:()=>true},suspended:false,blocked:false,composing:false,rendering:false,
     validUntil:100,now:()=>50,selection:()=>[4,4],space:()=>'',
     replaceDraft(g,next){g.expected = el.value = next}}
@@ -207,6 +207,10 @@ test('rewrite updates a unique span, preserves subsequent drafts and rejects mov
   group.lock = {}
   assert.equal(apply(),false)
   group.lock = null
+  state.inputAllowed=()=>false
+  assert.equal(apply(),false)
+  assert.equal(el.value,'a 元马')
+  state.inputAllowed=()=>true
   assert.equal(apply(),true)
   assert.equal(el.value,'a 源码')
   assert.equal(apply(),false)

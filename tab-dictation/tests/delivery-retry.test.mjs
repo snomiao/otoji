@@ -11,6 +11,7 @@ function section(from, to) {
   return client.slice(start, end)
 }
 const source = [
+  section('function inputAllowed(', 'function currentLock('),
   section('function render(group)', 'function poll(slice)'),
   section('function poll(slice)', 'function reconcile()'),
   section('function reconcile()', 'function manual(')
@@ -29,6 +30,7 @@ function fixture() {
   let clock = 10000, sequence = 0, focused
   const requests = [], timers = new Map()
   const env = {
+    STATE:'state',autoInput:true,inputSince:0,live:{key:'a'.repeat(48)},GM_getValue:()=>env.live,
     recordDelivery(){},closePanel:null,transform:null,wakeMode:false,focusTime:true, now:() => clock, currentLock:()=>null, pinned:()=>false,
     setTimeout(fn, delay = 0) {
       timers.set(++sequence, {at:clock + delay, fn})
@@ -199,7 +201,7 @@ test('terminal paste appends only finalized text in the same focused terminal', 
   const group = {el, expected:'', terminal:{}}
   const active = {id:'a', key:'test', group, text:'draft', version:1}
   const env = {
-    recordDelivery(){},active, session:'test', rendering:false, debug:null, deepFocus:() => el,
+    inputAllowed:()=>true,recordDelivery(){},active, session:'test', rendering:false, debug:null, deepFocus:() => el,
     samePage:() => true, eligible:() => true, terminalScreen:() => group.terminal,
     selection:() => [0,0], acknowledge:(_, length) => written.push(length),
     DataTransfer:class { setData(type, text) { assert.equal(type, 'text/plain'); this.text = text } },
@@ -222,6 +224,11 @@ test('terminal paste appends only finalized text in the same focused terminal', 
     active.finalVersion = ++active.version
     paste()
   }
+  active.text = 'hello 世界 blocked'
+  active.finalVersion = ++active.version
+  env.inputAllowed=()=>false
+  env.terminalPaste(group,true)
+  env.inputAllowed=()=>true
   active.text = 'hello 世界 stale'
   env.deepFocus = () => null
   paste()
@@ -290,4 +297,94 @@ test('stable punctuation commits continuously and final correction replaces only
   for(const prefix of ['Price 3.14','Dr. Smith','1,200','example.com']) {
     assert.equal(f.env.punctuationEnd(prefix,prefix+' next',0),0)
   }
+})
+
+function withInputSwitch() {
+  const f = fixture()
+  const e = f.env
+  Object.assign(e, {
+    validUntil:e.now()+15000, sendDelay:1500, level:1, autoSend:false,
+    remoteNonce:'', syncWake:null, syncReading:null, refreshFocus(){}, scope:'site', topK:128,
+    document:{hidden:false,hasFocus:()=>true}, delayMs:()=>1500,
+    suppression:el=>el?.private ? 'sensitive' : ''
+  })
+  runInNewContext(section('function state(value)', '  GM_addValueChangeListener(STATE,'), e)
+  f.switchInput = (autoInput,notify=true) => {
+    const status = {key:e.session, at:e.now(), autoInput, autoSend:true, level:1}
+    e.live = {...status,...e.inputSettings(status,e.live)}
+    if (notify) e.state(e.live)
+  }
+  return f
+}
+
+test('log-only closes pending drafts and skips ordinary targets, while keeping password masks alive',()=>{
+  const f=withInputSwitch()
+  const old=f.take('/tick')
+  f.switchInput(false)
+  assert.equal(f.env.active,null)
+  assert.equal(f.env.live.autoSend,false)
+  const late=f.take('/release')
+  old.reply(200,{version:1,text:'stale',finalLength:5})
+  f.advance(160)
+  assert.equal(f.requests.length,0)
+  f.input.private=true
+  f.advance(160)
+  assert.equal(f.env.active.mode,'sensitive')
+  f.take('/tick')
+  f.switchInput(true)
+  assert.equal(f.env.active.mode,'sensitive')
+  f.input.private=false
+  const fresh=f.focus(f.input)
+  assert.notEqual(fresh.id,f.slice.id)
+  f.take('/release')
+  late.reply(200,{version:2,text:'stale',done:true})
+  assert.equal(f.input.value,'Before X after')
+  f.take('/tick').reply(200,{version:1,text:'fresh',finalLength:5})
+  assert.equal(f.input.value,'Before fresh after')
+})
+
+test('old intervals cannot write while manager notifications lag or a beforeinput handler disables delivery',()=>{
+  for (const scenario of ['off','missed','handler']) {
+    const f=withInputSwitch()
+    if (scenario==='handler') f.input.dispatchEvent=()=>{ f.switchInput(false); return true }
+    else {
+      f.switchInput(false,false)
+      if (scenario==='missed') f.switchInput(true,false)
+    }
+    f.take('/tick').reply(200,{version:1,text:'blocked',finalLength:7})
+    assert.equal(f.input.value,'Before X after',scenario)
+  }
+})
+
+test('input is on by default and re-enable fences wake logs that began while off',()=>{
+  const f=withInputSwitch(), e=f.env
+  assert.equal(e.inputSettings({key:e.session},null).autoInput,true)
+  let listen
+  const routed=[]
+  e.on=(_,name,fn)=>{ listen=fn }
+  e.onWake(null,'tab-dictation:wake-log',event=>routed.push(event.detail))
+  const speak=start=>listen({detail:JSON.stringify({start})})
+  f.switchInput(false)
+  speak(9000)
+  f.advance(50)
+  f.switchInput(true)
+  const cutoff=e.inputSince
+  f.advance(10)
+  f.switchInput(true)
+  assert.equal(e.inputSince,cutoff)
+  speak(9000)
+  speak(cutoff)
+  speak(cutoff+1)
+  assert.deepEqual(routed,[JSON.stringify({start:cutoff+1})])
+})
+
+test('automatic lock cannot authorize a pending send once manager storage switches off',()=>{
+  const f=withInputSwitch(), e=f.env
+  runInNewContext(section('function locked(slice,l)', 'function toggleLock(event)'),e)
+  const l=e.active.group.lock={el:f.input,target:e.active.id,key:e.session,mode:'local',nonce:'n'}
+  Object.assign(e,{hot:null,currentLock:()=>l,sendMode:'local',autoSend:true})
+  Object.assign(e.live,{sendMode:'local',autoSend:true,level:1,at:e.now()})
+  assert.equal(e.locked(f.slice,l),true)
+  e.live.autoInput=false
+  assert.equal(e.locked(f.slice,l),false)
 })

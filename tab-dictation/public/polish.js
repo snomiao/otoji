@@ -82,7 +82,8 @@
     return ''
   }
 
-  function conversations(endpoint, token, report, onPolish, localRequest, {model='auto',includeContext=true}={}) {
+  function conversations(endpoint, token, report, onPolish, localRequest, {model='auto',scope='auto'}={}) {
+    const includeContext = scope !== 'sentence'
     const offline = typeof localRequest === 'function'
     const pages = new Map()
     const seen = new Map()
@@ -155,7 +156,9 @@
         if (offline) {
           // Use only the already authorized microphone connection. Never
           // forward local failures, context or credentials to a cloud provider.
-          result = await localRequest({...JSON.parse(body),model,includeContext,origin:job.trace.origin}, controller.signal)
+          const local = {...JSON.parse(body),model,includeContext,origin:job.trace.origin}
+          if (scope === 'page') local.page = job.page
+          result = await localRequest(local, controller.signal)
           if (result?.error) {
             finish({note:result.error === 'memory' ? '内存不足，已跳过本机润稿并保留原句' :
               result.error === 'busy' ? '本机润稿繁忙，已保留原句' : '本机润稿不可用，请检查 Ollama 和已安装的 Qwen 模型'})
@@ -207,7 +210,8 @@
       const offset = seen.get(key) || 0
       if (count <= offset) return
       const origin = sourceOf(msg)
-      const name = origin || tab + '/' + pageId
+      // A page-scoped queue gets its own random cloud affinity and history.
+      const name = scope === 'page' ? [origin,tab,pageId].join('|') : origin || tab + '/' + pageId
       const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index],
         trace:{origin,queued:Date.now(),provider:offline ? '本机 Qwen' : 'DeepSeek',offline}})
       let page = pages.get(name)
@@ -281,79 +285,102 @@
     marker.hidden = true
     let offlineToggle, offline = false
     const field = id => document.getElementById?.(id)
-    const localCheck = field('polish-enabled'), cloudCheck = field('cloud-enabled')
+    const enabledCheck = field('polish-enabled'), cloudCheck = field('cloud-enabled')
     const picker = field('polish-picker'), model = field('polish-model')
-    const context = field('polish-context'), reload = field('polish-refresh')
+    const context = field('polish-context'), range = field('polish-range'), reload = field('polish-refresh')
     const modelInfo = field('polish-model-info'), localStatus = field('polish-local-status')
-    let selected = 'auto', includeContext = state.includeContext !== false
-    let installed = new Set()
+    const ranges = {auto:'同源历史与提示词', sentence:'仅当前句', page:'本页历史与提示词'}
+    let scope = Object.hasOwn(ranges,state.range) ? state.range : state.includeContext === false ? 'sentence' : 'auto'
+    let selected = 'auto', installed = new Map(), inventory = ''
+    const useApi = () => selected === 'api' || !available
     function describeModels() {
-      modelInfo.textContent = selected !== 'auto'
-        ? installed.has(selected) ? '使用所选本机模型。' : '所选模型不可用，请重新选择。'
-        : installed.size ? '自动模式按可用内存选择已安装的模型。' : '未找到可用模型，请先在本机安装 Qwen。'
+      if (!modelInfo) return
+      if (useApi()) modelInfo.textContent = 'DeepSeek · 确认发送范围并填写私有 Worker 配置后才会启用。'
+      else if (inventory) modelInfo.textContent = inventory
+      else if (selected === 'auto') modelInfo.textContent = '按可用内存选择本机 Qwen，不会自动转到云端。'
+      else modelInfo.textContent = installed.has(selected) ? '使用所选本机模型。' : '所选模型不可用，请重新选择。'
+    }
+    function options() {
+      model.replaceChildren()
+      build('option',model,'',available ? '自动 · 本机 Qwen' : '自动 · 需配置 API').value = 'auto'
+      for (const [name,label] of installed) build('option',model,'',label).value = name
+      if (!useApi() && selected !== 'auto' && !installed.has(selected))
+        build('option',model,'',selected + ' · 不可用').value = selected
+      build('option',model,'','API · DeepSeek V4.1 Flash').value = 'api'
+      model.value = selected
+      describeModels()
     }
     async function refreshModels() {
-      if (!model || typeof localModels !== 'function' || reload.disabled) return
+      if (!available || !model || typeof localModels !== 'function' || reload.disabled) return
       reload.disabled = true
-      modelInfo.textContent = '正在查询本机模型…'
+      inventory = '正在查询本机模型…'
+      describeModels()
       try {
         const models = await localModels()
         if (lifetime.signal.aborted) return
         if (!Array.isArray(models)) throw new Error('Invalid inventory')
-        installed = new Set()
-        model.replaceChildren()
-        build('option',model,'','自动 · 本机 Qwen').value = 'auto'
+        installed = new Map()
         for (const item of models) {
           const {name,size} = item || {}
           if (typeof name !== 'string' || !/^qwen[\w.:-]{1,90}$/i.test(name) ||
-              !Number.isSafeInteger(size) || size <= 0 || installed.has(name)) continue
-          installed.add(name)
-          const label = name + ' · ' + (size / 1073741824).toFixed(1) + ' GiB'
-          build('option',model,'',label).value = name
+              !Number.isSafeInteger(size) || size <= 0) continue
+          installed.set(name,name + ' · ' + (size / 1073741824).toFixed(1) + ' GiB')
         }
-        // Do not silently substitute a different model if an installed tag disappears.
-        if (selected !== 'auto' && !installed.has(selected)) {
-          build('option',model,'',selected + ' · 不可用').value = selected
-        }
-        describeModels()
-        model.value = selected
+        inventory = installed.size ? '' : '本机模型不可用，请先安装 Qwen。'
+        options()
       } catch {
-        if (!lifetime.signal.aborted) modelInfo.textContent = '未能获取本机模型，请稍后刷新。'
+        if (!lifetime.signal.aborted) {
+          inventory = '未能获取本机模型，请稍后刷新。'
+          describeModels()
+        }
       } finally {
         if (!lifetime.signal.aborted) reload.disabled = false
       }
     }
-    if (picker) picker.hidden = !available
-    if (available && picker) {
-      model.value = selected
-      context.checked = includeContext
+    function applyScope(value) {
+      if (!Object.hasOwn(ranges,value) || scope === value) return
+      state.range = scope = value
+      state.includeContext = scope !== 'sentence'
+      if (offline) restartLocal()
+      else if (agent) {
+        // Never silently broaden a previous cloud consent.
+        disable()
+        disclose()
+      } else reflect()
+    }
+    if (picker) picker.hidden = false
+    if (model) {
+      options()
       model.addEventListener('change',() => {
-        if (model.value !== 'auto' && !installed.has(model.value)) {
+        const value = model.value
+        if (value === selected || !['auto','api'].includes(value) && !installed.has(value)) {
           model.value = selected
           return
         }
-        selected = model.value
-        describeModels()
-        if (offline) restartLocal()
+        selected = value
+        if (agent && (!offline || useApi())) disable()
+        else if (offline) restartLocal()
+        else reflect()
+        if (selected === 'api') disclose()
       },{signal:lifetime.signal})
-      context.addEventListener('change',() => {
-        state.includeContext = includeContext = context.checked
-        if (offline) restartLocal()
-      },{signal:lifetime.signal})
-      reload.disabled = false
-      reload.hidden = typeof localModels !== 'function'
-      reload.addEventListener('click',refreshModels,{signal:lifetime.signal})
-      void refreshModels()
+      range?.addEventListener('change',() => applyScope(range.value),{signal:lifetime.signal})
+      context?.addEventListener('change',() => applyScope(context.checked ? 'auto' : 'sentence'),{signal:lifetime.signal})
+      if (reload) {
+        reload.disabled = false
+        reload.hidden = !available || typeof localModels !== 'function'
+        reload.addEventListener('click',refreshModels,{signal:lifetime.signal})
+        void refreshModels()
+      }
     }
     if (available) {
       build('p',form,'polish-info','在模型设置中选择本机 Qwen 并开启润稿。只为已写入的定稿提供建议，不回写、不自动发送、不转到云端。')
       offlineToggle = build('button',field('polish-local-controls') || build('div',form,'polish-fields'),'','开启本机润稿')
       offlineToggle.id = 'polish-offline-toggle'
       offlineToggle.type = 'button'
-      offlineToggle.hidden = !!localCheck
+      offlineToggle.hidden = !!enabledCheck
       build('h3',form,'polish-info','云端 · DeepSeek')
     }
-    build('p',form,'polish-info','开启后，向你指定的 Workers AI 服务发送已写入的定稿、最多 16 个当前可见词和同源最近 2 轮对话。连续听写时，前缀命中估计达到 80% 可增至 6 轮。协议、域名、端口相同的标签页共享润稿历史。同音候选优先。生效前的语音、未投递的语音和自定义词表不会上传。')
+    const disclosure = build('p',form,'polish-info')
     build('p',form,'polish-info','请使用自己的私有 Worker。服务可能按量计费。默认只在听写记录里显示建议，可单独复制。仅手动锁定的聊天输入框可自动发送。')
     const option = build('label',form,'switch','允许润稿回写当前普通文本框（仅原文、焦点和光标未变时，不发送）')
     const rewrite = build('input',option,'')
@@ -374,7 +401,7 @@
     }
     const url = makeInput('私有 Worker 地址','polish-url','url','https://名称.账户.workers.dev/polish')
     const secret = makeInput('服务专用口令','polish-token','password','请勿输入 Cloudflare 账户密钥')
-    const toggle = build('button',fields,'','开启润稿')
+    const toggle = build('button',fields,'','开启云端润稿')
     toggle.id = 'polish-toggle'
     toggle.type = 'button'
     toggle.setAttribute('aria-pressed','false')
@@ -480,27 +507,35 @@
     function reflect() {
       route()
       const active = !!agent
-      if (localCheck) {
-        localCheck.checked = offline
-        localCheck.disabled = !available || active && !offline
+      if (enabledCheck) {
+        enabledCheck.checked = active
+        enabledCheck.disabled = false
       }
+      if (model) model.value = selected
+      if (range) range.value = scope
+      if (context) context.checked = scope !== 'sentence'
+      describeModels()
+      disclosure.textContent = '开启云端润稿后，向指定 Worker 发送已写入的定稿。当前范围：' + ranges[scope] +
+        (scope === 'sentence' ? '，不含提示词和历史。' :
+          '，最多 16 个已提取的可见词和最近 2 轮对话，缓存命中率高时最多 6 轮。') +
+        '不会额外抓取网页。生效前的语音、未投递的语音和自定义词表不会上传。'
+      if (localStatus) localStatus.textContent = offline ? '本机 · 仅建议，不发送' :
+        active ? '云端 · DeepSeek 已开启' : useApi() ? '未开启 · 需确认云端配置' : '未开启 · 只提供建议，不发送'
       if (cloudCheck) {
         cloudCheck.checked = active && !offline
         cloudCheck.disabled = offline
       }
       marker.hidden = !active
       marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
-      status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · 按来源共享' : '已关闭'
+      status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · ' + ranges[scope] : '已关闭'
       if (offlineToggle) {
-        if (localStatus) localStatus.textContent = offline ? '已开启 · 仅建议，不发送' :
-          active ? '请先关闭云端润稿。' : '未开启 · 只提供建议，不发送'
         offlineToggle.disabled = active && !offline
         offlineToggle.textContent = offline ? '关闭本机润稿' : '开启本机润稿'
         offlineToggle.setAttribute('aria-pressed',String(offline))
       }
       url.disabled = secret.disabled = active
       toggle.disabled = rewrite.disabled = offline
-      toggle.textContent = active && !offline ? '关闭润稿' : available ? '开启云端润稿' : '开启润稿'
+      toggle.textContent = active && !offline ? '关闭云端润稿' : '开启云端润稿'
       toggle.setAttribute('aria-pressed',String(active && !offline))
       notice.textContent = offline ? '本机润稿已开启，云端服务已停用。' :
         active ? '本次开启有效。停止听写时清除口令和对话上下文。' :
@@ -517,8 +552,8 @@
     }
 
     const createAgent = () => offline
-      ? conversations('', '', report, undefined, localRequest,{model:selected,includeContext})
-      : conversations(endpoint, token, report, onPolish)
+      ? conversations('', '', report, undefined, localRequest,{model:selected,scope})
+      : conversations(endpoint, token, report, onPolish, undefined,{scope})
 
     function restartLocal() {
       clearPending()
@@ -527,7 +562,7 @@
     }
 
     function toggleLocal(event) {
-      if (!event.isTrusted || (agent && !offline)) return
+      if (!event.isTrusted || useApi() || (agent && !offline)) return
       if (offline) return disable()
       rewrite.checked = false
       endpoint = token = secret.value = ''
@@ -537,21 +572,26 @@
       reflect()
     }
     offlineToggle?.addEventListener('click',toggleLocal,{signal:lifetime.signal})
-    if (available) localCheck?.addEventListener('change',event=>{
-      if (event.isTrusted && localCheck.checked !== offline) toggleLocal(event)
+    function disclose() {
+      form.open = true
+      url.focus?.()
+      form.scrollIntoView?.({block:'nearest'})
+      notice.textContent = '请确认发送范围，填写 Worker 地址和口令后点开启。'
+    }
+    enabledCheck?.addEventListener('change',event=>{
+      if (!event.isTrusted || enabledCheck.checked === !!agent) return reflect()
+      if (agent) return disable()
+      if (!useApi()) return toggleLocal(event)
       reflect()
+      disclose()
     },{signal:lifetime.signal})
     cloudCheck?.addEventListener('change',event=>{
       if (event.isTrusted && !offline) {
         if (agent && !cloudCheck.checked) return disable()
         if (!agent && cloudCheck.checked) {
-          // Consent always stays beside the disclosure and credentials.
-          form.open = true
-          url.focus()
-          form.scrollIntoView({block:'nearest'})
-          notice.textContent = '请确认发送范围，填写 Worker 地址和口令后点开启。'
-          cloudCheck.checked = false
-          return
+          selected = 'api'
+          reflect()
+          return disclose()
         }
       }
       reflect()
@@ -569,6 +609,7 @@
         notice.textContent = '请提供 32 至 128 位服务专用口令。'
         return
       }
+      selected = 'api'
       endpoint = url.value = checked
       token = secret.value
       secret.value = ''
