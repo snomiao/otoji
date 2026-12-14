@@ -250,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.10/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.11/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.10 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.11 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.10'
+  data.tabDictationVersion = '1.19.11'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.11'
+  data.tabDictationVersion = '1.19.12'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.10'
+  data.tabDictationVersion = '1.19.11'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1059,7 +1059,7 @@ function pcm(h,index) {
 }
 const packets=socket=>socket.sent.filter(p=>typeof p!=='string').map(p=>new DataView(p).getInt16(8,true))
 
-test('browser captures before download and drains only the newest 6000 frames in order',async()=>{
+test('browser captures before download and drains only the newest 15000 frames in order',async()=>{
   const h=fixture({browser:true})
   let finish
   h.waitModel=new Promise(r=>{finish=r})
@@ -1067,15 +1067,18 @@ test('browser captures before download and drains only the newest 6000 frames in
   await flush()
   assert.equal(h.requests[0].readyState,'live')
   assert.equal(h.sockets.length,0)
-  for(let i=0;i<6003;i++)pcm(h,i)
+  for(let i=0;i<15000;i++)pcm(h,i)
+  assert.match(h.field('detail').textContent,/300\/300 秒/)
+  assert.doesNotMatch(h.field('detail').textContent,/覆盖/)
+  for(let i=15000;i<15003;i++)pcm(h,i)
   assert.match(h.field('detail').textContent,/覆盖/)
   finish()
   await flush()
   const ws=h.sockets[0]
   ws.message('ready')
   assert.deepEqual(packets(ws),[3,4,5,6,7])
-  for(let i=6003;i<7510;i++)pcm(h,i)
-  assert.deepEqual(packets(ws),Array.from({length:7507},(_,i)=>i+3))
+  for(let i=15003;i<18760;i++)pcm(h,i)
+  assert.deepEqual(packets(ws),Array.from({length:18757},(_,i)=>i+3))
   assert.equal(h.requests.length,1)
   h.emit('stop')
 })
