@@ -1,6 +1,6 @@
 {
-  "name": "Otoji 随页听写",
-  "short_name": "随页听写",
+  "name": "音字 · Otoji",
+  "short_name": "音字",
   "description": "保持麦克风页面打开，在其他网页的输入框中听写。",
   "lang": "zh-Hans",
   "start_url": "./",
@@ -18,7 +18,7 @@
       "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }
