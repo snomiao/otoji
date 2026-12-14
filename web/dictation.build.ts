@@ -35,7 +35,7 @@ const bridge = normalize(join(web, "dictation.hot.js"));
 const watchFiles = new Map<string, string>();
 for (const name of [
   "client.user.js", "loader.js", "edition.js", "wake-client.js", "reading-client.js", "public/identity.js", "common-words.bloom",
-  "browser/engine.js", "browser/relay.js", "browser/worker.js",
+  "browser/engine.js", "browser/relay.js", "browser/worker.js", "browser/speaker-worker.ts",
   "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/screen.js", "public/screen.css", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
 
@@ -53,6 +53,10 @@ for (const name of ["badge-panel.js", "badge-data.js"]) watchFiles.set(normalize
 watchFiles.set(bridge, "dictation.hot.js");
 for (const name of ["public/install.js", "public/manifest.webmanifest", "public/icon-192.png", "public/icon-512.png"]) {
   watchFiles.set(normalize(join(root, name)), name);
+}
+
+for (const name of ["extractor", "features", "fbank", "ort", "types"]) {
+  watchFiles.set(normalize(join(web, "../packages/voiceprint-web/src", name + ".ts")), "browser/speaker-worker.ts");
 }
 
 function revisions() {
@@ -125,9 +129,9 @@ function installer(hub: string) {
   return inject(client, "__COMMON_WORDS_BLOOM__", filter.toString("base64"));
 }
 
-async function worker() {
+async function worker(entry: string) {
   const result = await build({
-    entryPoints: [join(root, "browser/worker.js")],
+    entryPoints: [join(root, entry)],
     nodePaths: [join(web, "node_modules")],
     bundle: true,
     platform: "browser",
@@ -158,7 +162,12 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "screen.js": () => source("public/screen.js"),
   "style.css": () => source("public/style.css"),
   "engine.js": () => source("browser/engine.js"),
-  "worker.js": worker,
+  "worker.js": () => worker("browser/worker.js"),
+  "speaker-worker.js": () => worker("browser/speaker-worker.ts"),
+  // The single-threaded WASM backend uses the installed runtime's own module.
+  // This plugin emits it after the main app drops its oversized GPU backend.
+  "ort-wasm-simd-threaded.mjs": () => readFileSync(join(web, "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs"), "utf8"),
+  "ort-wasm-simd-threaded.wasm": () => readFileSync(join(web, "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm")),
   "tab-dictation.user.js": installer,
 };
 
@@ -202,7 +211,7 @@ function serve(secure: boolean, dev?: ReturnType<typeof revisions>): Connect.Nex
       else if (file === "revisions.json") body = JSON.stringify(dev);
       else if (file === "index.html") body = devDashboard(dev);
       else body = await assets[file](hub);
-      const mime = file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
+      const mime = file.endsWith(".wasm") ? "application/wasm" : file === "revisions.json" ? "application/json" : file.endsWith(".png") ? "image/png" :
         file.endsWith(".webmanifest") ? "application/manifest+json" :
         file.endsWith(".html") ? "text/html" : file.endsWith(".css") ? "text/css" : "text/javascript";
       const contentType = typeof body === "string" ? mime + "; charset=utf-8" : mime;

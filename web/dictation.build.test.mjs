@@ -6,6 +6,7 @@ import { createServer as httpServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Script, runInNewContext } from "node:vm";
+import { transformSync } from "esbuild";
 import { createServer } from "vite";
 import { dictationPages } from "./dictation.build.ts";
 
@@ -133,7 +134,8 @@ test("production emits only the static allowlist, with no development grants or 
   assert.deepEqual(Object.keys(assets).sort(), [
     "dictation/app.js", "dictation/engine.js", "dictation/icon-192.png", "dictation/icon-512.png",
     "dictation/identity.js", "dictation/index.html", "dictation/install.js", "dictation/manifest.webmanifest", "dictation/meter.js",
-    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
+    "dictation/ort-wasm-simd-threaded.mjs", "dictation/ort-wasm-simd-threaded.wasm",
+    "dictation/polish.js", "dictation/reading.css", "dictation/reading.js", "dictation/screen.css", "dictation/screen.js", "dictation/speaker-worker.js", "dictation/style.css", "dictation/tab-dictation.user.js", "dictation/worker.js",
   ]);
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   const page = assets["dictation/index.html"];
@@ -172,6 +174,98 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(script, /tab-dictation:dev-probe/);
   for (const grant of ["GM_deleteValue", "GM_removeValueChangeListener", "GM_unregisterMenuCommand"]) {
     assert.equal(script.match(new RegExp("@grant\\s+" + grant + "\\b", "g"))?.length, 1);
+  }
+});
+
+
+test("optional CAM++ worker and WASM are separate, local assets below the Pages limit", async () => {
+  const { get } = requests();
+  const page = (await get("/dictation/")).body;
+  assert.doesNotMatch(page, /<[^>]*(?:speaker-worker|ort-wasm|campplus)/i);
+  for (const [name, mime] of [
+    ["speaker-worker.js", "text/javascript"],
+    ["ort-wasm-simd-threaded.mjs", "text/javascript"],
+    ["ort-wasm-simd-threaded.wasm", "application/wasm"],
+  ]) {
+    const result = await get("/dictation/" + name);
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.headers["Content-Type"].split(";")[0], mime);
+    assert.ok(Buffer.byteLength(result.body) < 25 * 1024 * 1024);
+    if (name.endsWith(".wasm")) assert.equal(result.body.subarray(0,4).toString("hex"), "0061736d");
+  }
+});
+
+// Exercise the worker protocol with synthetic PCM and normalized test vectors.
+// The actual downloaded model and any real microphone are deliberately absent.
+function speakerWorker() {
+  const input = readFileSync(file("../tab-dictation/browser/speaker-worker.ts"), "utf8");
+  const { code } = transformSync(input, { loader: "ts", format: "cjs", target: "es2022" });
+  const replies = [], requests = [];
+  let busy = false;
+  const self = { location: { href: "https://otoji.org/dictation/speaker-worker.js?v=1" },
+    postMessage: value => replies.push(structuredClone(value)) };
+  function createVoiceprintExtractor(options, deps) {
+    assert.equal(options.wasmBaseUrl, "https://otoji.org/dictation/");
+    assert.equal(options.model.bytes, 28281164);
+    assert.equal(options.model.sha256, "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2");
+    return {
+      async warm(consent) {
+        assert.equal(consent, true);
+        await deps.fetch(options.model.url, {});
+      },
+      async extract(samples) {
+        assert.equal(busy, false);
+        busy = true;
+        await Promise.resolve();
+        busy = false;
+        const embedding = new Float32Array(192);
+        embedding[samples[0] > 0 ? 0 : 1] = 1;
+        return { embedding };
+      },
+      async dispose() {},
+    };
+  }
+  runInNewContext(code, {
+    self, URL, Float32Array, exports: {}, module: {},
+    require: () => ({ createVoiceprintExtractor }),
+    fetch: (url, init) => { requests.push({ url, init }); },
+  });
+  const send = data => self.onmessage({ data });
+  return { requests, replies, send };
+}
+
+test("speaker verification waits for opt-in, keeps vectors private and rejects bad audio", async () => {
+  const { requests, replies, send } = speakerWorker();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 0);
+  send({ type:"warm" });
+  await settle();
+  assert.equal(requests.length, 1);
+  const { url, init } = requests[0];
+  assert.match(url, /^https:\/\/huggingface\.co\/Luigi\/campplus-zh-en-onnx\/resolve\/[0-9a-f]{40}\/campplus_zh_en_fp32\.onnx$/);
+  assert.equal(init.credentials, "omit");
+  assert.equal(init.referrerPolicy, "no-referrer");
+  assert.equal(init.body, undefined);
+  const pcm = n => Float32Array.from({ length:n }, (_, i) => (0.1 + 0.08 * Math.sin(i/700)) * Math.cos(i/5));
+  const enrollment = pcm(96000);
+  send({ type:"enroll", samples:enrollment });
+  const tests = [pcm(16000), pcm(16000).map(x => -x), pcm(15999), new Float32Array(32000),
+    new Float32Array(32000).fill(0.5), pcm(16000).fill(NaN, 0, 1), pcm(480001),
+    pcm(16000).map((_,i) => 0.1 * Math.cos(i/5)), pcm(16000).fill(1, 0, 400),
+    pcm(16000).map((x,i) => i%2 ? -x : x), pcm(16000).map(x => x * .001)];
+  tests.forEach((samples,id) => send({ type:"verify", id, samples }));
+  await settle();
+  assert.deepEqual(replies, [{ type:"ready" }, { type:"enrolled" },
+    ...tests.map((_,id) => ({ type:"verified", id, ok:id === 0 }))]);
+  assert.equal(requests.length, 1);
+  for (const samples of [enrollment, ...tests]) assert.ok(samples.every(x => x === 0));
+  for (const samples of [pcm(95999), new Float32Array(96000)]) {
+    const failing = speakerWorker();
+    failing.send({ type:"warm" });
+    failing.send({ type:"enroll", samples });
+    failing.send({ type:"verify", samples:pcm(16000), id:1 });
+    await settle();
+    assert.deepEqual(failing.replies, [{ type:"ready" }, { type:"error" }]);
   }
 });
 
