@@ -90,7 +90,7 @@ export default defineConfig({
         navigateFallback: "/graph/index.html",
         navigateFallbackAllowlist: [/^\/graph(?:\/|\?|$)/],
         navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
-        globIgnores: ["index.html", "editor/**", "dictation/**"], // Standalone pages load their own assets.
+        globIgnores: ["index.html", "editor/**", "auth/**", "dictation/**"], // Standalone pages load their own assets.
         // NOTE: no huggingface.co route here on purpose — HF `resolve` URLs
         // 302 to cdn-lfs, and a CacheFirst replay of a redirected response
         // makes the SECOND fetch throw "Failed to fetch" (hit live). Model
