@@ -567,49 +567,6 @@
         return !!(await s.gate?.unload())
       }
     }
-    const pack=$('offline-pack')
-    if (pack && navigator.serviceWorker && (inBrowser || location.pathname==='/otoji/')) {
-      const button=$('prepare-offline'), line=$('offline-progress')
-      let job
-      async function checkPack(){
-        if(job)return
-        try {
-          const files=await caches.has('otoji-models-v1') ? await (await caches.open('otoji-models-v1')).keys() : []
-          const urls=new Set(files.map(r=>r.url))
-          const base='https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
-          const stored=['model.int8.onnx','tokens.txt'].every(n=>urls.has(base+n))
-          if (job || ui.signal.aborted) return
-          pack.hidden=false
-          button.hidden=stored
-          button.disabled=offlineJR || navigator.onLine===false
-          line.textContent=stored?'SenseVoice 已下载 · 浏览器离线可用':button.disabled?'请联网后下载离线模型':''
-        } catch {pack.hidden=true}
-      }
-      listen($('words-config'),'click',checkPack)
-      listen(window,'online',checkPack)
-      listen(window,'offline',checkPack)
-      listen(button,'click',e=>{
-        if (!e.isTrusted || job || button.disabled)return
-        button.disabled=true
-        line.textContent='正在准备下载…'
-        function finish(ok){
-          job?.terminate()
-          job=null
-          button.disabled=false
-          if(ok)void checkPack()
-          else line.textContent='下载未完成，请检查网络和存储空间后重试。'
-        }
-        try {
-          job=new Worker(asset('offline-model.js'))
-          job.onmessage=({data})=>{
-            if (data.done || data.failed)finish(!!data.done)
-            else line.textContent='正在下载 '+data.percent+'%'
-          }
-          job.onerror=()=>finish(false)
-        }catch{finish(false)}
-      })
-      ui.signal.addEventListener('abort',()=>job?.terminate())
-    }
     const wordWeights = Array.from('320210110', Number)
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
@@ -636,7 +593,7 @@
       }
       const prior=restore
       cancelRestore()
-      if (prior==='speaker') {
+      if (prior==='speaker' || speaker?.checked) {
         if (speaker) {
           speaker.checked=true
           speaker.dispatchEvent(new Event('change'))
@@ -677,10 +634,22 @@
     const standalone = () => current ? current.standalone : !useScript() || !scriptReady()
     const journalTip = () => offlineJR ? '离线 · 浏览器识别，仅在本页记录。联网后可手动更新。' : !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
     const readyTip = () => standalone() ? journalTip() : '开启后，切到目标输入框。'
-    function openEnrollment() {
+    const skipSpeaker = $('speaker-skip')
+    const speakerPref = 'otoji.speaker.v1'
+    try {
+      const saved = localStorage.getItem(speakerPref)
+      if (saved==='on' || saved==='off') history.speaker ??= saved==='on'
+    } catch {}
+    function rememberSpeaker(enabled) {
+      speaker.checked = history.speaker = enabled
+      try { localStorage.setItem(speakerPref,enabled?'on':'off') } catch {}
+      speakerStatus('待登记')
+    }
+    function openEnrollment(optional=false) {
       if (!dialog || current || dialog.open) return
       progress.value = 0
-      step.textContent = '准备好后点击开始录音。'
+      if (skipSpeaker) skipSpeaker.hidden = !optional
+      step.textContent = optional ? '要只听你的声音吗？跳过也能正常听写。' : '准备好后点击开始录音。'
       const remote = locations?.apiOnly('speaker')
       $('speaker-title').textContent = '录制声纹 · ' + (remote ? locations.config('speaker').model : 'CAM++')
       $('speaker-privacy').textContent = (remote ? '登记和验证音频将发送至 ' + new URL(locations.config('speaker').endpoint).host + '。' : inBrowser ? '录音仅在浏览器处理。' :
@@ -693,7 +662,8 @@
       listen(record,'click',event=>{ if (event.isTrusted) openEnrollment() })
       listen(begin,'click',event=>{
         if (!event.isTrusted || !dialog.open || current || !['auto','campp','byok'].includes(speakerModel.value)) return
-        speaker.checked = history.speaker = true
+        rememberSpeaker(true)
+        if (skipSpeaker) skipSpeaker.hidden=true
         progress.value = 0
         begin.disabled = true
         void start()
@@ -702,6 +672,12 @@
         if (dialog.open && current?.gated) stop()
         if (dialog.open) dialog.close()
       }
+      if (skipSpeaker) listen(skipSpeaker,'click',event=>{
+        if (!event.isTrusted || skipSpeaker.hidden || !dialog.open || current) return
+        rememberSpeaker(false)
+        dialog.close()
+        void start()
+      })
       listen($('speaker-cancel'),'click',cancel)
       listen(dialog,'cancel',event=>{ event.preventDefault(); cancel() })
     }
@@ -711,12 +687,8 @@
     }
     if (speaker) {
       speaker.checked = history.speaker === true
-      const reflectSpeaker = () => {
-        history.speaker = speaker.checked
-        speakerStatus('待登记')
-      }
-      listen(speaker,'change',reflectSpeaker)
-      reflectSpeaker()
+      listen(speaker,'change',()=>rememberSpeaker(speaker.checked))
+      speakerStatus('待登记')
     }
     const picker = $('asr-model')
     const pref = inBrowser ? 'otoji.asr.browser' : 'otoji.asr.native'
@@ -1093,7 +1065,7 @@
       } catch { /* unavailable output must never stop capture */ }
     }
     listen(document,'tab-dictation:cue',event=>{
-      if (event.detail === 'disconnect' || event.detail === 'send' || (event.detail === 'write' && !wake?.checked) ||
+      if (event.detail === 'disconnect' || event.detail === 'send' || (event.detail === 'write' && writing()) ||
           (wake?.checked && ['command','named','route'].includes(event.detail))) cue(event.detail)
     })
     const nickname = $('wake-name')
@@ -1105,6 +1077,15 @@
       })
     }
     let wakeEpoch=0
+    // Filtered sentences need their original indices. A prefix receipt cannot
+    // represent a command followed by an ordinary sentence in the same slice.
+    listen(document,'tab-dictation:ordinary-final',event=>{
+      if (!current?.key || !wake?.checked || !writing() || sendMode()!=='local') return
+      let row
+      try { row=JSON.parse(event.detail) } catch { return }
+      if (!row || row.suppress || typeof row.text!=='string') return
+      deliveryCandidate({...row,raw:row.text,text:localPolish(row.text)},'local')
+    })
     function deliverWake(s,msg) {
       const dispatch=row=>document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(row)}))
       if (!locations?.apiOnly('wake')) return dispatch(msg)
@@ -1130,7 +1111,7 @@
               {role:'user',content:text}]})})
           if (!response.ok) throw new Error()
           const data=await response.json()
-          if (valid() && data.choices?.[0]?.message?.content?.trim()==='YES')
+          if (valid() && ['YES','NO'].includes(data.choices?.[0]?.message?.content?.trim()))
             dispatch({...msg,sentences:[...Array(i).fill(''),text],finalized:i+1})
         }).catch(()=>{if(valid()) $('wake-status').textContent='唤醒检测服务不可用，本句已跳过。'})
       }
@@ -1205,6 +1186,22 @@
     })
     const wakeSend = $('wake-send'), commands=$('command-input'), named=$('named-input')
     const echoCommand=$('command-echo'), speakCommand=$('command-speak'), namedSend=$('named-send')
+    // Remember explicit choices only. Temporary policy restrictions (e.g.
+    // suggestion-only polish) must not overwrite the user's preferences.
+    function routeSetting(field) {
+      try {
+        const saved=localStorage.getItem('otoji.route.'+field.id)
+        if (saved==='on' || saved==='off') return saved==='on'
+      } catch {}
+      return field.defaultChecked
+    }
+    function saveRoute(field) {
+      try { localStorage.setItem('otoji.route.'+field.id,field.checked?'on':'off') } catch {}
+    }
+    for (const field of [commands,named,echoCommand,speakCommand,namedSend]) if (field) {
+      field.checked=routeSetting(field)
+      listen(field,'change',event=>{ if (event.isTrusted) saveRoute(field) })
+    }
     function syncRoutes(reset=false) {
       const enabled=!!wake?.checked
       if (wakeFilter) wakeFilter.checked=enabled
@@ -1228,12 +1225,11 @@
       }
     }
     for (const field of [commands,named]) if (field) {
-      field.checked=false
       listen(field,'change',()=>{
         if (current?.externalAudio) { field.checked=false; return }
         wake.checked=commands.checked || named.checked
         wakeEpoch++
-        syncRoutes(true)
+        syncRoutes(field===named)
         reflectInput()
         if (current?.key) announce(current.key)
       })
@@ -1247,20 +1243,22 @@
       if (current?.key) announce(current.key)
     })
     if (wakeSend) {
-      wakeSend.checked = false
-      listen(wakeSend,'change',()=>{ syncRoutes(); if (current?.key) announce(current.key) })
+      wakeSend.checked = !!namedSend?.checked
+      listen(wakeSend,'change',()=>{ syncRoutes(); if(namedSend)saveRoute(namedSend); if (current?.key) announce(current.key) })
       listen(document,'tab-dictation:check-wake-send',event=>{
         if (current?.key && wake?.checked && named?.checked && !suggestionsOnly() && wakeSend.checked && localPolish(event.detail))
           event.preventDefault()
       })
     }
     if (wake) {
-      wake.checked = false
+      wake.checked = !!(commands?.checked || named?.checked)
       listen(wake,'change',() => {
         wakeEpoch++
         if (current?.externalAudio) wake.checked=false
         if (commands) commands.checked=wake.checked
         if (named) named.checked=wake.checked
+        if (commands) saveRoute(commands)
+        if (named) saveRoute(named)
         syncRoutes(true)
         reflectInput()
         if (current?.key) announce(current.key)
@@ -1281,13 +1279,13 @@
       })
     }
     const local = $('local-polish')
-    if (local) local.checked = false
+    if (local) local.checked = routeSetting(local)
     const level = $('lock-level')
     const rule = () => /^[0-4]$/.test(level?.value) ? Number(level.value) : 1
     function reflectRule(fromCheckbox = false) {
       if (!level || !local) return
       if (fromCheckbox && [1,2].includes(rule())) level.value = local.checked ? '2' : '1'
-      local.disabled = (!standalone() && !writing()) || !!wake?.checked || !!current?.externalAudio || !!suggestionsOnly() ||
+      local.disabled = (!standalone() && !writing()) || !!current?.externalAudio || !!suggestionsOnly() ||
         (scriptReady() && document.documentElement.dataset.tabDictationAuto !== '1')
       if (local.disabled) local.checked = false
       else if ([1,2].includes(rule())) local.checked = rule() === 2
@@ -1300,10 +1298,11 @@
       ][rule()]
     }
     if (level) {
-      level.value = '1'
+      level.value = local?.checked ? '2' : '1'
       reflectRule()
       listen(level,'change',() => {
         reflectRule()
+        if(local && !local.disabled)saveRoute(local)
         if (current?.key) announce(current.key)
       })
     }
@@ -1317,16 +1316,16 @@
         if (wakeFilter) wakeFilter.checked = false
         if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       }
-      if (!enabled || suggestionsOnly() || wake?.checked || current?.externalAudio) {
+      if (!writing() || suggestionsOnly() || current?.externalAudio) {
         if (local) local.checked = false
         if (level && rule() === 2) level.value = '1'
       }
       reflectRule()
-      if ($('write-path')) $('write-path').textContent = wake?.checked ? '仅唤醒词投递' : enabled ? '其他标签页的输入框' : '仅听写记录'
+      if ($('write-path')) $('write-path').textContent = wake?.checked && !writing() ? '语音指令 / 指名投送' : enabled ? '其他标签页的输入框' : '仅听写记录'
       if ($('delivery-note')) $('delivery-note').textContent = standalone() ? journalTip() : !enabled ? '仅保留听写记录，不写入或发送。' :
-        wake?.checked ? '当前优先处理语音指令和指名投送，普通输入暂停。' :
+        wake?.checked && !writing() ? '仅处理已启用的语音指令或指名投送。' :
         suggestionsOnly() ? '此润稿模式仅提供建议，自动发送暂停。' :
-        '聚焦空白聊天框后才可自动发送。失焦、编辑或新语音会中断倒计时。'
+        (wake?.checked ? '未匹配指令或指名投送的句子写入焦点框。' : '') + '聚焦空白聊天框后才可自动发送。失焦、编辑或新语音会中断倒计时。'
     }
     reflectInput()
     if (input) listen(input,'change',()=>{
@@ -1360,6 +1359,7 @@
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
     if (local) listen(local,'change',() => {
       reflectRule(true)
+      if(!local.disabled)saveRoute(local)
       if (current?.key) announce(current.key)
     })
     const sendState = $('send-state')
@@ -1373,8 +1373,8 @@
       if (current?.standalone || (key && current?.catching)) return
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(),
-          focusSend:!!(key && writing() && !wake?.checked && !suggestionsOnly() && local?.checked && !current?.externalAudio),
-          sleeping:current?.sleeping || false, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
+          focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
+          sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
@@ -1479,7 +1479,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.18', latestLoader = '1.4.2'
+    const latestClient = '1.19.19', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1609,11 +1609,6 @@
       s.source?.disconnect()
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
-      if (commands) commands.checked=false
-      if (named) named.checked=false
-      if (wake) wake.checked = false
-      if (wakeFilter) wakeFilter.checked = false
-      if (wakeSend) { wakeSend.checked = false; wakeSend.disabled = true }
       reading?.stop()
       if (s.key && !s.standalone) announce('', s.key)
       if (s.ws) {
@@ -1625,8 +1620,6 @@
       s.engine?.close()
       if (s.key) journal?.end()
       polish?.stop?.()
-      if (local) local.checked = false
-      if (level && rule() === 2) level.value = '1'
       reflectInput()
       if (sendState) {
         sendState.dataset.locked = 'false'
@@ -1866,6 +1859,9 @@
           let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
           let last = 0
           const senseSpeech = readingDetector()
+          const vadLevel = $('sleep-current'), vadDialog = $('sleep-dialog')
+          let nextLevel = 0
+          if (vadLevel) s.abort.signal.addEventListener('abort',()=>{vadLevel.textContent='—'},{once:true})
           node.port.onmessage = ({ data }) => {
             if (current !== s) return
             const ws = s.ws
@@ -1878,6 +1874,12 @@
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
             const rms = s.registering ? 0 : senseSpeech(data.frame)
+            if (!s.registering && vadLevel && vadDialog?.open && !document.hidden && now >= nextLevel) {
+              // Invert the gate's threshold curve, independently of the adaptive noise floor.
+              nextLevel = now + 125
+              const level = Math.min(1,Math.max(0,Math.log10(rms/.003))).toFixed(2)
+              if (vadLevel.textContent !== level) vadLevel.textContent = level
+            }
             if (s.registering) {
               // Measure background locally. No calibration audio goes to ASR,
               // the speaker model, the private service or the journal.
@@ -2115,7 +2117,7 @@
                  /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
                 const text=msg.sentences?.at(-1)||msg.text
                 if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
-                  detail:JSON.stringify({text:(msg.routeHint?msg.routeHint+' › ':'')+text.slice(-184),start:msg.speechStart??msg.start})
+                  detail:JSON.stringify({text:(msg.routeHint?msg.routeHint+' › ':'')+text.slice(-184),...(msg.routeHint?{draft:text.slice(-184)}:{}),start:msg.speechStart??msg.start})
                 }))
               }
               if (s.key) latency?.log(msg)
@@ -2216,6 +2218,7 @@
       if (!event.isTrusted) return
       if (current) stop()
       else if (speaker?.checked) openEnrollment()
+      else if (speaker && skipSpeaker && history.speaker===undefined) openEnrollment(true)
       else void start()
     })
     listen(window, 'pagehide', event => {

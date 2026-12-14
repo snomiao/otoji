@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
-function fixture({wakeSend=false}={}) {
+function fixture({wakeSend=false,onDecision}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)
@@ -42,7 +42,7 @@ function fixture({wakeSend=false}={}) {
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,onDecision,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -430,4 +430,47 @@ for(const mode of ['kana','en']) test(mode+' generated names support preview, do
   assert.equal(first.el.value,'another draft')
   await first.sync.manage('unbind','my new name')
   assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+})
+
+test('hub decides once per final in order across binds, named fragments, commands and focus',async()=>{
+  const decisions=[]
+  const {hub,first,log}=fixture({onDecision:(msg,i,suppress)=>decisions.push([i,suppress])})
+  const lines=['普通听写','绑定唤醒词，小林。','小林，今天下午。','一起讨论，完毕。',
+    '普通听写','Otoji Otoji unknown','over','普通听写']
+  log(lines)
+  log(lines)
+  assert.equal(hub.sync.shouldSuppress({text:'pending'}),true)
+  await sleep(10)
+  assert.deepEqual(decisions,[false,true,true,true,false,true,true,false].map((x,i)=>[i,x]))
+  assert.equal(first.el.value,'draft今天下午。一起讨论')
+  assert.equal(hub.sync.shouldSuppress({text:'普通听写'}),false)
+  assert.equal(hub.sync.shouldSuppress({text:'小林，下午'}),true)
+  assert.equal(hub.sync.shouldSuppress({text:'小音小音，帮助'}),true)
+})
+
+test('failed routes never fall back to focus and invalid sessions issue no decisions',async()=>{
+  const decisions=[]
+  const {hub,first,log,disable}=fixture({onDecision:(msg,i,suppress)=>decisions.push(suppress)})
+  await first.sync.manage('bind','小林',first.el)
+  first.el.value='manual change'
+  log(['小林，晚上好完毕','小音小音，未知指令'])
+  await sleep(10)
+  assert.equal(hub.sync.shouldSuppress({text:'完毕',target:'other',start:2}),true)
+  log(['完毕','普通听写'],{start:2})
+  log(['private'],{start:3,reason:'sensitive'})
+  await sleep(5)
+  assert.deepEqual(decisions,[true,true,true,false])
+  log(['late'],{start:4})
+  disable()
+  await sleep(5)
+  assert.equal(decisions.length,4)
+})
+
+test('a double wake word split by ASR never types either half into the focused field',async()=>{
+  const decisions=[]
+  const {hub,log}=fixture({onDecision:(msg,i,suppress)=>decisions.push(suppress)})
+  log(['小音。','小音，列表，完毕。','Otoji','Otoji list over','Otoji','ordinary'])
+  await sleep(5)
+  assert.deepEqual(decisions,[true,true,true,true,true,false])
+  assert.equal(hub.ui.chat.children.length,2)
 })

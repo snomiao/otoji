@@ -55,7 +55,7 @@
     root.classList.add('try')
     const head = add(root,'div','','head')
     add(head,'h2','网页朗读')
-    const toggle = check(head,'开启麦克风时朗读','enabled',supported && prefs?.enabled === true)
+    const toggle = check(head,'开启麦克风时朗读','enabled',supported && prefs?.enabled !== false)
     toggle.disabled = !supported
     const quick = document.getElementById?.('reply-reading')
     const priority = document.getElementById?.('reply-priority')

@@ -58,6 +58,7 @@ try {
       roots.set(this,root)
       return root
     }
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{f.copied=text}}})
     f.roots=roots
     f.rootFor=selector=>[...document.documentElement.children].map(el=>roots.get(el)).find(root=>root?.querySelector(selector))
     f.speaking=start=>hub.dispatchEvent(new CustomEvent('tab-dictation:speech-window',{detail:start}))
@@ -85,7 +86,7 @@ try {
     const noop=()=>{}
     const answer = (headers,url) => {
       const key=headers['X-TD-Target']
-      const enabled=store.get(LOCK)?.target === key
+      const enabled=store.get(LOCK)?.target === key || f.mockFocus===key
       const old=url.endsWith('/release')
       if (!old) f.lastFocus = headers
       if (old && f.late === key) return {version:1,text:'Late result',finalLength:11,done:true,closed:true}
@@ -113,9 +114,13 @@ try {
     mount(hub,new URL(base),...gm)
     mount(document,location,...gm)
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
+    hub.addEventListener('tab-dictation:ordinary-final',e=>{
+      const row=JSON.parse(e.detail)
+      deliveryCandidate({...row,raw:row.text,text:row.text},'local')
+    })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,focusSend:!!f.focusSend,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
       f.wake=true
@@ -152,6 +157,18 @@ try {
         })
         hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
         if (duplicate) hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
+      }
+      f.mixed=()=>{
+        const h=f.lastFocus
+        if(f.focusSend){
+          f.mockFocus=h['X-TD-Target']
+          f.text='Otoji Otoji skip over Just a sentence.'
+          f.version=2
+        }
+        const detail=JSON.stringify({sentences:['Otoji Otoji skip over','Just a sentence.'],finalized:2,
+          target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],start:+h['X-TD-Start'],version:2,
+          origin:h['X-TD-Origin'],field:'textarea'})
+        for(let i=0;i<2;i++)hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
       }
       f.status=()=>status.textContent
       advertise()
@@ -262,9 +279,19 @@ try {
     await wait(i=>window.fixture.acks.some(r=>r.result==='preview' && r.index===i),index)
   }
   await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('OTOJI'))
+  async function copyCaption(expected) {
+    const box=await page.evaluate(()=>{
+      const el=window.fixture.rootFor('#td-copy-caption').querySelector('#td-copy-caption')
+      const {x,y,width,height}=el.getBoundingClientRect()
+      return {x:x+width/2,y:y+height/2}
+    })
+    await page.mouse.click(box.x,box.y)
+    await wait(text=>window.fixture.copied===text,expected)
+  }
   await page.evaluate(()=>window.fixture.floating(Date.now()))
   await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('Unassigned sample'))
   assert.equal(await field.inputValue(),'')
+  await copyCaption('Unassigned sample')
   assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.stored).includes('Unassigned sample')),false)
   const onset=await page.evaluate(()=>{
     const at=Date.now()
@@ -279,6 +306,8 @@ try {
   for(const [draft,version] of [['Live',1],['Live caption',2]]){
     await page.evaluate(([d,v])=>window.fixture.caption(d,v),[draft,version])
     await wait(d=>window.fixture.rootFor('#td-pill')?.textContent.includes(d),draft)
+    await copyCaption(draft)
+    assert.ok(await field.evaluate(el=>el===document.activeElement))
     assert.equal(await field.inputValue(),'')
   }
   await field.blur()
@@ -520,6 +549,25 @@ try {
       throw err
     })
   }
+  await page.evaluate(()=>window.fixture.mixed())
+  await value('Just a sentence.')
+  await field.fill('')
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.lastFocus=null})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  await field.blur()
+  await page.evaluate(()=>{const f=window.fixture;f.fresh();f.focusSend=true;f.skipClear=false;f.lastFocus=null;f.setting('local')})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  await page.evaluate(()=>window.fixture.mixed())
+  await wait(()=>window.fixture.sent.length===6)
+  assert.equal((await sent()).at(-1),'Just a sentence.')
+  await field.blur()
+  await page.evaluate(()=>{const f=window.fixture;f.sent.pop();f.mockFocus=null;f.focusSend=false;f.lastFocus=null;f.setting('')})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  console.log('Mixed command and dictation delivered only the ordinary final once')
   await page.evaluate(()=>window.fixture.discover())
   await voice('Otoji Otoji skip over','未启用')
   await page.evaluate(()=>window.fixture.enableWakeSend())

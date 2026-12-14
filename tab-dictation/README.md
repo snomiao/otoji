@@ -10,7 +10,7 @@ You can start the microphone and enroll a speaker without installing a userscrip
 
 The model panel lists wake routing, required ASR, optional speaker filtering, polish and delivery in order. Wake routing matches finalized text. Select a polish provider and a context scope. Automatic scope shares bounded recent history by origin. Page scope restricts history to the current page and uses extracted terms. It never uploads the full DOM. Sentence scope omits history and hints. Cloud processing requires explicit consent and a configured Worker.
 
-Turn off **自动输入** to keep transcripts in the microphone journal only. This releases locks and wake bindings and disables sending. Re-enabling starts a fresh interval. Update the userscript on all destination pages before using this control.
+Voice commands take priority, followed by named delivery. Other finalized sentences go to the focused editor when **自动输入** is enabled. Disable all three routes for journal-only transcription. Re-enabling starts a fresh interval. Update the userscript on all destination pages before using this control.
 
 ## Optional speaker filtering for shared rooms
 
@@ -156,7 +156,7 @@ Update both the production script and the Dev loader to enable automatic handoff
 
 ## Lock a chat editor for automatic sending
 
-Automatic sending is off by default. A dashboard by itself cannot arm a target. Install client 1.13.0 or newer and turn on the microphone. Select **自动发送** in the lock settings. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
+Automatic sending starts enabled on new profiles. Turn it off to keep drafts for review. A dashboard by itself cannot arm a target. Install client 1.13.0 or newer and turn on the microphone. Manage **自动发送** on the microphone page. DeepSeek is optional. Cloud suggestions take priority. A cloud failure never switches to a local or raw alternative.
 
 1. Double-click an empty input to pin the destination. Double-clicking text still selects words. Without a provider the pin only writes drafts. For the keyboard shortcut, focus one empty chat editor in a top-level page. Check the conversation and recipient. Use **⌘ Shift Enter** on macOS or **Ctrl Shift Enter** on Windows and Linux. The badge confirms the lock and names the active mode.
 2. Speak a sentence. The script requires a final transcript, a receipt for its full text, a matching suggestion and exactly one clear send action. It waits for 1.5 seconds of inactivity by default, adjustable from 0.5 to 5 seconds. New speech, edits or a pending revision interrupt the countdown. The script keeps the sentences in order.

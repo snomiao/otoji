@@ -454,7 +454,9 @@ footer > span:last-child { margin-inline-start:auto; }
 }
 #sleep-dialog input[type=number] { width:5.2em; }
 #sleep-dialog input[type=range] { width:7em; }
-#sleep-dialog #sleep-level { font-variant-numeric:tabular-nums; width:3em; }
+#sleep-dialog #sleep-level, #sleep-current { display:inline-block; font-variant-numeric:tabular-nums; width:4ch; }
+#sleep-dialog .sleep-live { white-space:nowrap; color:#28604e; }
+#sleep-dialog #sleep-threshold { flex:1 1 7em; width:7em; }
 #sleep-dialog #sleep-words-row { margin-top:10px; }
 #sleep-words { flex:1; }
 #sleep-dialog #sleep-wake { color:white; background:#185841; }
