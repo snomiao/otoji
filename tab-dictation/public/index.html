@@ -263,11 +263,12 @@
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
           <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
-          <label><small>4c2</small><input id="local-polish" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
+          <label><small>4c2</small><input id="phrase-send" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">口令发送</label>
+          <label class="timing send-phrase">口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
+          <label><small>4c3</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">延时发送</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
-          <label class="timing send-phrase">发送口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
-          <small id="send-phrase-note">句末说出口令可跳过倒计时</small>
+          <small id="send-phrase-note">句末说出口令即可发送，口令不会写入</small>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
@@ -525,7 +526,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.21</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.22</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

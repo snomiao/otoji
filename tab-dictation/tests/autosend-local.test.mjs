@@ -184,3 +184,17 @@ test('a separate spoken send marker accelerates the previous draft and is never 
   assert.deepEqual(sent,['Hello.'])
   assert.equal(group.lock.consumed,'Hello 立即发送')
 })
+
+test('phrase only keeps a quiet draft and sends the entire confirmed batch once',async()=>{
+  for(const confirm of [false,true]){
+    const raw=confirm?'Hello World 立即发送':'Hello World'
+    const {group,add,tick,sent}=composer(raw)
+    Object.assign(group.lock,{phraseOnly:true,phrase:'立即发送'})
+    add(0,'Hello')
+    add(1,'World')
+    if(confirm)add(2,'立即发送')
+    for(let i=0;i<8;i++)await tick(20)
+    await tick(1800)
+    assert.deepEqual(sent,confirm?['Hello. World.']:[])
+  }
+})

@@ -260,17 +260,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.21/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.22/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.21 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.22 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.21'
+  data.tabDictationVersion = '1.19.22'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.22'
+  data.tabDictationVersion = '1.19.23'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -285,7 +285,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.21'
+  data.tabDictationVersion = '1.19.22'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1203,7 +1203,7 @@ test('targeted captions push each interim revision without publishing sensitive 
 test('first mic use offers voiceprint without recording, skip persists and leaves normal capture available',async()=>{
   const map=new Map(), storage={getItem:key=>map.get(key),setItem:(key,value)=>map.set(key,value)}
   const h=fixture({fresh:true,storage})
-  for(const id of ['command-input','named-input','named-send','command-speak','command-echo','auto-input','local-polish'])
+  for(const id of ['command-input','named-input','named-send','command-speak','command-echo','auto-input','phrase-send'])
     assert.equal(h.field(id).checked,true,id)
   h.field('command-input').checked=false
   h.field('command-input').dispatchEvent(new Event('change'))
@@ -1308,7 +1308,24 @@ test('a missing userscript does not clear the default send preference or arm del
   const states=[]
   h.document.addEventListener('tab-dictation:state',event=>states.push(event.detail))
   await h.start()
-  assert.equal(h.field('local-polish').checked,true)
+  assert.equal(h.field('local-polish').checked,false)
+  assert.equal(h.field('phrase-send').checked,true)
   assert.deepEqual(states,[])
+  h.emit('stop')
+})
+
+test('legacy auto-send cannot enable a timer on upgrade',async()=>{
+  const h=fixture({fresh:true,storage:{getItem:k=>({'otoji.speaker.v1':'off','otoji.route.local-polish':'on'})[k]??null}})
+  const states=[]
+  h.document.documentElement.dataset.tabDictationAuto='1'
+  h.emit('installed')
+  h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
+  await h.start()
+  const state=states.at(-1)
+  assert.equal(state.autoInput,true)
+  assert.equal(state.phraseSend,true)
+  assert.equal(state.focusSend,false)
+  assert.equal(state.autoSend,false)
+  assert.equal(state.sendMode,'local')
   h.emit('stop')
 })
