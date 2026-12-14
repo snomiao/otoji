@@ -2266,5 +2266,8 @@ SOFTWARE.
     clearTimeout(editTimer)
     clearTimeout(restart)
   })
+  /*__reading-client__*/
+  syncReading = installReading({local,on,hot,id,now,keyFor,seal,openBox,
+    session:()=>session,owner:()=>micOwner})
   state(GM_getValue(STATE, null))
 })()

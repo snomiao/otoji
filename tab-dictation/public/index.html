@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="./style.css">
   <script defer src="./install.js"></script>
   <script defer src="./polish.js"></script>
+  <link rel="stylesheet" href="./reading.css">
+  <script defer src="./reading.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body data-mode="off">
@@ -119,6 +121,7 @@
       <p class="hint" id="send-hint">双击空白输入框锁定，Esc 解除。先在浮窗预览，定稿才写入。只有明确的发送按钮才能自动发送。开启 DeepSeek 时使用润稿结果，否则在本机整理标点。</p>
       <p class="hint" id="lock-note"></p>
     </section>
+    <section id="reading-settings" class="try" data-no-dictation></section>
     <section class="try">
       <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
       <textarea id="test" disabled rows="3" placeholder="开启后点这里，说一句话。你也可以选中一段文字，用语音替换它。" autocomplete="off" spellcheck="false"></textarea>

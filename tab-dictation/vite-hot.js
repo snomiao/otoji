@@ -3,8 +3,8 @@ import { join, relative } from 'node:path'
 import { Script } from 'node:vm'
 
 const files = new Set([
-  'client.user.js', 'loader.js', 'common-words.bloom', 'public/index.html',
-  'public/app.js', 'public/meter.js', 'public/polish.js', 'public/style.css',
+  'client.user.js', 'loader.js', 'reading-client.js', 'common-words.bloom', 'public/index.html',
+  'public/app.js', 'public/meter.js', 'public/polish.js', 'public/reading.css', 'public/reading.js', 'public/style.css',
 ])
 
 // Vite owns change detection. The Python service relays only this small

@@ -32,9 +32,9 @@ const web = fileURLToPath(new URL("./", import.meta.url));
 const bridge = normalize(join(web, "dictation.hot.js"));
 const watchFiles = new Map<string, string>();
 for (const name of [
-  "client.user.js", "loader.js", "common-words.bloom",
+  "client.user.js", "loader.js", "reading-client.js", "common-words.bloom",
   "browser/engine.js", "browser/relay.js", "browser/worker.js",
-  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/style.css",
+  "public/index.html", "public/app.js", "public/meter.js", "public/polish.js", "public/reading.js", "public/reading.css", "public/style.css",
 ]) watchFiles.set(normalize(join(root, name)), name);
 
 // The worker is built by esbuild, outside Vite's normal module graph. A change
@@ -95,6 +95,7 @@ function installer(hub: string) {
   const filter = readFileSync(join(root, "common-words.bloom"));
   if (filter.length !== 256 * 1024) throw new Error("Invalid dictation word filter");
   let client = source("client.user.js");
+  client = inject(client, "/*__reading-client__*/", source("reading-client.js"));
   client = inject(client, /^\/\/[ \t]+@name[ \t]+[^\r\n]+/m, "// @name         Otoji 随页听写 · Browser");
   client = inject(client, /^\/\/[ \t]+@namespace[ \t]+[^\r\n]+/m, `// @namespace    ${hub}/`);
   client = inject(client, /^\/\/[ \t]+@connect[ \t]+[^\r\n]+\r?\n/m, "");
@@ -133,6 +134,8 @@ const assets: Record<string, (hub: string) => string | Buffer | Promise<string>>
   "app.js": () => source("public/app.js"),
   "polish.js": () => source("public/polish.js"),
   "meter.js": () => source("public/meter.js"),
+  "reading.css": () => source("public/reading.css"),
+  "reading.js": () => source("public/reading.js"),
   "style.css": () => source("public/style.css"),
   "engine.js": () => source("browser/engine.js"),
   "worker.js": worker,

@@ -36,6 +36,8 @@ PUBLIC = {
     "/app.js": ("app.js", "text/javascript"),
     "/meter.js": ("meter.js", "text/javascript"),
     "/polish.js": ("polish.js", "text/javascript"),
+    "/reading.js": ("reading.js", "text/javascript"),
+    "/reading.css": ("reading.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/install.js": ("install.js", "text/javascript"),

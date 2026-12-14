@@ -56,13 +56,19 @@ def atomic_write(path, data):
 
 def build():
     template = ROOT / "client.user.js"
+    modules = ["reading-client"]
     output = ROOT / "public" / "tab-dictation.user.js"
     if not CACHE.is_file() or CACHE.stat().st_size != BITS // 8:
         atomic_write(CACHE, make_filter())
     if (output.exists() and output.stat().st_mtime_ns >=
-            max(CACHE.stat().st_mtime_ns, template.stat().st_mtime_ns)):
+            max(p.stat().st_mtime_ns for p in [CACHE, template, *(ROOT / (m+".js") for m in modules)])):
         return output
     script = template.read_bytes()
+    for module in modules:
+        marker = f"/*__{module}__*/".encode()
+        if script.count(marker) != 1:
+            raise ValueError(f"Missing client module {module}")
+        script = script.replace(marker, (ROOT / (module + ".js")).read_bytes())
     if script.count(MARKER.encode()) != 1:
         raise ValueError("Invalid script template")
     atomic_write(output, script.replace(MARKER.encode(), base64.b64encode(CACHE.read_bytes())))

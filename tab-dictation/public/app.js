@@ -335,6 +335,7 @@
 
   function activate(ui, carry, revision, history) {
     const listen = (target, name, handler) => target.addEventListener(name, handler, {signal:ui.signal})
+    const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
     const engine = globalThis.TabDictationBrowser
     const toggle = $('toggle')
     const limit = () => Math.min(128, Math.max(1, Number.parseInt($('top').value, 10) || 128))
@@ -515,6 +516,7 @@
       s.source?.disconnect()
       if (!keep) releaseStream(s)
       void s.ctx?.close().catch(() => {})
+      reading?.stop()
       if (s.key) announce('', s.key)
       if (s.ws) {
         s.ws.onclose = s.ws.onerror = s.ws.onmessage = null
@@ -754,6 +756,7 @@
             }
             if (s.vocabulary) preferences()
             heartbeat()
+            reading?.start()
             s.keepAlive = setInterval(heartbeat, 5000)
             if (!resume) document.dispatchEvent(new Event('tab-dictation:started'))
             setMode('waiting', '正在等待输入框', '保持此页打开，然后切到需要听写的网页。')
@@ -817,7 +820,7 @@
   // cache key, never a path or code supplied through the event.
   function stage(name, revision, signal) {
     return new Promise((resolve, reject) => {
-      const css = name === 'style.css'
+      const css = name.endsWith('.css')
       const tag = document.createElement(css ? 'link' : 'script')
       let factory
       function done(error) {
@@ -899,7 +902,7 @@
   }
 
   function updates(revision, signal, history, dispose) {
-    const known = new Set(['public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
+    const known = new Set(['public/reading.css','public/reading.js','public/style.css','public/index.html','public/app.js','public/meter.js','public/polish.js'])
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
     let latest = revision, busy = false
@@ -912,8 +915,9 @@
         const previousEngine = globalThis.TabDictationBrowser
         const previousPolish = window.TabDictationPolish
         try {
+          for (const ext of ['css','js']) if (files.has('public/reading.'+ext)) await stage('reading.'+ext,next,signal)
           if (files.has('public/style.css')) await stage('style.css', next, signal)
-          const remount = [...files].some(file => file !== 'public/style.css')
+          const remount = [...files].some(file => !file.endsWith('.css'))
           if (remount) {
             const body = files.has('public/index.html') ? await markup(next, signal) : null
             const factory = files.has('public/app.js') ? await stage('app.js', next, signal) : mount

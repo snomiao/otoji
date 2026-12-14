@@ -1,0 +1,25 @@
+#reading-settings { grid-column: 1 / -1; min-width: 0; }
+#reading-settings p { margin-top: 9px; color: #597067; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+#reading-settings #reading-status { color: #155338; }
+#reading-settings #reading-note { color: #834915; }
+#reading-note:empty, #reading-rules:empty { display: none; }
+#reading-head, #reading-controls, #reading-form, #reading-rules > div, #reading-settings label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+#reading-head, #reading-rules > div { justify-content: space-between; }
+#reading-controls, #reading-rules, #reading-form { margin-top: 14px; }
+#reading-form { align-items: end; }
+#reading-form label:has(input:not([type=checkbox])) { display: grid; flex: 1 1 240px; min-width: 0; gap: 6px; }
+#reading-settings label:has(input[type=checkbox]) { flex-wrap: nowrap; min-height: 38px; }
+#reading-settings label, #reading-settings label span { font-size: 14px; color: #274537; overflow-wrap: anywhere; }
+#reading-settings input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: #1d6551; }
+#reading-settings input:not([type=checkbox]), #reading-settings select {
+  min-width: 0; max-width: 100%; padding: 10px; border: 1px solid #cedbd2;
+  border-radius: 10px; color: #17352d; background: #fafbf8; font: inherit; font-size: 14px;
+}
+#reading-settings button { padding: 10px 14px; border: 0; border-radius: 10px; background: #e8f3ec; color: #18583f;
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+#reading-settings button:disabled { opacity: .55; cursor: default; }
+#reading-settings button:hover:enabled { background: #d6eedc; }
+#reading-rules > div { border-top: 1px solid #dce3d9; padding-block: 6px; }
+#reading-rules label { flex: 1 1 220px; min-width: 0; }
