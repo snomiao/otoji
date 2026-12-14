@@ -418,6 +418,44 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    // A real reload consumes a single tab-local intent. No microphone preference
+    // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
+    const micKey='otoji.mic.reload.v1:'+location.pathname
+    let restore, restoreTimer
+    if (!revision && !carry) {
+      try {
+        const prior=sessionStorage.getItem(micKey)
+        sessionStorage.removeItem(micKey)
+        if (performance.getEntriesByType('navigation')[0]?.type==='reload' &&
+            ['live','journal','speaker','api'].includes(prior)) restore=prior
+      } catch { /* storage may be disabled */ }
+    }
+    function cancelRestore() {
+      restore=null
+      clearTimeout(restoreTimer)
+    }
+    function restoreMic(waitForScript=true) {
+      if (!restore || current || ui.signal.aborted) return
+      if (restore==='live' && !scriptReady() && waitForScript) {
+        clearTimeout(restoreTimer)
+        restoreTimer=setTimeout(()=>restoreMic(false),1800)
+        return
+      }
+      const prior=restore
+      cancelRestore()
+      if (prior==='speaker') {
+        if (speaker) {
+          speaker.checked=true
+          speaker.dispatchEvent(new Event('change'))
+        }
+        return setMode('off','需要重新登记声纹','刷新已清除声纹。点击开启麦克风重新登记。')
+      }
+      if (prior==='api' || resolveChoice()==='byok')
+        return setMode('off','请确认识别服务','使用外部语音 API 前，请手动开启麦克风。')
+      if (scriptReady() && !document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true})))
+        return setMode('off','另一标签页正在听写','点击开启麦克风可手动接管。')
+      void start(undefined,true)
+    }
     const place = $('asr-location')
     if (place) {
       const host = location.hostname || ''
@@ -1165,7 +1203,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.9', latestLoader = '1.4.2'
+    const latestClient = '1.19.10', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -1374,7 +1412,8 @@
       })
     }
 
-    async function start(resume) {
+    async function start(resume,restoring=false) {
+      cancelRestore()
       if (current || ui.signal.aborted) {
         releaseStream(resume)
         return
@@ -1403,7 +1442,7 @@
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
           if (current !== s) return
-        } else if (!s.standalone) {
+        } else if (!restoring && !s.standalone) {
           const available = await claim(s.abort.signal)
           if (s !== current) return
           if (!available) return fail('旧标签页未响应，请确认它仍能运行用户脚本后重试。')
@@ -1828,12 +1867,23 @@
       else void start()
     })
     listen(window, 'pagehide', event => {
+      const s=current
+      const track=s?.stream?.getAudioTracks()[0]
+      try {
+        if (!event.persisted && track?.readyState==='live' && track.enabled!==false && s.permission?.state!=='denied')
+          sessionStorage.setItem(micKey,s.gated?'speaker':s.externalAudio?'api':s.standalone?'journal':'live')
+        else sessionStorage.removeItem(micKey)
+      } catch {}
+      cancelRestore()
       stop()
       if (!event.persisted) ui.abort()
     })
     ui.signal.addEventListener('abort', () => polish?.dispose?.(), {once:true})
-    listen(document, 'tab-dictation:installed', reflectInstallation)
-    listen(document, 'tab-dictation:stop', () => stop())
+    listen(document, 'tab-dictation:installed', ()=>{
+      reflectInstallation()
+      if (restoreTimer && scriptReady()) restoreMic()
+    })
+    listen(document, 'tab-dictation:stop', () => { cancelRestore(); stop() })
     reflectInstallation()
     if (inBrowser) {
       if (picker) $('asr-picker').hidden = false
@@ -1873,6 +1923,7 @@
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     if (carry) void start(carry)
+    else restoreMic()
   }
 
   // Only fixed, same-origin assets can be loaded. A revision is an opaque

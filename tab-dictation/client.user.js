@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.9
+// @version      1.19.10
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -553,6 +553,10 @@
     hot?.dispose(data => { data.micOwner = owner })
     const fresh = (msg,ms) => msg && Math.abs(now() - msg.at) < ms
     const live = () => GM_getValue(STATE,null)
+    on(document,'tab-dictation:check-owner',event => {
+      const current = live()
+      if (fresh(current,15000) && current.key && current.key!==owner) event.preventDefault()
+    })
     on(document,'tab-dictation:claim',event => {
       const current = live()
       outgoing = incoming = null
@@ -638,7 +642,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.9'
+      document.documentElement.dataset.tabDictationVersion = '1.19.10'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'

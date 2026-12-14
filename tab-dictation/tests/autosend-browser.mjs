@@ -544,6 +544,8 @@ try {
       return [rect.x+rect.width/2,rect.y+rect.height/2]
     },selector)
   }
+  const label=()=>page.evaluate(()=>window.fixture.rootFor('#td-bound-label')?.querySelector('#td-bound-label')?.innerText)
+  assert.match(await label(),/orbit/)
   const icon=await bound('#td-bound-icon')
   const rect=await field.boundingBox()
   assert.ok(icon[1]>rect.y+rect.height)
@@ -553,6 +555,7 @@ try {
   await page.mouse.click(...await bound('#td-bound-save'))
   await wait(()=>window.fixture.rootFor('#td-bound-name')?.querySelector('#td-bound-name').textContent==='nova')
   await page.mouse.move(0,0)
+  assert.equal(await label(),'nova')
   await page.mouse.move(...await bound('#td-bound-icon'))
   await page.mouse.click(...await bound('#td-bound-remove'))
   await wait(()=>!document.querySelector('[data-otoji-bound]'))
