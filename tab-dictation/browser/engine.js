@@ -507,7 +507,7 @@
     status(now) {
       const active = Array.from(this.targets.values()).find(t =>
         !t.blocked && !t.closed && !t.released && t.limit === Infinity && now - t.at < 600)
-      return { type:'status', target:!!active, speech:!!active?.live }
+      return { type:'status', target:!!active, route:active?.id || '', speech:!!active?.live }
     }
   }
 

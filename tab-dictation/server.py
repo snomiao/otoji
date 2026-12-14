@@ -306,10 +306,11 @@ class Session:
                         if ws is not self.socket:
                             return
                         await ws.send(json.dumps(msg, ensure_ascii=False))
-                    current = [t for t in active_timeline.targets.values() if
+                    current = [(key, t) for key, t in active_timeline.targets.items() if
                                not t.mode and not t.released and not t.engine.closed and now - t.confirmed < 600]
                     await ws.send(json.dumps({"type": "status", "target": bool(current),
-                                              "speech": any(t.engine.live for t in current)}))
+                                              "route": max(current, key=lambda pair: pair[1].start)[0] if current else "",
+                                              "speech": any(t.engine.live for _, t in current)}))
         except ConnectionClosed:
             pass
         finally:
