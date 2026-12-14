@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.2
+// @version      1.19.3
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -514,7 +514,7 @@
       return
     }
     if (relay && session && !key) relay.reset()
-    if (session !== key) closePanel?.()
+    if (session !== key) { closePanel?.(); idleSince=0; pendingSpeech=null }
     session = key
     panelSession?.sync(key)
     syncWake?.()
@@ -637,7 +637,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.2'
+      document.documentElement.dataset.tabDictationVersion = '1.19.3'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1532,10 +1532,69 @@ SOFTWARE.
     return true
   }
 
+  // Only the active top-level page may display an unassigned draft. Never
+  // copy the preview into an editor; the ASR timeline alone owns delivery.
+  const FLOAT='tab-dictation.floating.v1', VOICE=FLOAT+'.speech'
+  let idleSince=0, pendingSpeech=null, published=0, received=0
+  function floatingPage(){
+    if(local||window!==window.top||!session||validUntil<now()||!foreground()||
+       !samePage()||active||remoteNonce||blocked||composing||closePanel||currentLock())return false
+    const el=deepFocus()
+    return !!el && !el.matches('iframe,frame,object,embed,input,textarea,[role="textbox"]') &&
+      !el.isContentEditable && !privateEditor(el) && !suppression(el)
+  }
   function selectionBadge() {
-    const visible = !active && !remoteNonce && readableSelection()
-    if (visible && !badge) showBadge(true, true)
-    else if (!visible && debug?.selectionOnly) showBadge(false)
+    const idle=floatingPage()
+    if(!idle)idleSince=0
+    else if(!idleSince)idleSince=now()
+    const visible=idle||(!active&&!remoteNonce&&readableSelection())
+    if(visible&&!badge)showBadge(true,true)
+    else if(!visible&&debug?.selectionOnly)showBadge(false)
+  }
+  if(local){
+    on(document,'tab-dictation:speech-window',event=>{
+      if(!session||micOwner!==session||!inputAllowed()||hot?.signal.aborted)return
+      const start=event.detail
+      if(Number.isSafeInteger(start)&&start>0)
+        GM_setValue(VOICE,{tag:session.slice(0,12),start,at:now()})
+      else if(GM_getValue(VOICE,null)?.tag===session.slice(0,12))GM_deleteValue(VOICE)
+    })
+    on(document,'tab-dictation:floating',async event=>{
+      const token=session
+      if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed())return
+      try{
+        const {text,start}=JSON.parse(event.detail)
+        if(!Number.isFinite(start)||!text||typeof text!=='string')return
+        const n=++published
+        const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),start,at:now()})
+        if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed())return
+        GM_setValue(FLOAT,box)
+        setTimeout(()=>{if(GM_getValue(FLOAT,null)?.iv===box.iv)GM_deleteValue(FLOAT)},3200)
+      }catch{}
+    })
+  }else{
+    GM_addValueChangeListener(FLOAT,async (_key,_old,box)=>{
+      if(!box||!idleSince||!crypto.subtle||!floatingPage()||!inputAllowed())return
+      const n=++received, token=session
+      try{
+        const {start,text,at}=await openBox(await keyFor(token),FLOAT,box)
+        if(token!==session||n!==received||!idleSince||start<idleSince||Math.abs(now()-at)>3000||
+           !floatingPage()||!debug?.selectionOnly||!inputAllowed())return
+        streamToast(text)
+        clearTimeout(debug.dismiss)
+        debug.dismiss=setTimeout(()=>{if(n===received&&debug?.selectionOnly)streamToast('')},3000)
+      }catch{}
+    })
+    on(document,'focusin',()=>{
+      const el=deepFocus(), at=now()
+      pendingSpeech=null
+      if(!idleSince||!session||!samePage()||!focusTime||!inputAllowed()||wakeMode||
+         !foreground()||!eligible(el)||active||remoteNonce||currentLock()||el.closest('.xterm'))return
+      const voice=GM_getValue(VOICE,null)
+      if(voice?.tag===session.slice(0,12)&&voice.start>=idleSince&&voice.start<=at&&
+         at-voice.start<=800&&Math.abs(at-voice.at)<180)
+        pendingSpeech={el,at,start:voice.start,key:session}
+    },true)
   }
 
   /*__badge-panel__*/
@@ -1773,8 +1832,12 @@ SOFTWARE.
       menu.hidden = !!tag.dataset.dock || !!tag.dataset.dragging ||
         !(hovering || pinnedMenu || !pop.hidden || !notice.hidden)
     }
-    host.addEventListener('pointerenter', () => { hovering = true; updateMenu() })
-    host.addEventListener('pointerleave', () => { hovering = false; updateMenu() })
+    let hoverTimer
+    host.addEventListener('pointerenter', () => { clearTimeout(hoverTimer); hovering = true; updateMenu() })
+    host.addEventListener('pointerleave', () => {
+      clearTimeout(hoverTimer)
+      hoverTimer=setTimeout(()=>{hovering=false;updateMenu()},260)
+    })
     bind.addEventListener('click', event => {
       if (!event.isTrusted || badge !== host) return
       const ok = syncReading?.bindSelection?.()
@@ -1784,8 +1847,8 @@ SOFTWARE.
       debug.noticeTimer = setTimeout(() => { notice.hidden = true; updateMenu() }, 3200)
     })
     if (selectionOnly) {
-      tag.textContent = '●  随页听写  ⌃'
-      tag.setAttribute('aria-label','随页听写 · 选区朗读菜单')
+      tag.textContent = 'OTOJI'
+      tag.setAttribute('aria-label','OTOJI · 语音预览与页面设置')
     }
     // Use one stack so notices and streaming text follow the pill in either
     // direction without covering one another or intercepting page clicks.
@@ -2717,6 +2780,8 @@ SOFTWARE.
       release(true)
       fields = new WeakMap()
       previousUrl = location.href
+      idleSince=0
+      pendingSpeech=null
       pageId = id()
     }
     if (active?.group.lock) {
@@ -2774,7 +2839,9 @@ SOFTWARE.
     }
     const field = el.isContentEditable ? 'rich' : el.tagName.toLowerCase()
     const slice = active = {group, id:id(), page:pageId, field, key:session,
-      start:at, focusTime, version:0, text:'', round:0}
+      start:pendingSpeech?.el===el && pendingSpeech.key===session && at-pendingSpeech.at<100
+        ? pendingSpeech.start : at, focusTime, version:0, text:'', round:0}
+    pendingSpeech=null
     group.slices.push(slice)
     if (group.focusControl && group.slices.length === 1) {
       group.lock = {...group.focusControl,focusOnly:true,nonce:'focus-'+slice.id,
@@ -2836,6 +2903,8 @@ SOFTWARE.
   on(document, 'focusin', () => queueMicrotask(reconcile), true)
   on(document, 'focusout', () => {
     cancelledFocus = null
+    pendingSpeech=null
+    queueMicrotask(selectionBadge)
     if (active?.group.lock?.focusOnly || (!rendering && !active?.group.lock)) release()
   }, true)
   on(document, 'input', manual, true)

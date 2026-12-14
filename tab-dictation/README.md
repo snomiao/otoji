@@ -6,6 +6,8 @@ Choose a browser-only session or an independent local service. Both offer a Chin
 
 ## Microphone controls
 
+You can start the microphone and enroll a speaker without installing a userscript. These sessions keep transcripts in the microphone tab only. Other pages cannot report focus or sensitive fields in this mode. Pause before speaking private information. Install the userscript and start a new session to enable cross-tab delivery.
+
 The model panel lists wake routing, required ASR, optional speaker filtering, polish and delivery in order. Wake routing matches finalized text. Select a polish provider and a context scope. Automatic scope shares bounded recent history by origin. Page scope restricts history to the current page and uses extracted terms. It never uploads the full DOM. Sentence scope omits history and hints. Cloud processing requires explicit consent and a configured Worker.
 
 Turn off **自动输入** to keep transcripts in the microphone journal only. This releases locks and wake bindings and disables sending. Re-enabling starts a fresh interval. Update the userscript on all destination pages before using this control.

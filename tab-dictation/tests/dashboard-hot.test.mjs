@@ -204,18 +204,34 @@ function fixture({activity, storage, multiSession = false, dev = true, loader = 
   })
 }
 
-test('a manager without the protection protocol cannot start a journal session', async () => {
-  const h = fixture({browser:true})
-  delete h.document.documentElement.dataset.tabDictationProtocol
-  h.emit('installed')
-  assert.equal(h.field('toggle').disabled, true)
-  h.field('toggle').click()
-  await flush()
-  assert.equal(h.requests.length, 0)
-  h.document.documentElement.dataset.tabDictationProtocol = '2'
-  h.emit('installed')
-  assert.equal(h.field('toggle').disabled, false)
-})
+for (const browser of [true,false]) for (const legacy of [true,false]) {
+  test('journal works without sharing a session with an absent or legacy script '+browser+'/'+legacy, async () => {
+    const h=fixture({browser})
+    const data=h.document.documentElement.dataset
+    delete data[legacy?'tabDictationProtocol':'tabDictation']
+    const events=[]
+    for (const name of ['claim','started','state','final','wake-log'])
+      h.document.addEventListener('tab-dictation:'+name,()=>events.push(name))
+    h.emit('installed')
+    assert.equal(h.field('toggle').disabled,false)
+    assert.equal(h.field('auto-input').checked,false)
+    assert.equal(h.field('auto-input').disabled,true)
+    await h.start()
+    assert.equal(h.requests.length,1)
+    assert.match(h.field('state').textContent,/仅记录/)
+    data.tabDictation='1'
+    data.tabDictationProtocol='2'
+    h.emit('installed')
+    assert.equal(h.field('auto-input').disabled,true)
+    h.sockets[0].log({target:'no-target-1',text:'test',sentences:['test'],finalized:1,reason:'no-target'})
+    assert.equal(h.field('log-list').childNodes.length,1)
+    h.emit('stop')
+    assert.deepEqual(events,[])
+    assert.equal(h.field('auto-input').disabled,false)
+    assert.equal(h.field('auto-input').checked,true)
+    assert.equal(h.requests[0].readyState,'ended')
+  })
+}
 
 test('the old installer keeps dictation available and prompts for a vocabulary upgrade', () => {
   const h = fixture({browser:true})
@@ -231,23 +247,23 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.2/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.3/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.2 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.3 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.2'
+  data.tabDictationVersion = '1.19.3'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.3'
+  data.tabDictationVersion = '1.19.4'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
   h.emit('installed')
   assert.match(row.textContent, /未检测到/)
-  assert.equal(h.field('toggle').disabled, true)
+  assert.equal(h.field('toggle').disabled, false)
 })
 
 test('a current Dev client can report an older installed loader separately', () => {
@@ -256,7 +272,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.2'
+  data.tabDictationVersion = '1.19.3'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -910,8 +926,10 @@ test('office filter is optional, requires a positive handshake and never falls b
   assert.match(h.field('detail').textContent,/声纹/)
 })
 
-test('speaker enrollment blocks commands and extra frames until the private service confirms', async () => {
+test('speaker enrollment without a userscript blocks extra frames until the private service confirms', async () => {
   const h=fixture()
+  delete h.document.documentElement.dataset.tabDictation
+  h.emit('installed')
   const check=h.field('speaker-filter')
   check.checked=true
   check.dispatchEvent(new Event('change'))
@@ -930,6 +948,7 @@ test('speaker enrollment blocks commands and extra frames until the private serv
   socket.log({text:'discard',finalized:1})
   assert.equal(h.field('log-list').childNodes.length,0)
   socket.message('speaker-ready')
+  assert.match(h.field('state').textContent,/仅记录/)
   assert.equal(h.field('speaker-dialog').open,false)
   feed()
   assert.equal(socket.sent.filter(item=>item.byteLength===648).length,301)
@@ -995,5 +1014,19 @@ test('log-only mode blocks wake and sending on a live mic with no audio restart'
   h.field('send-delay').value='900'
   h.field('send-delay').dispatchEvent(new Event('change'))
   assert.equal(states.at(-1).sendDelay,900)
+  h.emit('stop')
+})
+
+test('only floating speech is previewed and each row shows its route',async()=>{
+  const h=fixture(), previews=[]
+  h.document.addEventListener('tab-dictation:floating',e=>previews.push(JSON.parse(e.detail)))
+  await h.start()
+  const socket=h.sockets[0]
+  socket.log({target:'no-target-2',reason:'no-target',speechStart:1030,text:'First. Next',sentences:['First.','Next']})
+  socket.log({target:'B',start:1200,text:'Target',reason:'waiting',field:'textarea'})
+  assert.deepEqual(previews,[{text:'Next',start:1030}])
+  const rows=h.field('log-list').childNodes
+  assert.equal(find(rows[0],'ordinal').textContent,'悬浮')
+  assert.equal(find(rows[1],'ordinal').textContent,'已定向')
   h.emit('stop')
 })

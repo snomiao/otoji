@@ -39,7 +39,7 @@ function fixture() {
     clearTimeout:id => timers.delete(id),
     queueMicrotask:fn => env.setTimeout(fn),
     request:(path, key, headers, reply, current) => requests.push({path, key, headers, reply, current}),
-    session:'a'.repeat(48), active:null, fields:new WeakMap(), rendering:false, useContext:false,
+    session:'a'.repeat(48), active:null, pendingSpeech:null, idleSince:0, fields:new WeakMap(), rendering:false, useContext:false,
     restart:0, pageId:'page', samePage:() => true, suppression:() => '',
     state(next) { assert.equal(next, null); env.session = '' },
     id:() => (++sequence).toString(16).padStart(32, '0'),

@@ -359,3 +359,7 @@ footer > span:last-child { margin-inline-start:auto; }
 .model-check:has(:focus-visible) { outline:2px solid #438969; outline-offset:-2px; }
 .model-option input { flex-shrink:0; }
 .model-link { background:transparent; border:0; color:#1d6450; font:inherit; text-align:left; }
+
+.td-screen .log-row:has(.log-ordinal[data-route]) { grid-template-columns:3.25em minmax(0,1fr) auto; }
+.td-screen .log-row > .log-ordinal[data-route] { visibility:visible; padding:2px 0; font:500 11px/1.55 system-ui; text-align:center; color:#246448; background:#e4f3e9; border-radius:5px; margin-top:3px; }
+.td-screen .log-row > .log-ordinal[data-route=floating] { color:#556776; background:#e9eef2; }

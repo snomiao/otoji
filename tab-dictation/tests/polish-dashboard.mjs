@@ -57,6 +57,36 @@ try {
     auth.state = 'granted'
     navigator.permissions.query = async () => auth
   `
+  // Fresh profile with no installer. Use the same synthetic microphone,
+  // but never publish its session key to a late or incompatible script.
+  const standalone = await browser.newPage()
+  standalone.setDefaultTimeout(6000)
+  standalone.on('pageerror',e=>errors.push(e.message))
+  await standalone.route('**/*',route=>{
+    const url=route.request().url()
+    if(url===site.root+'engine.js')return route.fulfill({contentType:'text/javascript',
+      body:fake.replace(/^    document\.documentElement\.dataset\..+$/gm,'')})
+    return url.startsWith(site.root)?route.continue():route.abort()
+  })
+  await standalone.goto(site.root)
+  await standalone.evaluate(()=>{
+    window.states=0
+    document.addEventListener('tab-dictation:state',()=>window.states++)
+  })
+  await standalone.locator('#speaker-record').click()
+  assert.ok(await standalone.locator('#speaker-start').isEnabled())
+  assert.equal(await standalone.evaluate(()=>!!window.testTrack),false)
+  await standalone.locator('#speaker-cancel').click()
+  await standalone.locator('#toggle').click()
+  await standalone.waitForFunction(()=>document.querySelector('#state').textContent==='仅记录')
+  assert.ok(await standalone.locator('#auto-input').isDisabled())
+  await standalone.evaluate(()=>fakeSocket.push({type:'log',target:'no-target-1',start:Date.now(),
+    text:'仅本页',sentences:['仅本页'],version:1,finalized:1,reason:'no-target',done:true}))
+  assert.match(await standalone.locator('#log-list').innerText(),/仅本页/)
+  await standalone.locator('#toggle').click()
+  assert.equal(await standalone.evaluate(()=>window.testTrack.readyState),'ended')
+  assert.equal(await standalone.evaluate(()=>window.states),0)
+  await standalone.close()
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',async route=>{
     const request = route.request()

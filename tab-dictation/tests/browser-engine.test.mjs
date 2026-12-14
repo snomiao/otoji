@@ -698,6 +698,19 @@ test('only the microphone can enable polish and logs exclude private hints and u
   assert.equal(h.logs.at(-1).reason, 'cancelled')
 })
 
+test('standalone recognition ignores focus requests and only journals speech', async () => {
+  const h = harness()
+  await h.start({standalone:true})
+  h.audio(1000, 60, time => time < 1160 ? .25 : 0)
+  assert.equal(h.query(a,1000,1160,true),undefined)
+  h.audio(2200,60,()=>0)
+  h.finish(0,'standalone')
+  if(h.tasks[1])h.finish(1,'standalone')
+  assert.equal(h.logs.at(-1).reason,'no-target')
+  assert.equal(h.logs.at(-1).delivered,'')
+  h.socket.close()
+})
+
 test('unassigned audio waits for delayed focus before becoming a local-only log', async () => {
   const h = harness()
   await h.start()

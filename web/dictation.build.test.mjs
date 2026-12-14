@@ -151,6 +151,7 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(assets["dictation/locations.js"], /model-trigger/);
   assert.match(assets["dictation/screen.css"], /\.model-menu/);
   assert.match(page, /class="brand">.*>OTOJI\.org<\/h1>/);
+  assert.match(page, /可直接开麦记录/);
   const stages = ["wake-filter","asr-enabled","speaker-filter","polish-enabled","polish-range","auto-input","local-polish"];
   let previous = -1;
   for (const id of stages) {

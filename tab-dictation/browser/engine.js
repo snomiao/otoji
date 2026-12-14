@@ -882,11 +882,11 @@
         } catch (error) { close(error) }
       }
 
-      function connect({speaker} = {}) {
+      function connect({speaker,standalone=false} = {}) {
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
         socket = { readyState:1, bufferedAmount:0, send, close:abort }
-        document.addEventListener('tab-dictation:request', request)
+        if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return
           emit({ type:'ready', key:randomKey(), vocabulary:true, speaker:speaker ? true : undefined })

@@ -56,7 +56,7 @@ function fixture({wakeSend=false}={}) {
   const log = (sentences,overrides={})=>hub.doc.dispatchEvent(new CustomEvent('tab-dictation:wake-log',
     {detail:JSON.stringify({target:'target',tab:'first',page:'firstpage',field:'textarea',start:1,
       sentences,finalized:sentences.length,...overrides})}))
-  return {hub,first,second,log,sent,disable(){live.wake=false; [hub,first,second].forEach(tab=>tab.sync())}}
+  return {hub,first,second,log,sent,boxes,disable(){live.wake=false; [hub,first,second].forEach(tab=>tab.sync())}}
 }
 
 test('cross-tab wake phrases consume finalized sentences once, without plaintext storage or a send',async()=>{
@@ -325,4 +325,24 @@ test('4b delivery and sending switches cannot be bypassed by a bound name',async
   log(['工作允许写入完毕'],{start:3})
   await sleep(5)
   assert.equal(first.el.value,'允许写入')
+})
+
+test('badge management requires the exact binding reference and cannot overwrite another name',async()=>{
+  const {first,second,log,boxes,sent}=fixture()
+  const manage=first.sync.manage
+  const refFor=name=>[...boxes.values()].find(({msg})=>msg.ref&&msg.name===name).msg.ref
+  log(['Otoji Otoji bind Rio over'])
+  await sleep(10)
+  const original=refFor('Rio')
+  await manage('bind','Snow',first.el)
+  await assert.rejects(manage('rename','snow',first.el,original),/不可用/)
+  await assert.rejects(manage('rename','over',first.el,original),/命令/)
+  await assert.rejects(second.sync.manage('rename','Sky',second.el,original),/改变/)
+  assert.deepEqual([...await manage('rename','Sky',first.el,original)],['Snow','Sky'])
+  await assert.rejects(manage('unbind','Sky',first.el,original),/改变/)
+  log(['Sky hello over'],{start:2})
+  await sleep(10)
+  assert.equal(first.el.value,'drafthello')
+  assert.deepEqual([...await manage('unbind','Sky',first.el,refFor('Sky'))],['Snow'])
+  assert.doesNotMatch(sent.join(''),/Rio|Snow|Sky|draft|hello/)
 })
