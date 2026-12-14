@@ -11,7 +11,7 @@ from websockets.datastructures import Headers
 from websockets.http11 import Request
 
 from ledger import Entry
-from server import Hub, Session, ORIGIN
+from server import Hub, Session, ORIGIN, hotword_spans
 from timeline import FRAME, MAX_GAP, SAMPLES_MS, Timeline
 
 A, B, C = (char * 32 for char in "abc")
@@ -78,6 +78,12 @@ def fill_target_slots(timeline):
 
 
 class DeliveryTimelineTest(unittest.TestCase):
+    def test_hotword_spans(self):
+        words = ["Sky", "Sky Blue", "C++", "天空"]
+        self.assertEqual(hotword_spans("🌞sky blue天空 C++ skyline", words),
+                         [[2, 10], [10, 12], [13, 16]])
+
+
     def test_only_unclaimed_samples_go_to_private_log(self):
         t = Timeline(Probe, log_gaps=True)
         t.frame(1000, PCM, 1020)

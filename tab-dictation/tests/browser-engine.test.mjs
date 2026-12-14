@@ -171,12 +171,14 @@ test('draft and delayed final preserve target, term spelling and revision number
   h.finish(0, 'o to ji')
   const draft = h.query(a, 1000, 1460, true).body
   assert.equal(draft.text, 'Otoji')
+  assert.deepEqual(draft.hotwordSpans, [[0,5]])
   assert.equal(draft.version, 1)
   assert.equal(h.tasks[1].final, true)
   assert.deepEqual(h.query(b, 1460, 1460).body.hotwordCount, 2)
   h.finish(1, 'o to ji 和張 凌 嶸 nimbuszebra Kakashi')
   const final = h.query(a, 1000, 1460, true, 1).body
   assert.equal(final.text, 'Otoji 和張凌嶸 NimbusZebra Kakashi')
+  assert.deepEqual(final.hotwordSpans, [[0,5],[7,10],[11,22]])
   assert.equal(final.done, true)
   assert.equal(final.version, 2)
   assert.equal(h.query(b, 1460, 1460).body.text, null)

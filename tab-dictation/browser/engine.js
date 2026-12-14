@@ -28,6 +28,16 @@
     return terms
   }
 
+  function hotwordSpans(text, words) {
+    const pattern = words.slice().sort((a,b) => b.length-a.length).map(word =>
+      (/^[a-z0-9]/i.test(word) ? '(?<![a-z0-9])' : '') +
+      word.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&') +
+      (/[a-z0-9]$/i.test(word) ? '(?![a-z0-9])' : '')).join('|')
+    const re = new RegExp(pattern, 'giu')
+    re.lastIndex = Math.max(0,text.length-289)
+    return Array.from(text.matchAll(re), m => [m.index,m.index+m[0].length])
+  }
+
   function readList(data, limit) {
     if (typeof data !== 'string' || data.length > limit) return []
     try {
@@ -185,6 +195,7 @@
       }
       return { version:this.version, text, finalLength:join(this.results.slice(0,this.finalized)).length,
         done:this.closed && !this.jobs, closed:this.closed, failed:false,
+        hotwordSpans:text && this.words.length ? hotwordSpans(text,this.words) : undefined,
         hotwordCount:this.words.length, manual:this.manual, speech:this.live, refining:this.jobs > 0 && !this.live }
     }
   }
