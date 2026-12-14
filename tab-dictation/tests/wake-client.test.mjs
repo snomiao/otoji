@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
+function fixture({commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -44,7 +44,7 @@ function fixture({collisions=false,wakeSend=false,onDecision,clearDraft,sendDraf
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,soundsAlike,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -678,4 +678,26 @@ test('a hydrated composer is relabeled, manual edits block delivery',async()=>{
   log([after+' hello over'])
   await sleep(15)
   assert.equal(first.el.value,'manual')
+})
+
+test('automatic names skip common words, recent notes and hotwords without changing manual choices',async()=>{
+  for(const [mode,seed] of [['zh','竹猫星桥'],['en','peach tiger bell'],['kana','ソラネコカギ']]){
+    for(const source of ['common','notes','words','catalog']){
+      const {first,hub,live,sent}=fixture({collisions:true,
+        commonWord:name=>source==='common'&&name===seed,
+        nameCatalog:()=>source==='catalog'?[new Map([[seed,3]])]:[]})
+      live.nameStyle=mode
+      hub.ui[source]={value:'Private '+seed.toUpperCase().split('').join('，')+' text'}
+      first.doc.querySelectorAll=()=>[first.el]
+      live.autoNames=true
+      first.sync()
+      await sleep(12)
+      const names=Array.from(await first.sync.manage('list'))
+      assert.equal(names.length,1)
+      assert.notEqual(names[0],seed)
+      assert.doesNotMatch(sent.join(''),/Private/)
+      await first.sync.manage('bind',seed,{...first.el})
+      assert.ok((await first.sync.manage('list')).includes(seed))
+    }
+  }
 })

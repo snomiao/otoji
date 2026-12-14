@@ -1,5 +1,5 @@
 function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike}) {
+    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const maxBindings=128
@@ -333,27 +333,40 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     form:el.form,label:el.getAttribute('aria-label')})
   const unchanged = ({el,href,parent,form,label}) => href === location.href && safe(el) &&
     el.parentElement === parent && el.form === form && el.getAttribute('aria-label') === label
-  // Never re-enrol a removed binding in this session.
-  const places = '松林 青山 大海 海边 湖畔 雪山 草原 竹林 海岛 山谷 河岸 花园 田野 山顶 小镇 绿洲'.split(' ')
-  const things = '月光 风铃 白云 星光 彩虹 灯塔 飞鸟 晨风 清泉 小鹿 晚霞 雨滴 帆船 小猫 小狗 太阳'.split(' ')
-  const kana='ソラ ネコ ユキ ハナ ヤマ ウミ モリ カゼ ホシ クモ イヌ ツキ ミズ トリ ナツ アメ'.split(' ')
-  const adjectives='blue red green happy small quiet warm white big cold pink bright soft sweet gold sunny'.split(' ')
-  const placesEn='lake sea sky home hill park moon sun star beach tree town road snow farm river'.split(' ')
-  const nouns='bird cat dog car boat fish duck bear frog horse fox bell cake book ball key'.split(' ')
+  // Distinct semantic groups make these pronounceable but unlikely to
+  // occur together in ordinary speech. Each style has 16^3 combinations.
+  const hanFirst='竹雪桃云茶雨松糖梨金麦蓝冰风柳橙'
+  const hanAnimal='猫鲸鹿熊兔虎牛马羊猴狼狐鱼龙鸭象'
+  const hanLast='星桥 纸船 风铃 木舟 银灯 石塔 竹笛 月饼 飞轮 花鼓 雨伞 山洞 云梯 沙漏 风车 灯笼'.split(' ')
+  const kanaFirst='ソラ ユキ ハナ ヤマ ウミ モリ カゼ ホシ クモ ツキ ミズ ナツ アメ モモ マメ ユメ'.split(' ')
+  const kanaAnimal='ネコ イヌ トリ クマ ウシ ウマ サル トラ シカ タカ カメ カニ ゾウ リス ハト イカ'.split(' ')
+  const kanaLast='カギ ベル フネ ホン イス ペン ハコ クツ フエ カサ マド スズ イト ハシ タコ ナベ'.split(' ')
+  const firstEn='peach snow cherry maple mint honey apple plum cloud mango lemon pine olive grape sugar rain'.split(' ')
+  const animals='tiger cat dog panda whale fish duck bear frog horse fox mouse wolf zebra sheep rabbit'.split(' ')
+  const things='bell book drum chair boat bridge lamp clock kite wheel cup key ring brush spoon shoe'.split(' ')
   function randomName(bits=parseInt(id().slice(-4),16)) {
     const mode=GM_getValue('tab-dictation.live.v1',null)?.nameStyle
     const a=bits&15, b=(bits>>4)&15, c=(bits>>8)&15
-    if(mode==='kana')return kana[a]+kana[b]+kana[c]
-    if(mode==='en')return [adjectives[a],placesEn[b],nouns[c]].join(' ')
-    return places[a]+things[b]
+    if(mode==='kana')return kanaFirst[a]+kanaAnimal[b]+kanaLast[c]
+    if(mode==='en')return [firstEn[a],animals[b],things[c]].join(' ')
+    return hanFirst[a]+hanAnimal[b]+hanLast[c]
   }
-  // Resolve collisions inside the owner's serialized binding queue. Even
-  // identical random seeds probe different free slots across tabs.
+  const compactName=text=>folded(text.normalize('NFKC')).replace(/[\s\p{P}]+/gu,'')
+  // Only the mic owner sees these exclusions. Never publish the source
+  // strings or read drafts from destination editors.
   function availableName() {
     const seed=parseInt(id().slice(-4),16)
-    for (let offset=0;offset<256;offset++) {
-      const name=randomName(seed+offset)
-      if (!conflict(name) && !reserved(name)) return name
+    const recent=compactName((document.getElementById('notes')?.value||'').slice(-16384))
+    const custom=compactName(document.getElementById('words')?.value||'')
+    const words=new Set()
+    for(const rows of nameCatalog?.()||[])for(const word of rows.keys())words.add(compactName(word))
+    // An odd stride visits each slot once, changing all three components
+    // when multiple tabs request the same seed.
+    for(let i=0;i<4096;i++){
+      const name=randomName(seed+i*1597)
+      const key=compactName(name)
+      if(recent.includes(key)||custom.includes(key)||words.has(key)||commonWord?.(name))continue
+      if(!reserved(name)&&!conflict(name))return name
     }
   }
   function autoEligible(el) {
@@ -462,7 +475,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
         const existing = [...bindings.keys()].find(w=>folded(w) === lower)
         if(msg.auto && (!namedOn() || action!=='bind' || msg.source))return reply(busy)
         const rename = action === 'rename'
-        const name = msg.auto && (conflict(msg.name) || reserved(msg.name)) ? availableName() :
+        const name = msg.auto ? availableName() :
           rename ? msg.name : existing || msg.name
         if (!name) return reply(busy)
         const previous = rename ? [...bindings.keys()].find(w=>bindings.get(w).ref===msg.source) : name

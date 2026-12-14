@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.25
+// @version      1.19.26
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -675,7 +675,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.25'
+      document.documentElement.dataset.tabDictationVersion = '1.19.26'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -3342,7 +3342,7 @@ SOFTWARE.
   syncWake = installWake({local,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
-    soundsAlike,
+    soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),
     onPending:({target,start,end},pending)=>{
       document.dispatchEvent(new CustomEvent('tab-dictation:floating',{detail:JSON.stringify({
         target,start,text:pending?'待确认 · '+pending+' → '+end:'',pending:true

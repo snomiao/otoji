@@ -149,9 +149,9 @@
   <dialog id="telegram-guide" class="polish-config" aria-labelledby="telegram-title" data-no-dictation data-no-reading>
     <div class="line"><h2 id="telegram-title">电报手册</h2><form method="dialog"><button autofocus>关闭</button></form></div>
     <p>读出输入框旁的名字。听到提示音后可以停顿、分几句说，目标页不需要在前台。</p>
-    <p><b>青山白云</b>，我刚到。你在哪儿？<b>立即发送</b></p>
-    <p><b>青山白云</b>，明早九点见。<b>完毕完毕</b></p>
-    <p><b>Blue Lake Bird</b>, see you at nine. <b>Over over</b></p>
+    <p><b>竹猫星桥</b>，我刚到。你在哪儿？<b>立即发送</b></p>
+    <p><b>竹猫星桥</b>，明早九点见。<b>完毕完毕</b></p>
+    <p><b>Peach Tiger Bell</b>, see you at nine. <b>Over over</b></p>
     <p>只说一次「完毕」或「over」不会结束。连续 30 秒没有新定稿会取消。4b2 关闭时只写草稿，发送需要空白聊天框和明确的发送按钮。</p>
     <p>改名可悬停输入框标签，或在 4b1 配置里修改。</p>
   </dialog>
@@ -269,7 +269,7 @@
             <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label>
             <button type="button" id="telegram-open" aria-haspopup="dialog" aria-controls="telegram-guide">电报手册</button>
           </div>
-          <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
+          <p id="naming-tip" hidden>自动命名用常用字词组成少见组合，例如「竹猫星桥」「ソラネコカギ」「peach tiger bell」。会避开常用词、热词和近期笔记中出现的组合。只影响新绑定，可在配置中或悬停标签改名。</p>
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
           <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
@@ -536,7 +536,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.25</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.26</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">
