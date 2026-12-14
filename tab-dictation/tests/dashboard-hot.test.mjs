@@ -53,7 +53,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({activity, storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://unit.test/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -159,12 +159,12 @@ function fixture({activity, storage, multiSession = false, dev = true, loader = 
   }
   const cancel = id => state.timers.delete(id)
   const context = createContext({
-    localStorage:storage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
+    localStorage:storage, sessionStorage, document, location, window:new Element('window'), WebSocket:Socket, AudioContext, AudioWorkletNode,
     Event, CustomEvent, TextEncoder, URL, DOMParser:class { parseFromString() { return layout() } },
     navigator:{mediaDevices:{getUserMedia:mic}, permissions:{query:async () => permission},
       clipboard:{writeText:async text => {state.copies.push(text)}}},
     TabDictationBrowser:browser ? engine() : undefined,
-    AbortController, performance, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
+    AbortController, performance:{timeOrigin:performance.timeOrigin,now:()=>performance.now(),getEntriesByType:()=>[{type:navigation}]}, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
       return {ok:true, json:async () => ({active:multiSession, multiSession, vocabulary:true, loader:true, modelSelection:true}),
@@ -197,7 +197,7 @@ function fixture({activity, storage, multiSession = false, dev = true, loader = 
   const field = document.getElementById
   runInContext(app, context)
   return Object.assign(state, {
-    document, permission, field, emit, update, styles,
+    document, permission, field, emit, update, styles, hide:()=>context.window.dispatchEvent(new Event('pagehide')),
     async start() {
       field('toggle').click()
       await flush()
@@ -250,17 +250,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.9/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.10/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.9 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.10 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.9'
+  data.tabDictationVersion = '1.19.10'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.10'
+  data.tabDictationVersion = '1.19.11'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -275,7 +275,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.9'
+  data.tabDictationVersion = '1.19.10'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1107,4 +1107,46 @@ test('low memory and a dropped connection keep the same mic and retry only unsen
   await h.start()
   assert.deepEqual(packets(h.sockets[3]),[])
   h.emit('stop')
+})
+
+for (const browser of [false,true]) test('refresh restores only a live microphone in its tab, without claiming another owner '+browser,async()=>{
+  const map=new Map()
+  const sessionStorage={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)}
+  const h=fixture({browser,sessionStorage})
+  await h.start()
+  h.hide()
+  assert.equal(h.requests[0].readyState,'ended')
+  const cloned=new Map(map)
+  const next=fixture({browser,sessionStorage,navigation:'reload'})
+  await flush()
+  assert.equal(next.requests.length,1)
+  next.sockets[0].message('ready')
+  next.field('toggle').click()
+  next.hide()
+  const off=fixture({browser,sessionStorage,navigation:'reload'})
+  await flush()
+  assert.equal(off.requests.length,0)
+  for(const [k,v] of cloned) map.set(k,v)
+  const duplicate=fixture({browser,sessionStorage})
+  await flush()
+  assert.equal(duplicate.requests.length,0)
+  assert.equal(map.size,0)
+})
+
+test('hotword selector follows active titles without relabeling history or reviving stale titles',async()=>{
+  const h=fixture()
+  await h.start()
+  const ids={tab:'a'.repeat(16),page:'b'.repeat(32),target:'c'.repeat(32)}
+  h.emit('title',{...ids,title:'First',at:101})
+  assert.equal(h.field('words-auto-label').textContent,'自动（First）')
+  h.emit('title',{...ids,title:'Updated',at:102,changed:true})
+  h.sockets[0].log({...ids,site:'unit.test',field:'textarea',text:'ok',reason:'written'})
+  assert.equal(find(h.field('log-list').childNodes[0],'destination').textContent,'First')
+  assert.equal(h.field('words-page-label').textContent,'仅激活页（Updated）')
+  h.emit('title',{...ids,target:'e'.repeat(32),title:'New page',at:103})
+  h.emit('title',{...ids,title:'Late',at:100})
+  assert.equal(h.field('active-page-title').textContent,'激活页 · New page')
+  h.emit('stop')
+  assert.equal(h.field('active-page-title').textContent,'')
+  assert.equal(h.field('words-page-label').textContent,'仅激活页')
 })

@@ -107,8 +107,8 @@
         <div class="step">
           <label for="words-rule"><small>2b</small>热词规则</label>
           <select id="words-rule">
-            <option value="site" selected>自动</option>
-            <option value="page">仅当前页</option>
+            <option id="words-auto-label" value="site" selected>自动</option>
+            <option id="words-page-label" value="page">仅激活页</option>
             <option value="viewport">仅可见区域</option>
             <option value="manual">仅自定义</option>
           </select>
@@ -135,23 +135,33 @@
           <span id="polish-model-info" role="status"></span>
           <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
         </div>
-        <div class="guide connect-row">
-          <button type="button" popovertarget="connect-popup">连接网页 <span id="installed" data-ready="false">等待安装</span></button>
-          <span id="connect-hint" role="status">安装并启用用户脚本后，4、5 区设置才会生效。</span>
+        <div class="step guide connect-row" id="capabilities">
+          <label for="capability-trigger"><small>4</small>收发能力</label>
+          <button type="button" id="capability-trigger" class="model-trigger" aria-expanded="false" aria-controls="capability-list">Userscript</button>
+          <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="连接网页与脚本安装"><span id="installed" data-ready="false">等待安装</span></button>
+          <div id="capability-list" role="group" aria-label="收发能力" hidden>
+            <button type="button" disabled><strong>Otoji App</strong><span>通过 UIA 无障碍树输入与朗读</span><small>Coming soon</small></button>
+            <button type="button" id="capability-script" popovertarget="connect-popup"><strong>Userscript</strong><span>跨标签页输入与朗读</span><small>✓ 已选</small></button>
+            <button type="button" disabled><strong>Extension</strong><span>跨标签页输入与朗读</span><small>Coming soon</small></button>
+            <button type="button" disabled><strong>MCP</strong><span>连接 MCP 客户端</span><small>Coming soon</small></button>
+            <button type="button" disabled><strong>Webhooks</strong><span>连接外部服务</span><small>Coming soon</small></button>
+            <p class="capability-note">5 输入与投送、6 回信朗读适用于 Userscript、Extension 和 Otoji App。本地 App 将通过 UI Automation 无障碍树定位输入框和读取回复。</p>
+          </div>
+          <span id="connect-hint" role="status">5、6 区需要收发连接。请安装并启用 Userscript。</span>
         </div>
         <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
           <div class="delivery-cell">
-            <label><small>4a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
+            <label><small>5a1</small><input id="command-input" type="checkbox" autocomplete="off">语音指令</label>
             <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell">
-            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
+            <label><small>5a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
             <label><input id="command-speak" type="checkbox" autocomplete="off">播报确认口令</label>
           </div>
         </div>
         <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
           <div class="delivery-cell">
-            <label><small>4b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
+            <label><small>5b1</small><input id="named-input" type="checkbox" autocomplete="off">指名投送</label>
           </div>
           <select id="name-style" aria-label="指名投送自动命名">
             <option value="zh">四字中文</option>
@@ -163,20 +173,20 @@
             <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell naming-send">
-            <label><small>4b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
+            <label><small>5b2</small><input id="named-send" type="checkbox" autocomplete="off">发送</label>
           </div>
           <p id="naming-tip" hidden>自动命名只用于新绑定的输入框，例如「青山白云」「ソラネコユキ」「blue lake bird」。已有名字不变，可在配置中或悬停输入框标记改名。</p>
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
-          <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
-          <label><small>4c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
+          <label><small>5c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
+          <label><small>5c2</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">自动发送</label>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
         <div class="step" id="reply-step">
-          <label><small>5a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
+          <label><small>6a</small><input id="reply-reading" type="checkbox" autocomplete="off">回信朗读</label>
           <select id="reply-mode" aria-label="回信朗读模式">
             <option value="auto">自动发现</option>
             <option value="rules">仅手动规则</option>
@@ -184,7 +194,7 @@
           <button type="button" id="reply-config" aria-haspopup="dialog" aria-expanded="false" aria-controls="reply-dialog">配置</button>
         </div>
         <div class="step">
-          <label for="reply-priority"><small>5b</small>朗读打断</label>
+          <label for="reply-priority"><small>6b</small>朗读打断</label>
           <select id="reply-priority" aria-describedby="reply-policy">
             <option value="interrupt">打断</option>
             <option value="queue" selected>排队</option>
@@ -215,6 +225,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
             <span id="action">开启麦克风</span>
           </button>
+          <button type="button" id="resume-audio" hidden>继续录音</button>
           <p id="detail">可直接开麦记录，跨网页输入需安装用户脚本。</p>
         </div>
       </section>
@@ -240,11 +251,12 @@
         <label>词表范围
           <select id="scope" data-no-dictation>
             <option value="site" selected>同源网站</option>
-            <option value="page">整个页面</option>
+            <option id="scope-page-label" value="page">激活页</option>
             <option value="viewport">可见区域</option>
           </select>
         </label>
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
+        <p id="active-page-title" hidden></p>
         <p id="scope-info"></p>
       </div>
       <p class="hint" id="budget">无需手填。自定义词优先，合计最多 128 个词、1024 个字符。</p>
@@ -345,7 +357,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.9</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
+  <footer><span id="identity">OTOJI.org v1.19.10</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button><span>请勿口述密码或支付信息。</span></footer>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
     <img src="./icon-512.png" alt="" width="80" height="80">

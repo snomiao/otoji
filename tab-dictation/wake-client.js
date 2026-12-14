@@ -539,8 +539,8 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
   // command fragments (even malformed ones) to a pending dictation.
   const shortcutHead = /^小音小[输輸]入框/u
   function commandHead(word,line,mayInterrupt,msg,draft) {
-    // 4a owns the entire double wake phrase, even if ASR finalized it
-    // alongside or across fragments of an unfinished 4b message. A custom
+    // 5a owns the entire double wake phrase, even if ASR finalized it
+    // alongside or across fragments of an unfinished 5b message. A custom
     // English name adds an alias. The built-in Otoji stays reserved.
     const double = new RegExp('(?<![a-z0-9])(' + word + '|Otoji)[\\s，。！？、,.!?:：；;]*\\1\\b|小音[\\s，。！？、,.!?:：；;]*小音','iu')
     const head = double.exec(line)
@@ -703,7 +703,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       draw()
       return status('已绑定 ' + name)
     }
-    // 4b can receive only text not claimed by a command above.
+    // 5b can receive only text not claimed by a command above.
     if (!namedOn()) { composing = null; return }
     let body = raw.trim()
     if (!composing) {
@@ -806,7 +806,7 @@ function wakeBadges(fields,unchanged,manage) {
   function overlay(el,items) {
     const host=document.createElement('div')
     for(const attr of ['data-otoji-bound','data-no-dictation','data-no-reading','data-private'])host.setAttribute(attr,'')
-    host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483646!important;width:24px!important;height:24px!important;pointer-events:none!important;visibility:hidden!important'
+    host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483646!important;width:max-content!important;max-width:min(240px,96vw)!important;height:24px!important;pointer-events:none!important;visibility:hidden!important'
     const root=host.attachShadow({mode:'closed'})
     function add(parent,tag,id,text) {
       const node=document.createElement(tag)
@@ -821,8 +821,9 @@ function wakeBadges(fields,unchanged,manage) {
       button,input{border:1px solid #c0d9ce;border-radius:7px;background:white;padding:4px 7px;min-width:0}
       button{cursor:pointer;white-space:nowrap}
       button:hover,button:focus-visible{background:#dcf3e7}
-      #td-bound-icon{display:block;padding:1px;width:24px;height:24px;border-radius:50%;box-shadow:0 1px 4px #122c2026}
-      img{display:block;width:20px;height:20px;pointer-events:none}
+      #td-bound-icon{display:flex;align-items:center;gap:4px;padding:1px 8px 1px 1px;max-width:100%;height:24px;border-radius:14px;box-shadow:0 1px 4px #122c2026}
+      #td-bound-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none;font:600 12px/1.3 system-ui,sans-serif}
+      img{display:block;flex:none;width:20px;height:20px;pointer-events:none}
       section{position:absolute;background:#fff;border:1px solid #c0d9ce;border-radius:10px;box-shadow:0 4px 16px #17372a2b;padding:6px;width:min(272px,94vw);overflow:auto;overscroll-behavior:contain}
       div{display:flex;align-items:center;gap:4px;padding:3px}
       [hidden]{display:none!important}
@@ -834,6 +835,9 @@ function wakeBadges(fields,unchanged,manage) {
     const image=add(icon,'img')
     image.alt='音'
     image.src='data:image/png;base64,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'
+    const names=items.map(([,dest])=>dest.name).join(' · ')
+    add(icon,'span','td-bound-label',names)
+    icon.setAttribute('aria-label','管理 OTOJI 唤醒词 '+names)
     const menu=add(root,'section')
     const notice=add(menu,'output')
     notice.setAttribute('role','status')
@@ -896,7 +900,7 @@ function wakeBadges(fields,unchanged,manage) {
     return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(){
       const r=el.getBoundingClientRect()
       const above=r.bottom+26>innerHeight
-      const x=Math.max(0,Math.min(innerWidth-24,r.left))
+      const x=Math.max(0,Math.min(innerWidth-host.offsetWidth,r.left))
       const y=above?r.top-26:r.bottom+2
       const hide=clipped||!r.width||!r.height||y<0||y+24>innerHeight||r.right<0||r.left>innerWidth
       const pos=[hide,x,y,above,innerWidth,innerHeight].join()
