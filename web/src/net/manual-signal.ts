@@ -31,7 +31,7 @@ export function decodeDirectBlob(s: string): DirectBlob | null {
 
 /** A share URL that opens the guest side with the offer pre-loaded. */
 export function directOfferUrl(offerBlob: string, origin = location.origin): string {
-  return `${origin}/?direct#o=${offerBlob}`;
+  return `${origin}/graph/?direct#o=${offerBlob}`;
 }
 
 const gatherComplete = (pc: RTCPeerConnection): Promise<void> =>

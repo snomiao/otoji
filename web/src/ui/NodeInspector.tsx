@@ -1,3 +1,4 @@
+import { roomFromPath } from "../lib/roomcode";
 import React, { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { NODE_SPECS, type NodeType } from "../graph/model";
 import { normalizeTracker, dedupeTrackers } from "../lib/trackers";
@@ -1428,7 +1429,7 @@ export function NodeInspector({ node, controls = true, onClose }: { node: Inspec
         )}
 
         {vt === "pipe" && (() => {
-          const room = typeof location !== "undefined" ? location.pathname.replace(/^\/+|\/+$/g, "") : "";
+          const room = typeof location !== "undefined" ? roomFromPath(location.pathname) : "";
           const cmd = `npx otoji node ${typeof location !== "undefined" ? location.host : "otoji.org"}/${room || "<room>"}/${id}`;
           return (
             <div style={{ marginTop: 6 }}>
