@@ -144,7 +144,7 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(page, /id="send-state" role="status"/);
   new Script(assets["dictation/polish.js"]);
   assert.doesNotMatch(assets["dictation/polish.js"], /POLISH_TOKEN|env\.AI|CLOUDFLARE_API_TOKEN/);
-  for (const id of ["log-list", "log-count", "log-clear"]) assert.ok(page.includes('id="' + id + '"'));
+  for (const id of ["log-list", "log-count", "log-clear", "wake-chat", "route-sound", "adapter-settings", "adapter-code"]) assert.ok(page.includes('id="' + id + '"'));
   const script = assets["dictation/tab-dictation.user.js"];
   const version = script.match(/@version\s+([\d.]+)/)[1];
   assert.ok(script.includes("tabDictationVersion = '" + version + "'"));

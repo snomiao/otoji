@@ -25,7 +25,7 @@
     const items = [
       ['模型','.intro'], ['连接','.guide'], ['热词','#vocabulary'],
       ['词库','#td-catalog'], ['润稿','#polish-settings'], ['发送','.send-settings'],
-      ['朗读','#reading-settings'], ['唤醒','#wake-settings'], ['试写','#test']
+      ['朗读','#reading-settings'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
     ].map(([label,selector]) => {
       const btn = document.createElement('button')
       btn.type = 'button'

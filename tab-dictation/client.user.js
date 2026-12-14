@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.13.1
+// @version      1.14.0
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -102,6 +102,7 @@
   const RECEIPT = 'tab-dictation.receipt.v1'
   const envelope = (nonce,index) => 'tab-dictation.out.' + nonce + '.' + index
   let wakeMode = false, syncWake
+  let transform = null
   let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
   function currentLock() {
     const item = GM_getValue(LOCK,null)
@@ -390,6 +391,7 @@
       ? value.key : ''
     const stale = validUntil < now()
     validUntil = key ? value.at + 15000 : 0
+    if (!key || key !== session) transform = null
     const wake = !!(key && value?.wake)
     if (wakeMode !== wake) {
       wakeMode = wake
@@ -550,7 +552,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.13.1'
+      document.documentElement.dataset.tabDictationVersion = '1.14.0'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
       document.documentElement.dataset.tabDictationWords = '128'
@@ -1982,11 +1984,17 @@ SOFTWARE.
     const corrected = !group.lock && group.slices.some(s => s.edits?.size)
     if (corrected) spoken = combine(group.slices.map(displayed))
     if (!spoken) return
+    const adapted = !group.lock && transformDraft(el,spoken)
+    if (adapted && adapted !== spoken) {
+      if (value(el) !== group.expected || !eligible(el) || group.dead || !samePage()) return
+      spoken = adapted
+    }
     let insert = space(group.prefix, spoken) + spoken
     let tail = space(spoken, group.suffix)
     if (!el.isContentEditable && el.maxLength >= 0) {
       const budget = Math.max(0, el.maxLength - group.prefix.length - group.suffix.length)
       if (insert.length + tail.length > budget) {
+        if (adapted) return
         if (corrected) {
           for (const s of group.slices) s.edits?.clear()
           return render(group)
@@ -1997,11 +2005,23 @@ SOFTWARE.
       }
     }
     const next = group.prefix + insert + tail + group.suffix
-    const accepted = corrected ? transcript.length : skip + insert.length - space(group.prefix, spoken).length
+    const accepted = corrected || adapted ? transcript.length : skip + insert.length - space(group.prefix, spoken).length
     if (group.expected === next) return acknowledge(group, accepted)
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
     replaceDraft(group,next,data,cursor,accepted)
+  }
+
+  function transformDraft(el,text) {
+    if (!transform || transform.key !== session || transform.page !== pageId || !samePage()) return
+    const detail = {text}
+    try {
+      document.dispatchEvent(new CustomEvent(transform.nonce+'-input',{detail}))
+      const result = detail.text
+      if (typeof result === 'string' && result.trim() && result !== text &&
+          result.length <= 8192 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(result) &&
+          !(el.tagName === 'INPUT' && result.includes('\n'))) return result
+    } catch { /* unsupported cross-world detail */ }
   }
 
   function replaceDraft(group,next,data,cursor,accepted) {
@@ -2311,7 +2331,10 @@ SOFTWARE.
   // Use the native setter so controlled inputs see exactly one edit.
   function routeDraft(el,text) {
     if (!wakeMode || !eligible(el,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
-    const before = value(el), addition = space(before,text) + text
+    const before = value(el)
+    text = transformDraft(el,text) || text
+    if (!eligible(el,true) || value(el) !== before) return false
+    const addition = space(before,text) + text
     const next = before + addition
     if (!el.isContentEditable && el.maxLength >= 0 && next.length > el.maxLength) return false
     const props = {inputType:'insertText',data:addition,bubbles:true,composed:true}
@@ -2335,7 +2358,9 @@ SOFTWARE.
   }
   /*__wake-client__*/
   syncWake = installWake({local,on,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
-    session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft})
+    session:()=>session,owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
+    enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
+    bindSelection:()=>syncReading?.bindSelection?.()})
   /*__reading-client__*/
   syncReading = installReading({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner})

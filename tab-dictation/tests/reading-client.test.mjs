@@ -12,7 +12,7 @@ const site = 'https://news.example'
 const rule = {id:'rule-1',origin:site,selector:'#feed',initial:true,enabled:true}
 function element(...items) {
   const el = {id:'', nodeType:1, isConnected:true, closest(){return this.private},
-    getAttribute(){return null}, childNodes:[]}
+    getAttribute(){return null}, matches(){return !!this.broad}, childNodes:[]}
   el.childNodes = items.map(item => Object.assign(typeof item === 'string'
     ? {nodeType:3,data:item,length:item.length} : item,{parentElement:el}))
   return el
@@ -119,4 +119,50 @@ test('only the selected range is read and a non-owner cannot enable monitoring',
   assert.equal(hub.messages[0].text,'these words')
   assert.match(hub.messages[0].id,/^manual-/)
   assert.doesNotMatch(JSON.stringify(writes),/these words/)
+})
+
+test('voice binding requires a focused page and a small nonprivate selection, reads it and follows updates', async()=>{
+  const {tab,key,writes,state} = fixture()
+  const hub = tab(true,'https://hub.example',key), page = tab(false)
+  assert.equal(hub.sync.bindSelection, undefined)
+  const bind = page.sync.bindSelection
+  const doc = page.document
+  doc.hasFocus = () => true
+  const root = page.feed = Object.assign(element('Other text. Read me'),{id:'feed'})
+  const text = root.childNodes[0]
+  let selection = {rangeCount:1,isCollapsed:false,getRangeAt:()=>({
+    commonAncestorContainer:text,startContainer:text,endContainer:text,startOffset:12,endOffset:19,
+    intersectsNode:()=>true
+  })}
+  doc.getSelection = () => selection
+  assert.equal(bind(),false)
+  hub.configure([{...rule,selector:'#unmatched'}])
+  await until(()=>page.mutate)
+  for (const property of ['private','hidden','broad']) {
+    root[property] = true
+    assert.equal(bind(),false)
+    root[property] = false
+  }
+  doc.hasFocus = () => false
+  assert.equal(bind(),false)
+  doc.hasFocus = () => true
+  selection.isCollapsed = true
+  assert.equal(bind(),false)
+  selection.isCollapsed = false
+  root.childNodes.push(Object.assign(element('hidden'),{private:true}))
+  assert.equal(bind(),false)
+  root.childNodes.pop()
+  assert.equal(bind(),true)
+  await until(()=>hub.messages.length)
+  assert.equal(hub.messages[0].text,'Read me')
+  page.feed = element('Other text. Read me now')
+  page.mutate()
+  page.scans.shift()()
+  await until(()=>hub.messages.length===2)
+  assert.equal(hub.messages[1].text,'now')
+  assert.doesNotMatch(JSON.stringify(writes),/Other text|Read me|feed/)
+  selection = null
+  assert.equal(bind(),false)
+  state.key=''
+  assert.equal(bind(),false)
 })

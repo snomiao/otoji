@@ -97,7 +97,7 @@ test('prepare, status, one-use connection, abort and immediate teardown', async 
   h.audio(1000, 20)
   h.query(a, 1000, 1400)
   h.audio(1400, 1)
-  assert.deepEqual(h.events.at(-1), { type:'status', target:true, speech:true })
+  assert.deepEqual(h.events.at(-1), { type:'status', target:true, route:a, speech:true })
   h.controller.abort()
   assert.equal(h.socket.readyState, 3)
   assert.equal(h.worker.terminated, true)

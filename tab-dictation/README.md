@@ -110,6 +110,20 @@ Levels 3 and 4 use the **自动发送** checkbox. Background throttling or a sus
 
 **唤醒词路由** temporarily replaces normal routing. Focus an editor and say **绑定唤醒词小林**, then speak **小林，明天见，完毕** from another page. Say **解绑唤醒词小林** to remove the binding. This mode only writes drafts and never clicks Send. Closing the mode clears the bindings.
 
+### Voice console
+
+Enable **唤醒** on the microphone page. Focus a text field and say “小音小音，绑定输入框 tata，完毕” or “Otoji Otoji, bind input box tata, over”. Say “tata，明天见，完毕” to append a draft from another page. The English call name is editable. Other commands include list, unbind, cancel, help and read selection. For selection reading, enable **朗读** first, then select a short passage in a regular page element. The console displays the most recent 12 commands and replies. A double tone signals command activation. Toggle sounds under **模型**.
+
+Under **适配**, register a phrase for an exact origin, including any non-default port. Map it to a built-in action or explicitly enable a reviewed JavaScript function body. The phrase follows the repeated call name. A script receives the remaining spoken words as `args`, the focused editor as `input` when available, and the page's own DOM. For example, register “uppercase” and say “Otoji Otoji uppercase over” to run this script.
+
+```js
+otoji.input.transform(text => text.toUpperCase())
+```
+
+The transform receives the cumulative draft for that page during this session. Terminals and automatic sending bypass it. Use `otoji.mic.off()` or `otoji.sleep()` to stop recording until a manual restart. Use `await otoji.sleep(300)` for a short delay. Commands time out after four seconds and are never retried. A timeout cannot undo page effects or cancel JavaScript already running.
+
+Only enable code you trust. The script can access page data and act as you on that site. Site content policies may block it. Do not put credentials in scripts. Rules and source are stored locally on the microphone origin. The command parser requires no language model.
+
 Update both the production script and the Dev loader to enable automatic handoff. A successfully mounted Dev client suspends the production client on that document. Failed Dev loads leave production available.
 
 ## Lock a chat editor for automatic sending
