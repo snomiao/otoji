@@ -107,8 +107,8 @@
         <div class="step">
           <label for="words-rule"><small>2b</small>热词规则</label>
           <select id="words-rule">
-            <option value="site" selected>自动</option>
-            <option value="page">仅当前页</option>
+            <option id="words-auto-label" value="site" selected>自动</option>
+            <option id="words-page-label" value="page">仅激活页</option>
             <option value="viewport">仅可见区域</option>
             <option value="manual">仅自定义</option>
           </select>
@@ -215,6 +215,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
             <span id="action">开启麦克风</span>
           </button>
+          <button type="button" id="resume-audio" hidden>继续录音</button>
           <p id="detail">可直接开麦记录，跨网页输入需安装用户脚本。</p>
         </div>
       </section>
@@ -240,11 +241,12 @@
         <label>词表范围
           <select id="scope" data-no-dictation>
             <option value="site" selected>同源网站</option>
-            <option value="page">整个页面</option>
+            <option id="scope-page-label" value="page">激活页</option>
             <option value="viewport">可见区域</option>
           </select>
         </label>
         <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
+        <p id="active-page-title" hidden></p>
         <p id="scope-info"></p>
       </div>
       <p class="hint" id="budget">无需手填。自定义词优先，合计最多 128 个词、1024 个字符。</p>

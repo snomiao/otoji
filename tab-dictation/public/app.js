@@ -135,7 +135,7 @@
     return [host, short, Object.hasOwn(fields, name) ? fields[name] : ''].filter(Boolean).join(' · ') || '无目标'
   }
 
-  function bindJournal(history, listen, signal, polish, mode) {
+  function bindJournal(history, listen, signal, polish, mode, activePage) {
     const box = $('log-list')
     if (!box) return null
     const clear = $('log-clear')
@@ -160,7 +160,8 @@
           !/^[a-f0-9]{16}$/.test(snapshot.tab) || !/^[a-f0-9]{32}$/.test(snapshot.page) ||
           typeof snapshot.title !== 'string') return
       snapshot.title = snapshot.title.slice(0,180).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').trim()
-      if (!snapshot.title) return
+      if (Number.isFinite(snapshot.at)) activePage?.(snapshot)
+      if (!snapshot.title || snapshot.changed) return
       const key = history.session + '/' + snapshot.target
       const entry = history.entries.get(key)
       if (entry) {
@@ -1105,7 +1106,25 @@
       if (!writing() || suggestionsOnly()) return ''
       return polish?.isEnabled?.() ? 'cloud' : local?.checked ? 'local' : ''
     }
-    const journal = bindJournal(history, listen, ui.signal, polish, sendMode)
+    let activation
+    function showActivePage(snapshot) {
+      if (snapshot && (!current?.key || current.standalone || snapshot.at < (activation?.at || 0) ||
+          (snapshot.changed && snapshot.target!==activation?.target))) return
+      activation=snapshot
+      const title=snapshot?.title || ''
+      const suffix=title ? '（'+title+'）' : ''
+      for (const [id,label] of [['words-auto-label','自动'],['words-page-label','仅激活页'],['scope-page-label','激活页']]) {
+        const option=$(id)
+        if (option) option.textContent=label+suffix
+      }
+      const line=$('active-page-title')
+      if (line) {
+        line.hidden=!title
+        line.textContent=title?'激活页 · '+title:''
+      }
+      if ($('words-rule')) $('words-rule').title=title?'激活页 · '+title:'热词规则'
+    }
+    const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
     if (local) listen(local,'change',() => {
       reflectRule(true)
       if (current?.key) announce(current.key)
@@ -1185,8 +1204,8 @@
       $('choices').hidden = !$('context').checked
       $('scope-info').textContent = {
         viewport:'只统计当前屏幕内可见的文字与控件标签，滚动时自动更新。',
-        page:'统计当前页面，包括屏幕外的文字。跳过隐藏内容和输入值。',
-        site:'当前页优先，再按词频从本次听写用过的同源页面补足 Top K。切换页面时自动更新，不主动抓取其他页面。'
+        page:'统计激活页，包括屏幕外的文字。跳过隐藏内容和输入值。',
+        site:'激活页优先，再按词频从本次听写用过的同源页面补足 Top K。切换页面时自动更新，不主动抓取其他页面。'
       }[$('scope').value]
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         current.ws.send(JSON.stringify({type:'vocabulary', context:$('context').checked, manual}))
@@ -1287,6 +1306,8 @@
       const s = current
       if (!s) return
       current = null
+      showActivePage()
+      if ($('resume-audio')) $('resume-audio').hidden=true
       latency?.stop()
       locations?.active(false)
       if (choice==='byok') choice='auto'
@@ -1470,7 +1491,14 @@
           }
           return stream
         })
-        const [stream] = await Promise.all([mic, ctx.resume(), ctx.audioWorklet.addModule(asset('meter.js', revision))])
+        const [stream] = await Promise.all([mic, ctx.audioWorklet.addModule(asset('meter.js', revision))])
+        if (current !== s) return
+        if (ctx.state==='suspended' && restoring) {
+          setMode('starting','正在恢复麦克风','如果浏览器阻止自动恢复，请点击继续录音。')
+          if ($('resume-audio')) $('resume-audio').hidden=false
+        }
+        await ctx.resume()
+        if (current===s && $('resume-audio')) $('resume-audio').hidden=true
         if (current !== s) return
         const track = stream.getAudioTracks()[0]
         const echo = await checkEcho(track)
@@ -1697,6 +1725,7 @@
           if (s.key) {
             announce('',s.key)
             journal?.end()
+            showActivePage()
             reading?.stop()
             s.key = ''
           }
@@ -1860,6 +1889,9 @@
       }
     }
 
+    if ($('resume-audio')) listen($('resume-audio'),'click',event=>{
+      if (event.isTrusted && current?.ctx?.state==='suspended') void current.ctx.resume().catch(()=>{})
+    })
     listen(toggle, 'click', event => {
       if (!event.isTrusted) return
       if (current) stop()

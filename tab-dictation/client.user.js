@@ -1074,7 +1074,7 @@
     r.bottom > 0 && r.left < innerWidth && r.right > 0
 
   const ariaAttrs = ['aria-label','aria-labelledby','aria-description','aria-describedby','aria-roledescription']
-  const scopeName = () => ({viewport:'可见区域', page:'整个页面', site:'同源网站'})[scope]
+  const scopeName = () => ({viewport:'可见区域', page:'激活页', site:'同源网站'})[scope]
 
   function pageWords(viewport = scope === 'viewport', cloud = false) {
     if (!useContext || !document.body || local || !document.hasFocus() || document.hidden) return []
@@ -1979,11 +1979,13 @@ SOFTWARE.
       if (session === key && Math.abs(now()-snapshot.at) < 30000) showTitle(snapshot)
     } catch { /* Other or expired microphone session. */ }
   })
-  async function announceTitle(slice) {
+  async function announceTitle(slice,changed=false) {
     if (slice.mode || !slice.field || slice.key !== session || !session) return
-    const title = document.title?.trim().slice(0,180)
-    if (!title) return
+    const title = document.title?.trim().slice(0,180) || ''
+    if (changed && title===slice.titleValue) return
+    slice.titleValue=title
     const snapshot = {target:slice.id,tab:tabId,page:slice.page,title,at:now()}
+    if (changed) snapshot.changed=true
     if (local) return showTitle(snapshot)
     if (!crypto.subtle) return
     try {
@@ -2000,11 +2002,12 @@ SOFTWARE.
     const fields = {'X-TD-Target':slice.id, 'X-TD-Start':String(slice.start),
       'X-TD-At':String(stamp), 'X-TD-Version':String(slice.seen ?? slice.version)}
     if (slice.mode) return {...fields, 'X-TD-Mode':slice.mode}
-    // The first eligible tick is synchronous with activation. Announce once,
-    // never on masked intervals or later retries of a released target.
-    if (!slice.titleAnnounced && !slice.until) {
-      slice.titleAnnounced = true
-      void announceTitle(slice)
+    // Preserve the initial title in the journal. A live tab rename updates
+    // only the hotword scope, never a released or masked interval.
+    if (!slice.until && (!slice.titleAnnounced || stamp-slice.titleAt>=500)) {
+      slice.titleAt=stamp
+      void announceTitle(slice,!!slice.titleAnnounced)
+      slice.titleAnnounced=true
     }
     fields['X-TD-Tab'] = tabId
     fields['X-TD-Page'] = slice.page
