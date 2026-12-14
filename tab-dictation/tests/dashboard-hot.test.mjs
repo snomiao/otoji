@@ -214,15 +214,16 @@ for (const browser of [true,false]) for (const legacy of [true,false]) {
       h.document.addEventListener('tab-dictation:'+name,()=>events.push(name))
     h.emit('installed')
     assert.equal(h.field('toggle').disabled,false)
-    assert.equal(h.field('auto-input').checked,false)
-    assert.equal(h.field('auto-input').disabled,true)
+    assert.equal(h.field('auto-input').disabled,false)
+    assert.equal(h.field('named-input').disabled,false)
+    assert.match(h.field('delivery-note').textContent,/安装/)
     await h.start()
     assert.equal(h.requests.length,1)
     assert.match(h.field('state').textContent,/仅记录/)
     data.tabDictation='1'
     data.tabDictationProtocol='2'
     h.emit('installed')
-    assert.equal(h.field('auto-input').disabled,true)
+    assert.equal(h.field('auto-input').disabled,false)
     h.sockets[0].log({target:'no-target-1',text:'test',sentences:['test'],finalized:1,reason:'no-target'})
     assert.equal(h.field('log-list').childNodes.length,1)
     h.emit('stop')
@@ -247,17 +248,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.4/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.5/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.4 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.5 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.4'
+  data.tabDictationVersion = '1.19.5'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.5'
+  data.tabDictationVersion = '1.19.6'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -272,7 +273,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.4'
+  data.tabDictationVersion = '1.19.5'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')

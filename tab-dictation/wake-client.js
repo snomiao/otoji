@@ -90,7 +90,10 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (deleted) badges?.refresh?.()
     return deleted
   }
+  let assigned = new WeakSet(), scanning = false
+  const automatic = () => !local && key && GM_getValue('tab-dictation.live.v1',null)?.autoNames === true
   function remember(msg,dest) {
+    assigned.add(dest.el)
     fields.set(msg.ref,{...dest,name:msg.name})
     if (fields.size > 64) fields.delete(fields.keys().next().value)
     badges?.refresh?.()
@@ -105,6 +108,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     managing?.finish(stale)
     sequence = Promise.resolve()
     composing = null
+    assigned = new WeakSet()
     fields.clear()
     badges?.refresh?.()
     bindings.clear()
@@ -116,11 +120,13 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     const next = current()
     if (key === next) {
       if(!local && key && fields.size)detach([...fields.keys()].filter(ref=>!unchanged(fields.get(ref))))
+      if(automatic()) void Promise.resolve().then(discover)
       return
     }
     if(local && key && !next && bindings.size && owner()===session())tone('disconnect')
     reset()
     key = next
+    if(automatic()) void Promise.resolve().then(discover)
     if (local) status(key ? '唤醒词模式已开启。单叫只写草稿。' : '唤醒词模式已关闭')
   }
   const valid = n => !!key && epoch === n && current() === key
@@ -153,11 +159,31 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     form:el.form,label:el.getAttribute('aria-label')})
   const unchanged = ({el,href,parent,form,label}) => href === location.href && safe(el) &&
     el.parentElement === parent && el.form === form && el.getAttribute('aria-label') === label
+  // Allocate only visible editors, and never re-enrol a removed binding in this session.
+  const places = '松林 青山 沙漠 海湾 湖畔 雪山 草原 竹林 海岛 山谷 河岸 花园 田野 山顶 小镇 绿洲'.split(' ')
+  const things = '月光 风铃 白云 星光 彩虹 灯塔 飞鸟 晨风 清泉 小鹿 晚霞 雨滴 帆船 纸鸢 萤火 太阳'.split(' ')
+  async function discover(){
+    if(scanning || managing || !automatic() || document.hidden || !document.hasFocus())return
+    scanning = true
+    const n = epoch
+    try {
+      const editors = document.querySelectorAll('input,textarea,[contenteditable]')
+      for(const el of new Set([deepFocus(),...editors])){
+        if(!valid(n) || !automatic() || !document.hasFocus() || managing)return
+        if(assigned.has(el) || !safe(el) || (el.isContentEditable && el.parentElement?.isContentEditable) ||
+           el.closest('[inert],[aria-hidden="true"]') || !eligible(el))continue
+        const bits = parseInt(id().slice(-4),16)
+        const name = places[bits & 15]+things[(bits>>4)&15]
+        await sync.manage('bind',name,el,undefined,true)
+      }
+    } catch { /* Busy, collision or capacity: retry on the next heartbeat. */ }
+    finally { scanning = false }
+  }
   const panel = bus + '.panel'
   const stale = '页面、输入框或听写会话已改变，请重新打开面板'
   const busy = '正在处理其他命令，请稍后重试'
   if (!local) {
-    sync.manage = async (action,name = '',el,source) => {
+    sync.manage = async (action,name = '',el,source,auto=false) => {
       sync()
       const n = epoch
       if (!valid(n)) {
@@ -182,8 +208,8 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
           else resolve(names)
         }
         const timer = setTimeout(()=>finish('麦克风页未响应，请刷新列表'),5500)
-        managing = {ticket,action,page,href,dest,finish,source,existing}
-        void publish(panel,{action,source,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
+        managing = {auto,ticket,action,page,href,dest,finish,source,existing}
+        void publish(panel,{auto,action,source,name:name.trim(),ticket,tab:tabId,page},n).catch(()=>finish(stale))
       })
     }
     listen(panel + '.' + tabId,msg => {
@@ -213,6 +239,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
           return reply('请使用 1 至 24 个汉字、字母或数字')
         const lower = msg.name.toLowerCase()
         const existing = [...bindings.keys()].find(w=>w.toLowerCase() === lower)
+        if(msg.auto && (existing || !namedOn() || action!=='bind'))return reply(busy)
         const rename = action === 'rename'
         const name = rename ? msg.name : existing || msg.name
         const previous = rename ? [...bindings.keys()].find(w=>bindings.get(w).ref===msg.source) : name
@@ -252,6 +279,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       if (!managing || managing.ticket !== msg.request || managing.page !== msg.page ||
           managing.href !== location.href || msg.action !== 'confirm-'+managing.action) return false
       const {dest,source,existing} = managing
+      if(managing.auto && (!automatic() || assigned.has(dest.el) || !eligible(dest.el)))return false
       if (source && fields.get(source)!==existing) return false
       if (dest) {
         if (!unchanged(dest) || value(dest.el) !== dest.previous) return false
@@ -386,6 +414,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
       try { ok = msg.action === 'script' ? await runPage(msg,n) : await apply(msg,n) } catch { /* instructions never retry a write */ }
       if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
+    on(document,'focusin',()=>{if(automatic())setTimeout(discover,80)},true)
     if(window.addEventListener)on(window,'pagehide',()=>detach([...fields.keys()]),true)
     on(document,'input',event => {
       for (const [ref,dest] of fields) {
