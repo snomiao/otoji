@@ -9,6 +9,7 @@
     try { prefs = JSON.parse(localStorage.getItem(key)) } catch {}
     let running = false, voices = [], current = null
     let speaking = false, pausedByUs = false
+    const maxWaiting = 10
     const queue = []
     function exact(value) {
       try {
@@ -57,7 +58,16 @@
     const toggle = check(head,'开启麦克风时朗读','enabled',supported && prefs?.enabled === true)
     toggle.disabled = !supported
     const quick = document.getElementById?.('reply-reading')
-    const configure = document.getElementById?.('reply-config')
+    const priority = document.getElementById?.('reply-priority')
+    if (priority) {
+      priority.value = ['insert','interrupt'].includes(prefs?.priority) ? prefs.priority : 'queue'
+      priority.addEventListener('change',persist,{signal})
+    }
+    const mode = document.getElementById?.('reply-mode')
+    if (mode) {
+      mode.value = prefs?.mode === 'rules' ? 'rules' : 'auto'
+      mode.addEventListener('change',save,{signal})
+    }
     if (quick) {
       quick.checked=toggle.checked
       quick.disabled=toggle.disabled
@@ -68,11 +78,6 @@
       },{signal})
       toggle.addEventListener('change',()=>{quick.checked=toggle.checked},{signal})
     }
-    configure?.addEventListener('click',()=>{
-      root.tabIndex=-1
-      root.focus({preventScroll:true})
-      root.scrollIntoView({block:'start'})
-    },{signal})
     const controls = add(root,'div','','controls')
     const voice = add(controls,'select','','voice')
     voice.setAttribute('aria-label','本机声音')
@@ -99,7 +104,7 @@
     function enabled() { return running && toggle.checked && voices.length > 0 && !signal.aborted }
     function publish() {
       document.dispatchEvent(new CustomEvent('tab-dictation:reading-config',
-        {detail:JSON.stringify({enabled:enabled(),rules:enabled() ? rules : []})}))
+        {detail:JSON.stringify({enabled:enabled(),auto:mode?.value==='auto',rules:enabled() ? rules : []})}))
     }
     function display() {
       skip.disabled = !current
@@ -144,11 +149,25 @@
       }
       if (!enabled() && !queue[0].confirmation) return display()
       const item = queue.shift()
-      const u = new SpeechSynthesisUtterance(item.text)
+      // Native pause affects the entire synthesizer. Use short resumable
+      // phrases in insert mode for voices that never report word boundaries.
+      let chunk=item.text
+      if (!item.confirmation && priority?.value==='insert') {
+        const first=Array.from(item.text).slice(0,42).join('')
+        const punctuation=first.match(/^.*?[。！？!?；;，,\n]|\S.*?\.(?=\s)/u)
+        const cut=first.lastIndexOf(' ')
+        chunk=punctuation?.[0] || (first.length<item.text.length && cut>14 ? first.slice(0,cut) : first)
+      }
+      const tail=item.text.slice(chunk.length).trimStart()
+      const u = new SpeechSynthesisUtterance(chunk)
       const lang = /[ぁ-ヿ]/.test(item.text) ? 'ja' : /[一-鿿]/.test(item.text) ? 'zh' : 'en'
       u.voice = voices.find(v=>v.voiceURI === choice) || voices.find(v=>v.lang.startsWith(lang)) || voices[0]
       u.lang = u.voice.lang
-      current = {origin:item.origin, utterance:u, confirmation:item.confirmation}
+      current = {origin:item.origin, utterance:u, confirmation:item.confirmation,item,offset:0}
+      u.onboundary = event => {
+        if (current?.utterance===u && Number.isInteger(event.charIndex) && event.charIndex<chunk.length)
+          current.offset=Math.max(current.offset,event.charIndex)
+      }
       // A speech edge may arrive between speak() and native playback.
       u.onstart = () => {
         if (current?.utterance === u && speaking && synth.paused === false) pause()
@@ -156,6 +175,7 @@
       u.onend = u.onerror = event => {
         if (current?.utterance !== u) return
         if (event?.type === 'error') note.textContent = '朗读失败，请检查系统声音和播放权限。'
+        if (tail && event?.type!=='error') queue.unshift({...item,text:tail})
         current = null
         next()
       }
@@ -184,10 +204,13 @@
       display()
       publish()
     }
-    function save() {
+    function persist() {
       note.textContent = ''
-      try { localStorage.setItem(key, JSON.stringify({enabled:toggle.checked,voice:choice,rules})) }
+      try { localStorage.setItem(key, JSON.stringify({enabled:toggle.checked,priority:priority?.value,mode:mode?.value,voice:choice,rules})) }
       catch { note.textContent = '无法保存设置，本次页面内仍可使用。' }
+    }
+    function save() {
+      persist()
       cancel(true)
       publish()
     }
@@ -245,11 +268,28 @@
       if (!enabled()) return
       const msg = parse(event)
       if (!exact(msg?.origin) || typeof msg.id !== 'string' || typeof msg.text !== 'string' ||
-          !msg.text.trim() || msg.text.length > 4096 || queue.length >= 32) return
-      if (!/^manual-[\w-]{1,72}$/.test(msg.id) &&
+          !msg.text.trim() || msg.text.length > 4096) return
+      if (!(mode?.value==='auto' && /^auto-[\w-]{1,72}$/.test(msg.id)) && !/^manual-[\w-]{1,72}$/.test(msg.id) &&
           !rules.some(r=>r.enabled && r.origin === msg.origin && r.id === msg.id)) return
-      queue.push({origin:msg.origin,text:msg.text})
-      next()
+      // A paused interruption must reserve a slot for the suspended utterance.
+      const reserve=priority?.value==='insert' && (speaking || queue[0]?.confirmation) && current && !current.confirmation ? 1 : 0
+      if (priority?.value!=='interrupt' && queue.length+reserve>=maxWaiting) return
+      const item={origin:msg.origin,text:msg.text}
+      if (priority?.value==='queue' || !priority) {
+        queue.push(item)
+        return next()
+      }
+      if (priority.value==='interrupt') {
+        for(let i=queue.length-1;i>=0;i--) if (!queue[i].confirmation) queue.splice(i,1)
+      } else if (current && !current.confirmation) {
+        const rest=current.item.text.slice(current.offset).trimStart()
+        if (rest) queue.unshift({...current.item,text:rest})
+      }
+      if (queue.length>=maxWaiting && (speaking || current?.confirmation || queue[0]?.confirmation)) return
+      const index=queue.findIndex(entry=>!entry.confirmation)
+      queue.splice(index<0?queue.length:index,0,item)
+      if (current && !current.confirmation) cancel(false)
+      else next()
     })
     on(toggle,'change',save)
     on(voice,'change',() => { choice = voice.value; save() })
@@ -262,7 +302,7 @@
       if (current?.confirmation) cancel(false)
     })
     function confirm() {
-      if (!running || !speakCheck?.checked || !voices.length || signal.aborted || queue.length>=32) return
+      if (!running || !speakCheck?.checked || !voices.length || signal.aborted || queue.length>=maxWaiting) return
       queue.unshift({text:'指令已处理',origin:'语音指令',confirmation:true})
       next()
     }

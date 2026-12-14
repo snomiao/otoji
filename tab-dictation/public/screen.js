@@ -18,9 +18,9 @@
     })
     // Relocate the live settings only for the lifetime of the modal. The
     // userscript and microphone page retain their original nodes and listeners.
-    function bindDialog(id) {
+    function bindDialog(id,settings=id) {
       const config = main.querySelector('#' + id + '-config')
-      const panel = main.querySelector('#' + id + '-settings')
+      const panel = main.querySelector('#' + settings + '-settings')
       const dialog = body.querySelector('#' + id + '-dialog')
       if (!config || !panel || !dialog) return
       let anchor
@@ -59,6 +59,7 @@
       })
       restore.push(closePanel)
     }
+    bindDialog('reply','reading')
     bindDialog('words')
     bindDialog('wake')
     bindDialog('adapter')
@@ -70,7 +71,7 @@
     const items = [
       ['模型','.intro'], ['连接','.guide'], ['热词','#words-rule'],
       ['润稿','#polish-settings'], ['发送','.send-settings'],
-      ['朗读','#reading-settings'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
+      ['朗读','#reply-mode'], ['唤醒','#wake-settings'], ['适配','#adapter-settings'], ['试写','#test']
     ].map(([label,selector]) => {
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -78,6 +79,7 @@
       nav.appendChild(btn)
       const item = {btn,selector}
       on(btn,'click',() => {
+        if (selector==='#reply-mode') return main.querySelector('#reply-config')?.click()
         if (selector==='#words-rule') return main.querySelector('#words-config')?.click()
         const panel = item.panel
         if (!panel || panel.hidden) return
@@ -123,11 +125,6 @@
     on(viewport,'resize',fit)
     on(window,'resize',fit)
     on(main,'scroll',highlight)
-    on(document,'tab-dictation:reading-picked',() => {
-      const panel = main.querySelector('#reading-settings')
-      if (panel && !panel.hidden && !main.contains(document.activeElement))
-        main.scrollTop += panel.getBoundingClientRect().top - main.getBoundingClientRect().top
-    })
     fit()
     refresh()
     dispose = () => {

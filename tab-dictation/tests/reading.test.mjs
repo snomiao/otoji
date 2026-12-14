@@ -15,6 +15,8 @@ function fixture() {
     appendChild(el) { this.children.push(el); if(el.id) nodes[el.id] = el; return el }
     replaceChildren() { this.children = [] }
   }
+  const mode=new El(),priority=new El()
+  doc.getElementById=id=>id==='reply-mode'?mode:id==='reply-priority'?priority:null
   doc.createElement = () => new El()
   doc.createDocumentFragment = () => ({querySelector(s) { if(s === '[') throw Error() }})
   const synth = new EventTarget()
@@ -45,7 +47,7 @@ function fixture() {
   assert.equal(config.enabled,false)
   get('enabled').checked = true
   get('enabled').dispatchEvent(new Event('change'))
-  return {get,emit,local,api,ac,played,storage,synth,actions,get config(){return config}}
+  return {mode,priority,get,emit,local,api,ac,played,storage,synth,actions,get config(){return config}}
 }
 const origin = 'https://example.test'
 test('speech queue uses device voices, skips stale completions and stops with mic',()=>{
@@ -175,4 +177,64 @@ test('picker requires confirmation and automatic messages match the exact site a
   h.emit('read',data)
   assert.equal(h.config.enabled,false)
   assert.equal(h.played.length,1)
+})
+
+test('automatic discoveries are accepted only in automatic mode',()=>{
+  const h=fixture()
+  h.local()
+  assert.equal(h.config.auto,true)
+  h.emit('read',{origin,id:'auto-123',text:'New response'})
+  assert.equal(h.played.length,1)
+  h.mode.value='rules'
+  h.mode.dispatchEvent(new Event('change'))
+  assert.equal(h.config.auto,false)
+  h.emit('read',{origin,id:'auto-123',text:'Ignored'})
+  assert.equal(h.played.length,1)
+})
+
+test('insert resumes nested messages at reported boundaries and ignores cancelled callbacks',()=>{
+  const h=fixture()
+  h.local()
+  h.priority.value='insert'
+  h.priority.dispatchEvent(new Event('change'))
+  const read=text=>h.emit('read',{origin,id:'manual-1',text})
+  read('第一句，第二句。')
+  assert.equal(h.played[0].text,'第一句，')
+  h.played[0].onboundary({charIndex:2})
+  read('Second voice')
+  h.played[1].onboundary({charIndex:7})
+  read('Third')
+  h.played[0].onend()
+  h.played[1].onend()
+  assert.equal(h.played.length,3)
+  h.played[2].onend()
+  h.played[3].onend()
+  h.played[4].onend()
+  assert.deepEqual(h.played.map(u=>u.text),['第一句，','Second voice','Third','voice','句，','第二句。'])
+})
+test('interrupt discards earlier speech while microphone activity still gates new playback',()=>{
+  const h=fixture()
+  h.local()
+  const read=text=>h.emit('read',{origin,id:'manual-1',text})
+  read('old')
+  read('queued')
+  h.priority.value='interrupt'
+  h.api.activity(true)
+  read('new')
+  read('newest')
+  assert.equal(h.played.length,1)
+  h.api.activity(false)
+  h.played[1].onend()
+  assert.deepEqual(h.played.map(u=>u.text),['old','newest'])
+})
+
+for(const policy of ['queue','insert']) test(policy+' limits waiting replies to ten',()=>{
+  const h=fixture()
+  h.local()
+  h.priority.value=policy
+  for(let i=0;i<15;i++) h.emit('read',{origin,id:'manual-1',text:String(i)})
+  for(let i=0;i<h.played.length;i++)h.played[i].onend()
+  const played=h.played.map(u=>u.text)
+  if(policy==='queue')assert.deepEqual(played,Array.from({length:11},(_,i)=>String(i)))
+  else assert.deepEqual(played.slice(10),Array.from({length:11},(_,i)=>String(10-i)))
 })
