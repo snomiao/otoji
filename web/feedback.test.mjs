@@ -10,7 +10,7 @@ test('feedback only delivers explicit plain text to one configured private webho
   const calls=[]
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     calls.push([url,JSON.parse(init.body)])
-    assert.equal(init.redirect,'error')
+    assert.equal(init.redirect,'manual')
     return new Response(calls.length===1?'ok':'error')
   })
   const page=await onRequest({env,request:new Request(base+'/feedback')})
