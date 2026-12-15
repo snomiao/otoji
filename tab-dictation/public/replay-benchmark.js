@@ -1,7 +1,7 @@
 ﻿// One explicit, consented PCM sample per run. No mic, delivery, vocabulary or notes.
 ;(() => {
   const rate = 16000
-  let tail = Promise.resolve()
+  const tails = new Map()
 
   function localURL(file) {
     const url = new URL(file, document.baseURI)
@@ -186,8 +186,13 @@
         !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
       throw Error('请选择识别路径和最长 15 秒的测试录音')
     }
+    const device = path.device || (mode === 'byok' ? 'api' : options.inBrowser || mode.startsWith('browser-') ? 'browser' : 'server')
+    const tail = tails.get(device) || Promise.resolve()
     const job = tail.then(() => execute(mode, sample, signal, options))
-    tail = job.catch(() => {})
+    const next = job.catch(() => {}).finally(() => {
+      if (tails.get(device) === next) tails.delete(device)
+    })
+    tails.set(device, next)
     return job
   }
   window.OtojiBenchmark = { run }
