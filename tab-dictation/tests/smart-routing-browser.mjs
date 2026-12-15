@@ -42,7 +42,8 @@ try{
           if(tests.delayed)await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
           else await new Promise(resolve=>real(resolve,10))
           signal.throwIfAborted()
-          return {text:path.mode==='byok'?'':tests.reference,elapsedMs:path.speed}
+          // Simulate a fixed throughput across randomly sampled clip lengths.
+          return {text:path.mode==='byok'?'':tests.reference,elapsedMs:path.speed*pcm.length/64000}
         }finally{active.delete(path.device)}
       }})
     tests.ids=paths.map(p=>p.id)

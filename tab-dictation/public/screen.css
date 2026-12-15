@@ -667,7 +667,7 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 .model-matrix .model-resources { padding:0 4px 4px 10px; }
 .model-menu p.model-guide { margin-block:5px; }
 #asr-model-menu > .model-guide {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;}
-#asr-benchmark {width:min(810px,96vw);max-width:none;max-height:92dvh;padding:18px;border:1px solid #d0dfd7;border-radius:16px;box-shadow:0 20px 60px #103c3730;color:#173e32;font:14px/1.55 system-ui;}
+#asr-benchmark {width:min(1020px,96vw);max-width:none;max-height:92dvh;padding:18px;border:1px solid #d0dfd7;border-radius:16px;box-shadow:0 20px 60px #103c3730;color:#173e32;font:14px/1.55 system-ui;}
 #asr-benchmark::backdrop {background:#102d2766}
 #asr-benchmark .sample-row {display:flex;align-items:center;flex-wrap:wrap;gap:4px;border-top:1px solid #d0dfd7;margin-top:8px;padding-top:8px}
 #asr-benchmark .sample-row select {min-width:0;flex:1 1 110px;padding:6px;border:1px solid #bcd4ca;border-radius:8px;color:inherit;background:white}
@@ -683,6 +683,7 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #asr-benchmark button:enabled:hover {background:#d7ecdf}
 #asr-benchmark > div:has(table) {overflow:auto;margin-block:12px}
 #asr-benchmark table {min-width:655px;font-variant-numeric:tabular-nums}
+#asr-benchmark td {overflow-wrap:anywhere}
 #asr-benchmark th {white-space:nowrap;background:#edf6f0}
 #asr-benchmark small {color:#526b60}
 #asr-benchmark [role=status] {color:#18614c}
@@ -706,7 +707,7 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
  #asr-benchmark td:nth-child(3)::before {content:'说完→输出'}
  #asr-benchmark td:nth-child(4)::before {content:'开口→输出'}
  #asr-benchmark td:nth-child(5)::before {content:'字准确率'}
- #asr-benchmark td:nth-child(6)::before {content:'识别耗时'}
+ #asr-benchmark td:nth-child(6)::before {content:'速度与延迟'}
  #asr-benchmark td:nth-child(7)::before {content:'内存'}
 }
 

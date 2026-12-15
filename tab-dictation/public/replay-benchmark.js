@@ -111,16 +111,17 @@
     }
     const id = batch ? ++batch.id : 1
     if (batch) batch.worker = worker
-    let decoding = false
+    let decoding = false, submitted
     function decode() {
       decoding = true
       const samples = Float32Array.from(sample, value => value / 32768)
+      submitted = performance.now()
       worker.postMessage({ type:'decode', id, samples, final:true }, [samples.buffer])
     }
     const pending = session(signal, worker, (msg, finish) => {
       if (msg.type === 'ready' && !decoding) decode()
       else if (msg.type === 'result' && decoding && msg.id === id && typeof msg.text === 'string') {
-        finish({ text:msg.text.trim() })
+        finish({ latencyMs:performance.now()-submitted, text:msg.text.trim() })
       } else if (msg.type === 'error') finish(null, Error('浏览器模型测试失败'))
     }, result => {
       if (batch) return // review owns the worker until the stream ends.
@@ -144,7 +145,7 @@
     url.searchParams.set('model', mode)
     const ws = new WebSocket(url)
     const frames = Math.ceil(sample.length / 320)
-    let timer, ready = false, stamp = Date.now(), n = 0, memoryBytes
+    let submitted, timer, ready = false, stamp = Date.now(), n = 0, memoryBytes
     function memory(resources) {
       if (Number.isSafeInteger(resources?.memoryBytes) && resources.memoryBytes > 0)
         memoryBytes = Math.max(memoryBytes || 0, resources.memoryBytes)
@@ -175,10 +176,11 @@
         if (msg.resources?.model && msg.resources.model !== mode) return finish(null, Error('服务端模型不匹配'))
         memory(msg.resources)
         ready = true
+        submitted = performance.now()
         pump()
       }
       if (msg.type === 'log' && msg.reason === 'no-target' && msg.done && typeof msg.text === 'string') {
-        finish({ text:msg.text.trim(), ...(memoryBytes ? { memoryBytes, memoryKind:'服务进程' } : {}) })
+        finish({ latencyMs:performance.now()-submitted, text:msg.text.trim(), ...(memoryBytes ? { memoryBytes, memoryKind:'服务进程' } : {}) })
       }
     }, () => {
       clearTimeout(timer)
@@ -201,7 +203,8 @@
         result = await browser(mode.replace(/^browser-/, ''), sample, signal, options, batch)
       else result = await remote(mode, sample, signal)
       signal.throwIfAborted()
-      return { ...result, elapsedMs:performance.now() - start }
+      const elapsedMs=performance.now()-start
+      return { ...result, elapsedMs, latencyMs:result.latencyMs ?? elapsedMs }
     } finally {
       clearTimeout(timer)
       parent?.removeEventListener('abort', cancel)

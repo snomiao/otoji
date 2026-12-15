@@ -37,13 +37,16 @@ test('browser decoder runs sequentially, has no contextual inputs, releases work
     }
     terminate() { events.push('release') }
   }
-  const run = setup({ Worker })
+  let now=0
+  const run = setup({ Worker,performance:{now:()=>now+=120} })
   const options = { cacheBrowserModel:async (signal, progress, mode) => events.push('cache ' + mode) }
   const [first, second] = await Promise.all([
     run({mode:'browser-lite'}, sample, null, options),
     run({mode:'lite'}, sample, null, {...options, inBrowser:true}),
   ])
   assert.equal(first.text, 'test')
+  assert.equal(first.latencyMs,120)
+  assert.ok(first.elapsedMs>first.latencyMs)
   assert.equal(second.text, 'test')
   assert.deepEqual(events, Array(2).fill(['cache lite','worker','lite','release']).flat())
 })
