@@ -56,17 +56,21 @@ pub struct SenseVoiceConfig {
 }
 
 pub fn cache_dir() -> std::path::PathBuf {
-    std::env::var_os("OTOJI_CACHE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| {
-                let mut p = std::path::PathBuf::from(h);
-                p.push(".cache");
-                p.push("otoji");
-                p
-            })
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from(".otoji-cache"))
+    cache_dir_with(|key| std::env::var_os(key))
+}
+
+fn cache_dir_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    use std::path::PathBuf;
+
+    if let Some(dir) = var("OTOJI_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = var("HOME");
+    // Native Windows launches commonly lack HOME, unlike Git Bash.
+    #[cfg(windows)]
+    let home = home.or_else(|| var("USERPROFILE"));
+    home.map(|dir| PathBuf::from(dir).join(".cache").join("otoji"))
+        .unwrap_or_else(|| PathBuf::from(".otoji-cache"))
 }
 
 /// Resolve the SenseVoice model directory for a given variant name.
@@ -945,4 +949,28 @@ fn worker_main(
     }
 
     let _ = out_tx.send(WorkerEvt::Closed);
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::cache_dir_with;
+    use std::path::PathBuf;
+
+    #[test]
+    fn explicit_cache_then_home_take_precedence() {
+        let dir = cache_dir_with(|key| Some(key.into()));
+        assert_eq!(dir, PathBuf::from("OTOJI_CACHE_DIR"));
+        let dir = cache_dir_with(|key| (key != "OTOJI_CACHE_DIR").then(|| key.into()));
+        assert_eq!(dir, PathBuf::from("HOME/.cache/otoji"));
+    }
+
+    #[test]
+    fn only_windows_uses_profile_when_home_is_missing() {
+        let dir = cache_dir_with(|key| (key == "USERPROFILE").then(|| "profile".into()));
+        #[cfg(windows)]
+        assert_eq!(dir, PathBuf::from("profile/.cache/otoji"));
+        #[cfg(not(windows))]
+        assert_eq!(dir, PathBuf::from(".otoji-cache"));
+        assert_eq!(cache_dir_with(|_| None), PathBuf::from(".otoji-cache"));
+    }
 }

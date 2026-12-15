@@ -148,7 +148,7 @@ function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false
     connect() {}
     disconnect() { this.disconnected = true }
   }
-  const engine = () => ({prepareApi:async (config,signal)=>{
+  const engine = () => ({modelStatus:async()=>state.cached||{},prepareApi:async (config,signal)=>{
     state.apiEndpoint=config.endpoint
     return engine().prepare(null,signal,'byok')
   },prepare:async (_progress, signal, mode) => {
@@ -301,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.59/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.60/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.59 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.60 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.59'
+  data.tabDictationVersion = '1.19.60'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.60'
+  data.tabDictationVersion = '1.19.61'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -326,7 +326,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.59'
+  data.tabDictationVersion = '1.19.60'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1202,6 +1202,7 @@ async function quietFixture(options={}) {
     for(let i=0;i<count;i++){
       h.now=index*20
       h.contexts[0].currentTime=h.now/1000
+      if(index%8===0 && h.sockets[0].url)h.sockets[0].message("status")
       if(talk)sample(h,index)
       else pcm(h,index)
       index++
@@ -1859,4 +1860,116 @@ test('Metal ASR uses the local engine without downloading or opening a JR ASR so
     assert.match(h.field('model').textContent,mode==='native'?/Whisper Small · Metal/:/Qwen3-ASR 0.6B · Metal/)
     h.emit('stop')
   }
+})
+
+test('lost JR socket switches to cached ASR without recapturing, replaying sent audio or changing preferences',async()=>{
+  const h=fixture({privateBrowser:true})
+  h.cached={lite:{downloaded:true}}
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  await h.start()
+  const selected=h.field('asr-model').value
+  pcm(h,1)
+  assert.deepEqual(packets(h.sockets[0]),[1])
+  h.sockets[0].close()
+  pcm(h,2)
+  await flush()
+  assert.equal(h.requestedModel,'lite')
+  assert.equal(h.sockets[1].url,undefined)
+  h.sockets[1].message('ready')
+  pcm(h,3)
+  assert.deepEqual(packets(h.sockets[1]),[2,3])
+  assert.equal(h.requests.length,1)
+  assert.equal(h.field('asr-model').value,selected)
+  assert.match(h.field('asr-note').textContent,/自动切换/)
+  assert.equal(h.reloaded,undefined)
+  h.emit('stop')
+})
+test('offline uses connected Metal first then cached browser ASR if the local connector disappears',async()=>{
+  const locations={nativeKnown:new Set(['browser-native-qwen']),allowed:()=>['lite','browser-native-qwen'],apiOnly:()=>false,config:()=>null,refresh(){},active(){}}
+  const h=fixture({privateBrowser:true,locations})
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  h.cached={lite:{downloaded:true}}
+  await h.start()
+  h.window.dispatchEvent(new Event('offline'))
+  await flush()
+  assert.equal(h.requestedModel,'native-qwen')
+  h.sockets[1].message('ready')
+  h.sockets[1].close()
+  await flush()
+  assert.equal(h.requestedModel,'lite')
+  assert.equal(h.sockets[2].url,undefined)
+  assert.equal(h.requests.length,1)
+  h.emit('stop')
+})
+test('no local model keeps JR retry active; stop cancels an in-flight local handoff',async()=>{
+  const h=fixture({privateBrowser:true})
+  await h.start()
+  h.sockets[0].close()
+  await flush()
+  assert.equal(h.requests[0].readyState,'live')
+  h.retry()
+  h.sockets[1].message('ready')
+  let finish
+  h.waitModel=new Promise(resolve=>{finish=resolve})
+  h.cached={lite:{downloaded:true}}
+  h.sockets[1].close()
+  await flush()
+  h.emit('stop')
+  finish()
+  await flush()
+  assert.equal(h.sockets.length,2)
+  assert.equal(h.workerClosed,true)
+  assert.equal(h.requests[0].readyState,'ended')
+})
+test('a failed external API switches only to local ASR and retains pending PCM',async()=>{
+  const locations={apiOnly:k=>k==='asr',config:k=>k==='asr'?{endpoint:'https://provider.example.org/audio/transcriptions',model:'test'}:null,refresh(){},active(){}}
+  const h=fixture({privateBrowser:true,locations})
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  h.cached={lite:{downloaded:true}}
+  await h.start()
+  h.sockets[0].close()
+  pcm(h,4)
+  await flush()
+  h.sockets[1].message('ready')
+  assert.deepEqual(packets(h.sockets[1]),[4])
+  assert.equal(h.requestedModel,'lite')
+  assert.equal(h.requests.length,1)
+  h.emit('stop')
+})
+
+test('continuous writes without JR status trigger local handoff, isolated pauses do not',async()=>{
+  const h=fixture({privateBrowser:true})
+  h.cached={lite:{downloaded:true}}
+  await h.start()
+  h.now=0
+  pcm(h,1)
+  h.now=9000
+  pcm(h,2)
+  assert.equal(h.sockets[0].readyState,1)
+  for(let i=1;i<=6;i++){
+    h.now+=800
+    pcm(h,2+i)
+  }
+  await flush()
+  assert.equal(h.sockets[0].readyState,3)
+  assert.equal(h.requestedModel,'lite')
+  h.sockets[1].message('ready')
+  assert.deepEqual(packets(h.sockets[1]),[8])
+  h.emit('stop')
+})
+
+test('default backup prefers lightweight Metal and escalates on local decode failure',async()=>{
+  const locations={nativeKnown:new Set(['browser-native','browser-native-qwen']),apiOnly:()=>false,config:()=>null,refresh(){},active(){}}
+  const h=fixture({privateBrowser:true,locations})
+  await h.start()
+  h.sockets[0].close()
+  await flush()
+  assert.equal(h.requestedModel,'native')
+  h.sockets[1].message('ready')
+  h.sockets[1].onerror()
+  await flush()
+  assert.equal(h.requestedModel,'native-qwen')
+  assert.equal(h.sockets[2].url,undefined)
+  assert.equal(h.requests.length,1)
+  h.emit('stop')
 })
