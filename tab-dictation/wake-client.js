@@ -1,5 +1,5 @@
 function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_getValue('tab-dictation.live.v1',null),sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,previewDraft,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
+    eligible,value,privateEditor,insert,previewDraft,finalOnly,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const maxBindings=128
@@ -691,7 +691,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     if (!same() || value(el) !== dest.previous || prior && prior.token!==msg.token ||
         (sending && (!maySend() || (prior ? !prior.empty : dest.previous) ||
           msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
-    if(preview && !previewDraft)return 'unsupported'
+    if(preview && (!previewDraft || finalOnly?.()))return prior ? false : 'unsupported'
     writing = el
     try {
       if(preview || msg.token){

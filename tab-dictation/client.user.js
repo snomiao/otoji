@@ -3738,8 +3738,8 @@ SOFTWARE.
   }
   // Dot re-renders its editor during partial hypotheses. Use the existing
   // final-only capability there; never retry a preview rejected as stale.
-  const finalOnly = dotPage()
-  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft:finalOnly?null:previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
+  // Evaluate the route on each preview because SPA navigation keeps this script alive.
+  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft,finalOnly:dotPage,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),

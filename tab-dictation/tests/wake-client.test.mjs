@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({idle,previewDraft,finalOnly=false,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
+function fixture({idle,previewDraft,initialPath,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
   let i = 0, live = {wake:true,wakeSend,key:idle?'':'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -23,7 +23,8 @@ function fixture({idle,previewDraft,finalOnly=false,sendFeedback,timers,commonWo
     ui.send = {checked:wakeSend}
     ui.cues = []
     doc.addEventListener('tab-dictation:cue',e=>ui.cues.push(e.detail))
-    const location = {href:'https://example.test/edit'}
+    const location = initialPath && !local ? new URL(initialPath,'https://chatgpt.com') : {href:'https://example.test/edit'}
+    const dotPage=runInNewContext(client.slice(client.indexOf('  function dotPage('),client.indexOf('  function sendControl('))+';dotPage',{location})
     const el = {isConnected:true,tagName:'TEXTAREA',matches:()=>false,closest:()=>null,
       getAttribute:()=>null,value:'draft'}
     const slice = {id:'target',group:{el}}
@@ -69,7 +70,7 @@ function fixture({idle,previewDraft,finalOnly=false,sendFeedback,timers,commonWo
       bindSelection:()=>{ui.read=true;return true},
       idleNames:idle ? ()=>idle : undefined,idleEligible:el=>el.isConnected,
       activateMic:()=>ui.activations++,
-      local,tabId,id,previewDraft:local || !finalOnly ? previewDraft : null,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
+      local,tabId,id,previewDraft,finalOnly:dotPage,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -909,9 +910,20 @@ function streamingFixture(options={}){
   return {...h,receipts,preview}
 }
 
+const dotPath='/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
+test('leaving Dot in the same tab restores live named previews without remounting',async()=>{
+  const {first,preview}=streamingFixture({initialPath:dotPath})
+  first.location.pathname='/'
+  first.el.value=''
+  await first.sync.manage('bind','小林',first.el)
+  await preview('小林，明天')
+  assert.equal(first.el.value,'明天')
+})
+
 test('a final-only named editor skips partial writes and sends exactly once unless edited',async()=>{
   for(const edited of [false,true]){
-    const {first,hub,receipts,preview,log}=streamingFixture({wakeSend:true,finalOnly:true})
+    const {first,hub,receipts,preview,log}=streamingFixture({wakeSend:true,initialPath:'/'})
+    first.location.pathname=dotPath
     first.el.value=''
     await first.sync.manage('bind','小林',first.el)
     const clicks=[]
