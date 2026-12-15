@@ -46,10 +46,15 @@ try {
   assert.match(await dialog.innerText(),/100%/)
   const cached=await p.evaluate(()=>localStorage.getItem('otoji.asrResults.v1'))
   assert.ok(JSON.parse(cached)[0].tests.length)
+  const measured=JSON.parse(cached)[0].rates.at(-1)
+  assert.equal(measured.source,'test')
+  assert.ok(measured.rate>0)
   assert.doesNotMatch(cached,/林小雨|https?:|deviceId/)
   await p.reload()
   await dialog.waitFor()
   await dialog.locator('tbody').getByText('100%',{exact:true}).first().waitFor()
+  await p.waitForFunction(()=>window.TabDictationLocations.speed?.('lite')?.rate>0)
+  assert.equal(await p.evaluate(()=>window.TabDictationLocations.speed('lite').rate),measured.rate)
   await p.evaluate(()=>{
     const key='otoji.asrResults.v1',rows=JSON.parse(localStorage.getItem(key))
     for(const row of rows)for(const score of row.tests||[])score.at-=7200000
