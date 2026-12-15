@@ -1070,6 +1070,11 @@ function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,ta
         // here, in finalization order, before route mutates the open frame.
         sequence = sequence.then(async()=>{
           if (!valid(n)) return
+          // Preserve receipt indices without executing local radio content.
+          if (msg.radioIndices?.includes(index)) {
+            onDecision?.(msg,index,true)
+            return
+          }
           const suppress = claimed(trim(raw),msg)
           onDecision?.(msg,index,suppress)
           const previous = firstCall

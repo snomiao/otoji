@@ -1232,6 +1232,38 @@
       if (!row || row.suppress || typeof row.text!=='string') return
       deliveryCandidate({...row,raw:row.text,text:localPolish(row.text)},'local')
     })
+    // Logs are cumulative. A new receipt or a peer joining cannot reclaim a
+    // previous final. Keep mic credentials and target IDs out of the radio.
+    let radioSerial=0
+    function radioLog(s,msg) {
+      const radio=window.OtojiRadio
+      if (!radio?.route || !s.key || s.externalAudio || typeof msg.target!=='string' ||
+          !Number.isFinite(msg.start) || !Number.isSafeInteger(msg.finalized) ||
+          msg.finalized<0 || !Array.isArray(msg.sentences) || msg.finalized>msg.sentences.length) return
+      const intervals=s.radioIntervals??=new Map()
+      const token=msg.target+'/'+msg.start
+      let row=intervals.get(token)
+      if(!row) {
+        row={id:++radioSerial,through:0,claimed:[]}
+        intervals.set(token,row)
+        if(intervals.size>1024)intervals.delete(intervals.keys().next().value)
+      }
+      const from=row.through
+      row.through=Math.max(row.through,msg.finalized)
+      if(['sensitive','paused','edited','cancelled'].includes(msg.reason))return
+      // Older scripts cannot suppress a radio final in the focused editor.
+      if(!s.standalone && (!wake?.checked || !named?.checked ||
+          !(compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.35')>=0)))return
+      for(let i=from;i<Math.min(msg.sentences.length,msg.finalized+1);i++) {
+        const text=msg.sentences[i], final=i<msg.finalized
+        if(typeof text!=='string' || !text)continue
+        if(radio.route({key:row.id+'/'+i,text,final})===true) {
+          if(final)row.claimed.push(i)
+          msg.routeHint='电台'
+        }
+      }
+      if(row.claimed.length)msg.radioIndices=row.claimed.slice()
+    }
     function deliverWake(s,msg) {
       if (activation?.target===msg.target && activation.title)
         msg={...msg,title:activation.title}
@@ -1248,9 +1280,13 @@
       const valid=()=>current===s && wake.checked && epoch===wakeEpoch
       for (let i=first;i<msg.finalized;i++) {
         const text=msg.sentences[i]
-        if (!text || !localPolish(text)) continue
+        if (!text || (!msg.radioIndices?.includes(i) && !localPolish(text))) continue
         s.wakeChain=(s.wakeChain||Promise.resolve()).then(async()=>{
           if (!valid()) return
+          if(msg.radioIndices?.includes(i)){
+            dispatch({...msg,sentences:[...Array(i).fill(''),text],finalized:i+1})
+            return
+          }
           const response=await fetch(config.endpoint,{method:'POST',credentials:'omit',redirect:'error',cache:'no-store',
             referrerPolicy:'no-referrer',signal:AbortSignal.any([AbortSignal.timeout(8000),s.abort.signal]),
             headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.token},
@@ -1705,6 +1741,7 @@
       bindingWords=words.filter(w=>typeof w==='string' && validTerm(w)).slice(0,128)
       preferences()
     })
+    listen(document,'tab-dictation:radio-peers',preferences)
     function preferences() {
       renderWeights()
       if (wordsRule) wordsRule.value = $('context').checked ? $('scope').value : 'manual'
@@ -1733,10 +1770,13 @@
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         // Session-local names never go into the user's custom word field or storage.
         const ranked=new Map()
-        for(const word of [...names,...manual]){
+        const peers=(window.OtojiRadio?.names?.()||[]).filter(w=>typeof w==='string' && validTerm(w))
+        for(const word of [...names,...peers]){
           if(!ranked.has(word.toLowerCase()))ranked.set(word.toLowerCase(),word)
         }
-        current.ws.send(JSON.stringify({type:'vocabulary', bindingCount:names.length, context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
+        const bindingCount=Math.min(128,ranked.size)
+        for(const word of manual)if(!ranked.has(word.toLowerCase()))ranked.set(word.toLowerCase(),word)
+        current.ws.send(JSON.stringify({type:'vocabulary', bindingCount, context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
         announce(current.key)
       }
     }
@@ -1750,14 +1790,18 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.34', latestLoader = '1.4.2'
-    function showVersion(row, name, version, latest, installed) {
-      if (!row) return false // A live update may still have the previous HTML.
+    const latestClient = '1.19.35', latestLoader = '1.4.2'
+    function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
       const target = latest.split('.').map(Number)
       let diff = 0
       for (let i = 0; i < 4 && !diff; i++) diff = (parts[i] || 0) - (target[i] || 0)
+      return valid ? diff : NaN
+    }
+    function showVersion(row, name, version, latest, installed) {
+      if (!row) return false // A live update may still have the previous HTML.
+      const diff=compareVersion(version,latest), valid=Number.isFinite(diff)
       const value = !installed ? '未检测到' : valid ? '当前 ' + version : '当前版本未知，建议更新'
       const status = !installed || !valid ? '' : diff < 0 ? ' · 有更新' : diff > 0 ? ' · 高于本站版本' : ' · 已是最新'
       row.dataset.status = !installed || !valid ? 'unknown' : diff < 0 ? 'outdated' : diff > 0 ? 'newer' : 'current'
@@ -1910,6 +1954,7 @@
       speakerStatus('待登记')
       recent.clear()
       showPressure(null)
+      document.dispatchEvent(new Event('tab-dictation:radio-reset'))
       document.dispatchEvent(new Event('tab-dictation:cancel-claim'))
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
@@ -2420,6 +2465,7 @@
           if (!buffered || useBrowser) return fail(reason)
           clearTimeout(s.timeout)
           clearInterval(s.keepAlive)
+          document.dispatchEvent(new Event('tab-dictation:radio-reset'))
           s.ready = s.catching = false
           const old = s.ws
           if (old) {
@@ -2482,8 +2528,9 @@
                 return
               }
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
+              radioLog(s,msg)
               const draft=msg.sentences?.at(-1)
-              if(s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
+              if(!msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
                  !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
                 const pending=msg.sentences.length>msg.finalized
                 if(pending){

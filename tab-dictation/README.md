@@ -309,3 +309,25 @@ Unprocessed recognition frames use a separate encrypted temporary
 IndexedDB queue with a session-only key. If storage fails, memory
 fallback holds at most five minutes. Wait for a backlog longer than
 five minutes to drain before applying an update.
+
+### Otoji Radio (Network, advanced)
+
+Open 网络, roll a private room code and a spoken peer name, and share
+only the room code through a trusted channel. Each participant chooses
+a distinct prefix. Click 加入电波 on each device. Select an online peer
+to send text, or speak its name at the start of a sentence. A finalized
+radio message goes to that peer's in-page inbox. Incoming text never
+executes commands or writes to another application. Keep the panel
+closed to stay connected. Exit to clear the in-memory messages.
+
+Room codes use 32 random symbols from a 64-character alphabet by default.
+Complexity checks on custom codes cannot establish actual entropy.
+Use generated secrets. The existing Otoji signaling service sees
+a derived room identifier, connection metadata and ciphertext. WebRTC
+and STUN can disclose network addresses. Names are self-asserted.
+Anyone with the secret can join. Use a new code to change membership.
+Self-hosters must allow wss://otoji.org/signal/ under connect-src.
+No audio track, transcript history, or local hotword list is shared
+through the mesh. Separately configured speech recognition providers
+still process dictation. The mesh uses direct connections without a
+paid TURN fallback. Some network combinations cannot connect.

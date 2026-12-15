@@ -495,6 +495,37 @@
     <section id="reading-settings" class="try" data-no-dictation></section>
 
   </main>
+  <dialog id="radio-dialog" aria-labelledby="radio-title" data-no-dictation data-no-reading>
+    <header><strong id="radio-title">Otoji 电台</strong><small>网络 · 高级</small><button id="radio-close">关闭</button></header>
+    <p>使用相同房间码加入电波。只向被点名的电台投送文字，不共享麦克风或笔记。</p>
+    <label for="radio-code">房间名 · 私密口令</label>
+    <div class="radio-row">
+      <input id="radio-code" type="password" autocomplete="new-password" maxlength="96" spellcheck="false" autocapitalize="none">
+      <button id="radio-show">显示</button><button id="radio-copy">复制</button>
+      <button id="radio-roll" aria-label="随机生成房间码">随机</button>
+    </div>
+    <small class="radio-help">建议随机生成。自设需 24–96 位可打印 ASCII，不含空格，大小写、数字、符号至少三类，避免连续或重复字符。</small>
+    <label for="radio-name">我的电台名 · Peer 前缀</label>
+    <div class="radio-row">
+      <input id="radio-name" autocomplete="off" maxlength="32" spellcheck="false">
+      <button id="radio-rename" aria-label="随机生成电台名">随机</button>
+      <button id="radio-join">加入电波</button>
+    </div>
+    <div class="radio-row"><span id="radio-status" role="status">未加入</span><b id="radio-count"></b></div>
+    <div id="radio-notice" role="status"></div>
+    <section id="radio-inbox" hidden>
+      <div id="radio-peers"></div>
+      <label><input id="radio-voice" type="checkbox" checked> 语音指名投送</label>
+      <p>开麦后说「<b id="radio-example">星河灯塔，明天见。</b>」定稿即发送。消息仅在电台内接收，不执行指令。焦点在网页输入框时需启用指名投送，并使用 1.19.35 以上脚本。</p>
+      <div id="radio-messages" role="log" aria-label="本次电波消息"></div>
+      <div class="radio-row">
+        <select id="radio-dest" aria-label="接收电台"><option value="">等待电台上线</option></select>
+        <input id="radio-draft" aria-label="电台消息" maxlength="2000" placeholder="输入消息" autocomplete="off">
+        <button id="radio-send">投送</button>
+      </div>
+    </section>
+    <details><summary>隐私与连接</summary><p>加入时连接 otoji.org 信令和 STUN。信令可见派生房间标识和连接元数据。WebRTC 直连可能向同房成员暴露 IP。仅与可信的人分享口令，名称由成员自行填写，不代表真实身份。</p><p>关闭面板仍在线。退出清除本次消息，刷新后需重新加入。部分网络无法直连。</p></details>
+  </dialog>
   <dialog id="connector-guide" aria-labelledby="connector-title" data-no-dictation data-no-reading>
     <div class="line">
       <h2 id="connector-title"></h2>
@@ -546,7 +577,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.34</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.35</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>
