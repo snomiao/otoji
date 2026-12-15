@@ -13,6 +13,17 @@
   const reference='明天上午九点，林小雨在上海测试 Otoji 语音识别。'
   const normalize=s=>Array.from(s.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,''))
   // Character accuracy, with substitutions, insertions and deletions counting equally.
+  // Only fold number forms in the benchmark's known numeric contexts.
+  function numbers(text) {
+    const digit=c=>'零一二三四五六七八九'.indexOf(c)
+    return text.normalize('NFKC')
+      .replace(/[零一二三四五六七八九]{3,}/g,n=>Array.from(n,digit).join(''))
+      .replace(/[一二三四五六七八九]?十[一二三四五六七八九]?(?=元|点|點)/g,n=>{
+        const [t,u]=n.split('十')
+        return String((t?digit(t):1)*10+(u?digit(u):0))
+      })
+      .replace(/[零一二三四五六七八九](?=元|点|點)/g,digit)
+  }
   function accuracy(text,reference) {
     const a=normalize(reference), b=normalize(text.slice(0,512))
     let prev=Array.from({length:a.length+1},(_,i)=>i)
@@ -200,6 +211,7 @@
       row.className='sample-row'
       source=add(row,'select')
       source.setAttribute('aria-label','选择样音')
+      add(source,'option','中英对比 · '+window.otojiDemoCommonCount+' 段').value='common'
       add(source,'option','全部样音 · '+clips.length+' 段').value='all'
       clips.forEach(({label},i)=>{add(source,'option',label).value=String(i)})
       play=add(row,'button','▶ 试听')
@@ -209,6 +221,7 @@
       testDemo.type='button'
       testDemo.onclick=e=>{if(e.isTrusted)return testAll(true)}
       caption=add(panel,'p')
+      add(panel,'small','合成样音仅供对比。全部 10 段中有 6 段超出 SenseVoice 标称语种。')
       source.onchange=()=>{
         stopPreview()
         caption.textContent=clips[source.value]?.reference || ''
@@ -236,7 +249,7 @@
     for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','识别耗时','内存','状态']:['操作'])]) add(header,'th',label)
     const body = add(table,'tbody')
     add(panel,'small','写入耗时取最近 31 次成功输出的中位数，含已启用的润稿，缺少写入事件时使用回执。只保留当前页最近一小时、环境相近的测量。')
-    if (benchmark) add(panel,'small',' 识别单测取最近 5 次中位数，按字符编辑距离评分，忽略标点、空格和大小写。内存按来源标注，— 表示不可测。麦克风、噪声或负载明显改变后请重测。')
+    if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。麦克风、噪声或负载明显改变后请重测。')
     function live(map,id,context) {
       return (map.get(id)||[]).filter(s=>fresh(s,context))
     }
@@ -248,12 +261,12 @@
       const scores=candidates.map(p=>{
         const values=live(samples,p.id,context)
         const tests=live(trials,p.id,context)
-        return {id:p.id,delay:values.length?median(values.map(v=>v.delay)):undefined,
+        return {id:p.id,sample:tests.at(-1)?.sample,delay:values.length?median(values.map(v=>v.delay)):undefined,
           quality:tests.length?median(tests.map(t=>t.quality)):undefined,
           speed:tests.length?median(tests.map(t=>t.speed)):undefined,memory:tests.at(-1)?.memory,
           kind:tests.at(-1)?.kind}
       })
-      if (scores.every(s=>s.quality!==undefined)) {
+      if (scores.every(s=>s.quality!==undefined && s.sample===scores[0].sample)) {
         const compareMemory=scores.every(s=>s.memory && s.kind===scores[0].kind)
         const useWrites=scores.every(s=>s.delay!==undefined)
         scores.sort((a,b)=>b.quality-a.quality || (useWrites?a.delay-b.delay:a.speed-b.speed) ||
@@ -315,7 +328,8 @@
         }
         controller.signal.throwIfAborted()
         report.hidden=false
-        add(report,'summary','逐句结果')
+        const basis=demo?(source.value==='common'?'中英对比':source.value==='all'?'全部语言':clips[0].label):'我的声音'
+        add(report,'summary',basis+' · '+clips.length+' 段 · 查看逐句原文和评分')
         const groups=new Map()
         for(const p of list){
           const device=p.peerId || p.device || 'default'
@@ -350,9 +364,11 @@
                 const reported=Number.isFinite(result.memoryBytes)&&result.memoryBytes>0
                 const memory=reported?result.memoryBytes:p.browser?performance.memory?.usedJSHeapSize:undefined
                 const kind=reported?result.memoryKind||'实测':'页面 JS 堆'
-                const quality=accuracy(result.text,clip.reference)
-                scores.push({quality,speed,memory,kind})
-                add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'% · '+ms(speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
+                const raw=accuracy(result.text,clip.reference)
+                const quality=accuracy(numbers(result.text.slice(0,512)),numbers(clip.reference))
+                const delta=quality===raw?'':'（原始 '+Math.round(raw*100)+'%）'
+                scores.push({quality,raw,speed,memory,kind})
+                add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'%'+delta+' · '+ms(speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
               } catch {
                 controller.signal.throwIfAborted()
                 add(report,'p',p.label+' · '+clip.label+' · 测试失败')
@@ -368,7 +384,7 @@
             const sample=demo?source.value:'mic'
             const values=(trials.get(p.id)||[]).filter(v=>v.sample===sample)
             const peak=scores.reduce((a,b)=>(a.memory||0)>(b.memory||0)?a:b)
-            values.push({...env(),at:Date.now(),sample,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
+            values.push({...env(),at:Date.now(),sample,basis,raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
               speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
             failures.delete(p.id)
@@ -407,7 +423,7 @@
         hint.textContent='请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读和外放的试听内容都可能被写入或发送，建议戴耳机。':'测试录音不存档，不写入聊天框。')
         const hosts=remotePaths.map(p=>p.label).join('、')
         destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'
-        demoDest.textContent='同意将所选样音（'+(source.value==='all'?clips.length:1)+' 段）发给 '+hosts+'，可能收费。'
+        demoDest.textContent='同意将所选样音（'+(source.value==='common'?window.otojiDemoCommonCount:source.value==='all'?clips.length:1)+' 段）发给 '+hosts+'，可能收费。'
         start.hidden=!!run
         start.disabled=!canBenchmark() || !available.length
         finish.hidden=!finishCapture
@@ -427,7 +443,8 @@
         if (benchmark) {
           const records=live(trials,path.id,context)
           const last=records.at(-1)
-          add(tr,'td',last ? Math.round(100*median(records.map(r=>r.quality)))+'%' : '—')
+          const score=add(tr,'td',last ? Math.round(100*median(records.map(r=>r.quality)))+'%' : '—')
+          if(last)score.title=last.basis+' · 原始字准确率 '+Math.round(100*median(records.map(r=>r.raw)))+'%'
           add(tr,'td',last ? ms(median(records.map(r=>r.speed))) : '—')
           add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
           add(tr,'td',path.safe===false?'暂不可用':failures.has(path.id)?'测试失败':
