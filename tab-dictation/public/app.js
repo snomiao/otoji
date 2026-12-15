@@ -652,6 +652,7 @@
         for (const n of pcm) { sum += n; power += n*n }
         const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
         const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
+        if (loud && current) current.hotAudioUntil=performance.now()+1000
         if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
@@ -712,6 +713,11 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    listen(document,'tab-dictation:hot-check',event=>{
+      const s=current
+      if(s && (!s.ready || s.recognizing || s.hotDrafts?.size || (s.hotAudioUntil || 0)>performance.now()))
+        event.preventDefault()
+    })
     const sleepUI = window.mountSleep?.(document, (settings,action)=>{
       if (action==='wake') current?.gate?.wake('button')
       else if (current?.externalAudio && settings.enabled && settings.mode==='wake')
@@ -1951,7 +1957,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.40', latestLoader = '1.4.2'
+    const latestClient = '1.19.40', latestLoader = '1.4.3'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2103,8 +2109,8 @@
       if (!refresh) return
       refresh.hidden = false
       refresh.disabled = !!current?.updating
-      refresh.textContent = '立即更新'
-      refresh.title = !current ? '刷新以应用更新，笔记保留在此浏览器。' :
+      refresh.textContent = history.hotWaiting && !history.refreshRequired ? '将在停麦后更新' : '立即更新'
+      refresh.title = history.hotWaiting && !history.refreshRequired ? '停麦后自动应用；若现在点击更新，会短暂断麦。' : !current ? '刷新以应用更新，笔记保留在此浏览器。' :
         current.gated ? '更新会短暂断麦，刷新后需要重新登记声纹。' :
         current.externalAudio ? '更新会断麦，刷新后需手动确认外部服务。' :
         '更新会短暂断麦，刷新后自动续听。未识别的缓存音频仅补记到笔记。'
@@ -2243,6 +2249,7 @@
       reflectInstallation()
       updatePicker()
       if (keep) return {choice:s.noASR?resolveChoice():s.choice, stream:s.stream, release:s.release, permission:s.permission, previous:s.ws}
+      void Promise.resolve().then(()=>{if(!ui.signal.aborted && !current)document.dispatchEvent(new Event('tab-dictation:capture-stopped'))})
     }
 
     function protect(s, track, fail) {
@@ -2781,6 +2788,15 @@
               return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
             }
             if (msg.type === 'log') {
+              if (typeof msg.target==='string' && Number.isFinite(msg.start) && Array.isArray(msg.sentences)) {
+                const token=msg.target+'/'+msg.start, pending=s.hotDrafts??=new Set()
+                if (!msg.done && !msg.closed && msg.sentences.length>msg.finalized &&
+                    !['sensitive','paused','edited','cancelled'].includes(msg.reason)) pending.add(token)
+                else pending.delete(token)
+                // A missing final may defer the update until recording stops.
+                // Never accumulate arbitrary numbers of stale intervals.
+                if(pending.size>128)pending.delete(pending.values().next().value)
+              }
               // Audio recorded without an active route must never execute commands,
               // be auto-sent, or be reclaimed by a subsequently focused editor.
               if (s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
@@ -3112,6 +3128,14 @@
     if (inBrowser) { known.add('browser/engine.js'); known.add('browser/worker.js') }
     const pending = new Set()
     let latest = revision, busy = false
+    function waitForStop(files) {
+      for(const file of files)pending.add(file)
+      history.hotWaiting=true
+      document.dispatchEvent(new Event('tab-dictation:refresh-required'))
+    }
+    document.addEventListener('tab-dictation:capture-stopped',()=>{
+      if(!busy && pending.size && !recording())void flush()
+    },{signal})
     async function flush() {
       busy = true
       while (pending.size && dev() && !signal.aborted) {
@@ -3121,10 +3145,8 @@
         // A remount would close the live WebSocket or dispose a running worker.
         // Recheck after asynchronous staging in case capture started meanwhile.
         const remount = [...files].some(file => !file.endsWith('.css'))
-        if (remount && (recording() || history.refreshRequired)) {
-          deferUpdate()
-          continue
-        }
+        if (remount && history.refreshRequired) { deferUpdate(); continue }
+        if (remount && recording()) { waitForStop(files); break }
         const previousEngine = globalThis.TabDictationBrowser
         const previousPolish = window.TabDictationPolish
         try {
@@ -3154,9 +3176,13 @@
             if (recording() || history.refreshRequired) {
               if (inBrowser) globalThis.TabDictationBrowser = previousEngine
               window.TabDictationPolish = previousPolish
-              deferUpdate()
-              continue
+              if (history.refreshRequired) deferUpdate()
+              else waitForStop(files)
+              break
             }
+            history.hotWaiting=false
+            const prompt=$('refresh-app')
+            if(prompt)prompt.hidden=true
             const carry = dispose()
             const old = body && Array.from(document.body.childNodes)
             let restore
@@ -3179,6 +3205,7 @@
         } catch {
           if (inBrowser) globalThis.TabDictationBrowser = previousEngine
           window.TabDictationPolish = previousPolish
+          history.hotWaiting=false
           if (!signal.aborted) document.dispatchEvent(new Event('tab-dictation:refresh-required'))
         }
       }

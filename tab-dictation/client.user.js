@@ -111,7 +111,7 @@
   let ordinary = false, wakeMode = false, syncWake, focusTime = true
   let transform = null
   let sendDelay = 1500, cancelledFocus
-  let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
+  let sendMode = '', level = 1, autoSend = false, micOwner = local ? hot?.data.micOwner || '' : '', syncReading
   let autoInput = true, inputSince = 0
   // Re-read the shared switch at each delivery boundary. A suspended tab
   // can miss both edges of the switch and resume with its old editor intact.
@@ -2852,7 +2852,8 @@ SOFTWARE.
     finally { l.reading = false }
   }
 
-  const ownedDrafts = new WeakMap()
+  const ownedDrafts = hot?.data.ownedDrafts || new WeakMap()
+  hot?.dispose(data=>{ if (!hot.production) data.ownedDrafts=ownedDrafts })
   var filterVoice
   function quietVoice(text) {
     if (!text || filterVoice===false) return text
@@ -3109,6 +3110,7 @@ SOFTWARE.
   function transcriptUpdate(slice,response) {
     const seen = slice.seen ?? slice.version
     if (response.version < seen) return
+    slice.hotPending=!!(response.speech || response.refining)
     const previous = slice.transcript
     if (response.version > seen && typeof response.text === 'string') {
       slice.seen = response.version
@@ -3120,6 +3122,7 @@ SOFTWARE.
     const end = Number.isSafeInteger(response.finalLength) ? response.finalLength :
       response.done || (response.speech === false && response.refining === false) ? text.length : 0
     if (end < 0 || end > text.length) return
+    slice.hotPending ||= end < text.length && !response.done && !response.closed
     const g = slice.group
     // Speculative punctuation may update only an ordinary owned draft.
     const boundary = !slice.until && !wakeMode && !g.lock && !g.terminal && response.version > seen
@@ -3395,6 +3398,9 @@ SOFTWARE.
   on(window, 'pagehide', selectionBadge)
   on(document, 'focusin', selectionBadge, true)
   on(window, 'focus', () => queueMicrotask(selectionBadge))
+  hot?.guard?.(()=>!rendering && !composing && !active?.group.lock && !active?.hotPending &&
+    ![...intervals.values()].some(slice=>!slice.done && slice.hotPending) &&
+    !liveState()?.typed)
   hot?.dispose(data => {
     data.blocked = blocked
     data.tabId = tabId

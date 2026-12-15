@@ -8,7 +8,7 @@ const state = 'tab-dictation.live.v1'
 const changes = 'tab-dictation.hmr.v1'
 const isHub = location.origin + location.pathname === base + '/' ||
   (location.pathname === '/otoji/' && [location.origin+'/dictation',location.origin+'/dictation-dev'].includes(base)) /*__browser_home__*/
-let requested = false, current, socket, retry
+let requested = false, current, socket, retry, staged, swapTimer
 let wanted = GM_getValue(changes, '') || 'initial'
 let applied = ''
 const data = {}
@@ -19,10 +19,11 @@ function mount(run) {
   const menus = new Set()
   const timers = new Set()
   const requests = new Set()
-  const cleanups = []
+  const cleanups = [], guards = []
   const hot = {
     data, signal:controller.signal,
     dispose(callback) { cleanups.push(callback) },
+    guard(callback) { guards.push(callback) },
   }
   const track = (set, add) => (...args) => {
     const id = add(...args)
@@ -66,7 +67,9 @@ function mount(run) {
     dispose()
     throw error
   }
-  return {run, dispose}
+  return {run, dispose, canSwap:()=>guards.every(check=>{
+    try { return check() } catch { return false }
+  })}
 }
 
 // The hub itself remains useful before the microphone starts. In ordinary
@@ -88,11 +91,50 @@ function refreshEdition() {
   setDevActive(!!current)
 }
 
-function load() {
-  if (requested || applied === wanted) return
-  if (!isHub && (!document.hasFocus() || document.hidden)) return
+function canLoad() {
+  if (isHub) return true
   const live = GM_getValue(state, null)
-  if (!isHub && !(live?.key && Math.abs(Date.now() - live.at) < 15000)) return
+  return !document.hidden && document.hasFocus() &&
+    !!(live?.key && Math.abs(Date.now() - live.at) < 15000)
+}
+
+function applyStaged() {
+  clearTimeout(swapTimer)
+  if (!staged || staged.revision !== wanted || !canLoad()) return
+  // The capture owner and the route client both get a veto. A waiting
+  // revision doesn't tear down background targets or interrupt a send.
+  if (current && (!current.canSwap() ||
+      (isHub && !document.dispatchEvent(new Event('tab-dictation:hot-check',{cancelable:true}))))) {
+    swapTimer = setTimeout(applyStaged, 250)
+    return
+  }
+  const {run, revision} = staged
+  staged = null
+  const previous = current
+  previous?.dispose()
+  const saved = {...data}
+  current = null
+  try { current = mount(run) }
+  catch {
+    for (const key of Object.keys(data)) delete data[key]
+    Object.assign(data, saved)
+    try { if (previous) current = mount(previous.run) } catch { applied = '' }
+    refreshEdition()
+    console.warn('Tab Dictation Dev could not activate the latest client. The previous version was retained.')
+    return
+  }
+  applied = revision
+  refreshEdition()
+  // Editors only learn about a revision that the owner has activated.
+  if (revision !== 'initial') {
+    if (isHub && GM_getValue(changes, '') !== revision) GM_setValue(changes, revision)
+    document.dispatchEvent(new CustomEvent('tab-dictation:client-updated',{detail:revision}))
+  }
+}
+
+function load() {
+  if (requested || applied === wanted || !canLoad()) return
+  if (staged?.revision === wanted) return applyStaged()
   requested = true
   const revision = wanted
   const fail = () => {
@@ -108,35 +150,16 @@ function load() {
           !response.responseText.startsWith('// ==UserScript==') ||
           !response.responseText.includes("const HUB = '" + base + "'")) return fail()
       if (revision !== wanted) { requested = false; return load() }
-      if (!isHub) {
-        const latest = GM_getValue(state, null)
-        if (document.hidden || !document.hasFocus() || !latest?.key || !(Math.abs(Date.now() - latest.at) < 15000)) {
-          requested = false
-          return
-        }
-      }
-      let run
+      if (!canLoad()) { requested = false; return }
       try {
-        run = new Function('GM_getValue', 'GM_setValue', 'GM_addValueChangeListener',
+        const run = new Function('GM_getValue', 'GM_setValue', 'GM_addValueChangeListener',
           'GM_removeValueChangeListener', 'GM_deleteValue', 'GM_xmlhttpRequest',
           'GM_registerMenuCommand', 'GM_openInTab', '__tdHot', 'setTimeout', 'clearTimeout',
           response.responseText)
+        staged = {revision,run}
       } catch { return fail() }
-      const previous = current
-      previous?.dispose()
-      const saved = {...data}
-      current = null
-      try { current = mount(run) }
-      catch {
-        for (const key of Object.keys(data)) delete data[key]
-        Object.assign(data, saved)
-        try { if (previous) current = mount(previous.run) } catch { applied = '' }
-        refreshEdition()
-        return fail()
-      }
-      applied = revision
       requested = false
-      refreshEdition()
+      applyStaged()
     }
   })
 }
@@ -145,12 +168,8 @@ function revise(revision) {
   if (typeof revision !== 'string' || !/^\d{1,24}$/.test(revision) || revision === wanted) return
   if (/^\d+$/.test(wanted) && BigInt(revision) <= BigInt(wanted)) return
   wanted = revision
-  if (!isHub && (document.hidden || !document.hasFocus())) {
-    current?.dispose()
-    current = null
-    applied = ''
-    refreshEdition()
-  }
+  staged = null
+  clearTimeout(swapTimer)
   load()
 }
 GM_addValueChangeListener(changes, (_key, _old, value) => revise(value))
@@ -165,9 +184,8 @@ if (isHub) {
     let change
     try { change = JSON.parse(event.detail) } catch { return }
     if (!Array.isArray(change?.files) || !/^\d{1,24}$/.test(change.revision)) return
-    const relevant = ['client.user.js','reading-client.js','wake-client.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
+    const relevant = ['client.user.js','reading-client.js','wake-client.js','badge-panel.js','badge-data.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
     if (change.files.some(name => relevant.includes(name))) {
-      GM_setValue(changes, String(change.revision))
       revise(String(change.revision))
     }
   })
@@ -194,13 +212,13 @@ if (isHub) {
   const mark = () => {
     const data = document.documentElement.dataset
     data.tabDictationDev = '1'
-    data.tabDictationLoaderVersion = '1.4.2'
+    data.tabDictationLoaderVersion = '1.4.3'
     if (data.tabDictation === '1') document.dispatchEvent(new Event('tab-dictation:installed'))
     connect()
   }
   if (document.documentElement) mark()
   document.addEventListener('DOMContentLoaded', mark, {once:true})
   window.addEventListener('pageshow', mark)
-  window.addEventListener('pagehide', () => { clearTimeout(retry); const previous=socket; socket=null; previous?.close() })
+  window.addEventListener('pagehide', () => { clearTimeout(retry); clearTimeout(swapTimer); const previous=socket; socket=null; previous?.close() })
 }
 load()
