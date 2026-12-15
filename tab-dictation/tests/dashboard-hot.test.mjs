@@ -1121,6 +1121,39 @@ for (const browser of [true,false]) test('speaker bleed stays out of ASR; a near
   assert.deepEqual(changes,[true,false,true])
   h.emit('stop')
 })
+test('delayed ASR overlapping playback or tail cannot trigger named delivery',async()=>{
+  let playback=false
+  const h=fixture({playing:()=>playback,activity:()=>{}})
+  const deliveries=[]
+  h.field('wake-enabled').checked=true
+  h.document.addEventListener('tab-dictation:wake-log',e=>deliveries.push(JSON.parse(e.detail).text))
+  await h.start()
+  const send=i=>{
+    const frame=new ArrayBuffer(648)
+    h.now=i*20
+    h.contexts[0].currentTime=h.now/1000
+    h.nodes[0].port.onmessage({data:{frame,start:h.now,peak:0}})
+    return new DataView(frame).getFloat64(0,true)
+  }
+  const before=send(0)
+  playback=true
+  const during=send(1)
+  playback=false
+  const tail=send(2)
+  for(let i=3;i<=11;i++)send(i)
+  const after=send(12)
+  const recognize=(speechStart,speechEnd,text)=>h.sockets[0].log({
+    target:'no-target-1',reason:'no-target',speechStart,speechEnd,text,sentences:[text],finalized:1
+  })
+  recognize(during,during,'播放中')
+  recognize(tail,tail,'尾音中')
+  recognize(before,during,'跨播放边界')
+  recognize(before,before,'播放前')
+  recognize(after,after,'尾音后')
+  assert.deepEqual(deliveries,['播放前','尾音后'])
+  h.emit('stop')
+})
+
 test('headphone silence does not raise the barge-in threshold for a soft voice',async()=>{
   const changes=[]
   const h=fixture({playing:()=>true,activity:v=>changes.push(v)})
