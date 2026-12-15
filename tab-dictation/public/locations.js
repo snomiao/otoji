@@ -263,7 +263,7 @@
           icon(spinner,'saved','已安装')
         }
       }
-      else if(['qwen','lite','campp','browser-lite','browser-qwen','browser-whisper-tiny','browser-whisper-base'].includes(id)){
+      else if(['qwen','lite','campp','browser-lite','browser-qwen','browser-whisper-tiny','browser-whisper-base','browser-whisper-tiny-gpu'].includes(id)){
         const action=make('button','model-action')
         action.type='button'
         action.hidden=true
@@ -310,22 +310,26 @@
     }
     // API presets are shortcuts to explicit consent, never local candidates.
     function asrPresets(api){
-      connectRow('在线识别模型','查看预设','asr-online',()=>{
-        const dialog=make('dialog','asr-online')
-        dialog.setAttribute('aria-label','在线识别模型')
-        dialog.setAttribute('data-no-dictation','')
-        const close=make('button','','关闭')
-        close.type='button'
-        close.onclick=()=>dialog.close()
-        dialog.append(close,make('h2','','在线识别模型'))
-        const remove=()=>dialog.remove()
-        const cleanup=()=>{signal.removeEventListener('abort',remove);dialog.remove()}
-        signal.addEventListener('abort',remove,{once:true})
-        dialog.onclose=cleanup
-        document.body.append(dialog)
-        fillPresets(dialog,api)
-        dialog.showModal()
-      },api.disabled)
+      connectRow('在线识别模型','查看预设','asr-online',entry.openPresets,api.disabled)
+    }
+    if(stage==='asr')entry.openPresets=()=>{
+      const api=options().find(o=>o.value==='byok')
+      if(!api || api.disabled || select.disabled || document.querySelector('dialog.asr-online[open]'))return
+      const dialog=make('dialog','asr-online')
+      dialog.id='asr-online'
+      dialog.setAttribute('aria-label','在线识别模型')
+      dialog.setAttribute('data-no-dictation','')
+      const close=make('button','','关闭')
+      close.type='button'
+      close.onclick=()=>dialog.close()
+      dialog.append(close,make('h2','','在线识别模型'))
+      const remove=()=>dialog.remove()
+      const cleanup=()=>{signal.removeEventListener('abort',remove);dialog.remove()}
+      signal.addEventListener('abort',remove,{once:true})
+      dialog.onclose=cleanup
+      document.body.append(dialog)
+      fillPresets(dialog,api)
+      dialog.showModal()
     }
     function fillPresets(dialog,api){
       const group=make('div','asr-presets')
@@ -380,6 +384,7 @@
         const key='whisper-'+id.toLowerCase()
         add('browser-'+key,'browser',key,'Whisper '+id)
       }
+      if(!polish)add('browser-whisper-tiny-gpu','browser','whisper-tiny-gpu','Whisper Tiny GPU')
       if(nano)add('browser','browser','browser','Gemini Nano')
       if(site!=='browser' && (!polish || items.some(o=>/^qwen/i.test(o.value)&&!o.disabled))){
         columns.set(site,site==='app'?'本机 localhost':currentPlace)
@@ -679,6 +684,10 @@
           option(select,'browser-whisper-'+id.toLowerCase(),'浏览器 · Whisper '+id)
           select.options[select.options.length-1].dataset.export='WASM · INT8'
         }
+        if(stage==='asr'){
+          option(select,'browser-whisper-tiny-gpu','浏览器 · Whisper Tiny GPU')
+          select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · FP16' : '需要 WebGPU FP16'
+        }
         option(select,'app','本机 Otoji App · 即将推出',true)
         option(select,'remote','远端 Otoji Server · 即将推出',true)
       }
@@ -746,7 +755,7 @@
       if(!busy)reset()
     }
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
-    return {config,apiOnly,active,allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
+    return {config,apiOnly,active,openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
   window.TabDictationLocations={mount,decorate(...args){decorate?.(...args)}}
 })()
