@@ -774,6 +774,13 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   // Shallow command grammar: call → verb + opaque argument → terminator.
   // Parse the whole mutable hypothesis. Only finalized input can execute.
   const feedbackVerb=/^(?:[发發][\s，,、]*送[\s，,、]*反[\s，,、]*[馈饋]|send\s+feedback\b)/iu
+  const floatingCommand=msg=>msg.reason==='no-target' && /^no-target-\d+$/.test(msg.target) && !msg.tab && !msg.field
+  // Silence splits the unaddressed journal into distinct targets. Only the
+  // destination-free feedback grammar may continue over such boundaries.
+  function continuesFeedback(current,msg,line){
+    return current?.floating && floatingCommand(msg) && msg.start>=current.latest &&
+      msg.start-current.start<=12000 && feedbackVerb.test(trim(current.body+line))
+  }
   function parseCommand(source,end) {
     const pattern=spoken(end).replace(/[执執]/gu,'[执執]')
     const close=new RegExp((/^[a-z0-9]/i.test(end)?'(?<![a-z0-9])':'')+pattern+'$','iu')
@@ -850,7 +857,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     if(!line)return ''
     const draft=composing && now()-composing.at<=30000 ? composing : null
     const {name,head}=prefix(line,msg,draft)
-    const continuing=frame && frame.target===msg.target && frame.start===msg.start
+    const continuing=frame && (frame.target===msg.target && frame.start===msg.start || continuesFeedback(frame,msg,line))
     if(head?.stale)return ''
     if(head||continuing||legacyCommand.test(line)){
       if(!commandsOn())return ''
@@ -898,7 +905,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
         tone('command')
         composing = null
         if (head.stale) return status('输入目标已变更，已取消命令')
-        frame = {target:msg.target,start:msg.start,body:'',end:head.end}
+        frame = {target:msg.target,start:msg.start,latest:msg.start,floating:floatingCommand(msg),body:'',end:head.end}
         const active=frame
         active.deadline=now()+12000
         active.timer=setTimeout(()=>{
@@ -906,8 +913,9 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
         },12000)
       }
       if (now()>=frame.deadline)return panic('timeout','命令超时，已取消。请重新唤名。')
-      if (frame.target !== msg.target || frame.start !== msg.start)
+      if ((frame.target !== msg.target || frame.start !== msg.start) && !continuesFeedback(frame,msg,line))
         return panic('target','输入目标已变更，已取消命令')
+      frame.latest=msg.start
       const part=head&&!literal?head.body:line
       frame.body=trim(frame.body+(/[a-z0-9]$/i.test(frame.body)&&/^[a-z0-9]/i.test(part)?' ':'')+part)
       const ast=indicate(parseCommand(frame.body,frame.end))

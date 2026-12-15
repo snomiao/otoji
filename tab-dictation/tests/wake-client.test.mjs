@@ -776,3 +776,21 @@ test('network timeout reaches parent once and never retries or writes the comman
   assert.equal(first.el.value,'draft')
   assert.match(hub.ui.status.textContent,/未自动重试/)
 })
+
+test('only feedback may cross distinct unfocused ASR segments',async()=>{
+  const sent=[]
+  const {log,hub}=fixture({sendFeedback:async text=>{sent.push(text);return true}})
+  const say=(i,text)=>log([text],{start:i*500,reason:'no-target',target:'no-target-'+i,tab:'',field:''})
+  ;['小音小音。','发送反馈。','这是一条语音测试。','请忽略。','立即执行。'].forEach((s,i)=>say(i+1,s))
+  await sleep(10)
+  assert.deepEqual(sent,['这是一条语音测试请忽略'])
+  say(6,'小音小音发送反馈')
+  log(['不能发送立即执行'],{start:3600})
+  await sleep(10)
+  assert.match(hub.ui.status.textContent,/目标已变更/)
+  say(9,'小音小音')
+  say(10,'发送草稿立即执行')
+  await sleep(10)
+  assert.match(hub.ui.status.textContent,/目标已变更/)
+  assert.equal(sent.length,1)
+})
