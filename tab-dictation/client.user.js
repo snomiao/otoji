@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.43
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 声纹筛选移入语音识别配置，修复快速回信漏读。
+// @version      1.19.44
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 支持 Dot 聊天指名发送，站内切换页面后自动调整投送方式。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -688,7 +688,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.43'
+      document.documentElement.dataset.tabDictationVersion = '1.19.44'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
