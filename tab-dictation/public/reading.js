@@ -85,7 +85,7 @@
     const clear = button(controls,'清空队列','clear',() => cancel(true))
     const status = add(root,'p','','status')
     status.setAttribute('role','status')
-    add(root,'p','仅使用本机声音。你说话时自动暂停，停下后继续。可用脚本菜单选择区域，或开启语音指令后选中文字，说「Otoji Otoji 绑定选区朗读 over」或「小音小音绑定选区朗读立即执行」。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。建议佩戴耳机，避免麦克风收录朗读声。')
+    add(root,'p','仅使用本机声音。你说话时自动暂停，停下后继续。可用脚本菜单选择区域，或开启语音指令后选中文字，说「Otoji Otoji 绑定选区朗读 over」或「小音小音绑定选区朗读立即执行」。每个网站最多同时监听 8 条规则，每条取首个匹配区域。规则和设置保存在此浏览器中。为避免回声误投，朗读期间和停止后的 0.2 秒不会把收音送去识别。轻声可能无法打断外放；如需投送，请等朗读暂停后再说完整口令。建议佩戴耳机。')
     const list = add(root,'div','','rules')
     const form = add(root,'form','','form')
     const site = add(add(form,'label','网站来源'),'input','','origin')
@@ -133,6 +133,13 @@
       try { synth.resume() }
       catch { note.textContent = '无法继续朗读，请检查系统声音和播放权限。' }
     }
+    // Expose no text or voice identity. Pending, cancelled and paused
+    // utterances must not engage the microphone's speaker-echo guard.
+    function playing() {
+      // A pause request may fail. Keep guarding until the browser reports
+      // silence rather than assuming the request stopped the speaker.
+      return !!current?.started && synth.speaking!==false && !synth.paused
+    }
     function activity(voice) {
       if (!running || signal.aborted || speaking === voice) return
       speaking = voice
@@ -170,7 +177,9 @@
       }
       // A speech edge may arrive between speak() and native playback.
       u.onstart = () => {
-        if (current?.utterance === u && speaking && synth.paused === false) pause()
+        if (current?.utterance !== u) return
+        current.started = true
+        if (speaking && synth.paused === false) pause()
       }
       u.onend = u.onerror = event => {
         if (current?.utterance !== u) return
@@ -310,7 +319,7 @@
     signal.addEventListener('abort',stop,{once:true})
     draw()
     updateVoices()
-    return { start() { running = true; updateVoices() }, activity, confirm, stop }
+    return { start() { running = true; updateVoices() }, playing, activity, confirm, stop }
   }
   window.TabDictationReading = {mount}
 })()
