@@ -7,8 +7,8 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,matchSound=soundsAlike}={}) {
-  let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
+function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,matchSound=soundsAlike}={}) {
+  let i = 0, live = {wake:true,wakeSend,key:idle?'':'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
   function make(local,tabId) {
@@ -42,15 +42,32 @@ function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collis
       GM_getValue:k=>k==='tab-dictation.live.v1'?live:store.get(k),
       GM_deleteValue:k=>store.delete(k)
     }
+    if(idle && !local){
+      ui.reads=ui.activations=0
+      const tree=()=>Object.assign(new EventTarget(),{
+        children:[],style:{setProperty(){}},setAttribute(){},
+        append(...nodes){this.children.push(...nodes);nodes.forEach(n=>n.isConnected=true)},
+        remove(){this.isConnected=false},
+        attachShadow(){this.shadow=tree();return this.shadow}
+      })
+      doc.createElement=tree
+      doc.documentElement=tree()
+      doc.querySelectorAll=()=>[el]
+      context.requestAnimationFrame=()=>1
+      ui.find=id=>doc.documentElement.children.filter(node=>node.isConnected)
+        .flatMap(node=>node.shadow.children.flatMap(child=>[child,...child.children])).find(child=>child.id===id)
+    }
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
+      idleNames:idle ? ()=>idle : undefined,idleEligible:el=>el.isConnected,
+      activateMic:()=>ui.activations++,
       local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
       pageId:()=>tabId+'page',deepFocus:()=>el,eligible:()=>true,privateEditor:e=>e.private,
-      value:e=>e.value,insert(e,text){e.value+=text; return true}
+      value:e=>{if(idle)ui.reads++;return e.value},insert(e,text){e.value+=text; return true}
     })
     sync()
     return {ui,doc,location,el,slice,sync,win}
@@ -965,4 +982,58 @@ test('typed delivery sends only with an explicit send phrase, live authorization
     assert.deepEqual(clicks,end==='立即发送'?['电报']:[])
     assert.equal(first.el.value,end==='立即发送'?'':'电报')
   }
+})
+
+test('idle labels use no editor text, no manager messages and only trusted clicks request activation',async()=>{
+  const idle={autoNames:true,nameStyle:'zh'}
+  const {first,live,hub,sent}=fixture({idle})
+  const label=()=>first.ui.find('td-bound-label')?.textContent
+  const icon=()=>first.ui.find('td-bound-icon')
+  const name=label()
+  assert.match(name,/^\p{Script=Han}{4}$/u)
+  assert.equal(first.sync.focusName(first.el),name)
+  assert.equal(first.ui.reads,0)
+  assert.equal(sent.length,0)
+  icon().onclick({isTrusted:false})
+  assert.equal(first.ui.activations,0)
+  icon().onclick({isTrusted:true})
+  assert.equal(first.ui.activations,1)
+  assert.equal(first.ui.reads,0)
+  // Opening the microphone tab may blur the originating tab.
+  first.doc.hasFocus=()=>false
+  Object.assign(live,{autoNames:true,key:'s',typed:true})
+  hub.sync()
+  first.sync()
+  await sleep(15)
+  assert.equal(hub.ui.bindings.textContent,name)
+  assert.ok(first.ui.reads>0)
+  icon().onclick({isTrusted:true})
+  assert.equal(first.ui.activations,2)
+  live.typed=false
+  icon().onclick({isTrusted:true})
+  assert.equal(first.ui.activations,2)
+  live.key=''
+  hub.sync()
+  first.sync()
+  assert.equal(label(),name)
+})
+
+test('idle names honor style changes, visibility exclusions and revoking automatic naming',()=>{
+  const idle={autoNames:true,nameStyle:'kana'}
+  const {first,sent}=fixture({idle})
+  assert.match(first.ui.find('td-bound-label').textContent,/^\p{Script=Katakana}{6}$/u)
+  const stale=first.ui.find('td-bound-icon')
+  idle.nameStyle='en'
+  first.sync()
+  assert.match(first.ui.find('td-bound-label').textContent,/^[a-z]+ [a-z]+ [a-z]+$/)
+  first.el.private=true
+  first.ui.find('td-bound-icon').onclick({isTrusted:true})
+  first.el.private=false
+  idle.autoNames=false
+  first.sync()
+  stale.onclick({isTrusted:true})
+  assert.equal(first.ui.activations,0)
+  assert.equal(first.ui.find('td-bound-label'),undefined)
+  assert.equal(first.ui.reads,0)
+  assert.equal(sent.length,0)
 })
