@@ -8,9 +8,9 @@ test('feedback only delivers explicit plain text to one configured private webho
   const send=(body,opts={})=>onRequest({env,request:new Request(base+'/feedback',{
     method:'POST',headers:{'Content-Type':'application/json',origin:base},body:JSON.stringify(body),...opts})})
   const calls=[]
-  t.mock.method(globalThis,'fetch',async(url,init)=>{
-    calls.push([url,JSON.parse(init.body)])
-    assert.equal(init.redirect,'manual')
+  t.mock.method(globalThis,'fetch',async post=>{
+    calls.push([post.url,await post.json()])
+    assert.equal(post.redirect,'manual')
     return new Response(calls.length===1?'ok':'error')
   })
   const page=await onRequest({env,request:new Request(base+'/feedback')})

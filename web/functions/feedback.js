@@ -47,21 +47,29 @@ export async function onRequest({request,env}){
   const hook=env.OTOJI_FEEDBACK_WEBHOOK
   if(!/^https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9_-]+$/.test(hook))return reply(503)
   if(limited(request.headers.get('cf-connecting-ip')||'unknown',Date.now()))return reply(429)
-  const controller=new AbortController()
-  const timer=setTimeout(()=>controller.abort(),6500)
+  // Pages projects pinned to old compatibility dates may reject the
+  // RequestInit.signal member. Bound the wait without relying on that flag.
+  let timer,phase='request'
+  const deadline=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error('deadline')),6500)
+  })
   try{
-    const response=await fetch(hook,{method:'POST',redirect:'manual',signal:controller.signal,
-      headers:{'Content-Type':'application/json; charset=utf-8','User-Agent':'OtojiFeedback/1.0 (+https://otoji.org/feedback)'},
+    const post=new Request(hook,{method:'POST',redirect:'manual',
+      headers:{'Content-Type':'application/json'},
       body:JSON.stringify({text:'Otoji 用户反馈',unfurl_links:false,unfurl_media:false,
         blocks:[{type:'section',text:{type:'plain_text',emoji:false,text}}]})})
-    const result=(await response.text()).trim()
+    phase='send'
+    const response=await Promise.race([fetch(post),deadline])
+    phase='receipt'
+    const result=(await Promise.race([response.text(),deadline])).trim()
     if(response.ok && result==='ok')return reply(200)
     // Never include the webhook URL, raw upstream response, or feedback.
     const known=['invalid_payload','invalid_blocks','no_service','no_active_hooks','channel_not_found','action_prohibited','no_team','channel_is_archived','no_text','too_many_attachments','team_disabled','invalid_token','posting_to_general_channel_denied']
     headers['X-Feedback-Error']=known.includes(result)?result:'upstream-'+response.status
     return reply(424)
-  }catch{
-    headers['X-Feedback-Error']=controller.signal.aborted?'timeout':'transport'
+  }catch(error){
+    const category=['deadline','signal','redirect','network','disconnected','tls','certificate','dns','header','body','string','fetch','subrequest','quota','internal','url','invalid','connection','unsupported'].find(s=>String(error?.message).toLowerCase().includes(s))
+    headers['X-Feedback-Error']=phase+'-'+(category|| (error instanceof TypeError?'type':'transport'))
     return reply(424)
   }finally{clearTimeout(timer)}
 }
