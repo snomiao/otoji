@@ -134,6 +134,8 @@ Automatic input names use three unrelated components (4,096 combinations per lan
 
 **语音指令** takes priority over named delivery and ordinary dictation. Focus an editor and say **小音小音绑定输入框小林立即执行**, then speak **小林，明天见，完毕完毕** from another page. Say **小音小音解绑小林立即执行** to remove the binding. Listen for the name cue, dictate across sentences, then finish with 立即发送, 完毕完毕 or “over over”. With 4b2 off this only writes a draft. With 4b2 on, “tata hello over over” requests delivery to an empty bound chat field. It requires one identifiable Send button and an unchanged chat. A click without a confirmed clear is never retried. Closing the mode clears the bindings.
 
+If recognition transcribes a Han input name with a homophone, pause after saying the full name. A unique four-or-more-character match before punctuation (or the end of a segment) can write a draft after the closing phrase. It never auto-sends on a homophone match; review and send the draft yourself.
+
 Select ordinary page text and hover over the Otoji pill to choose **绑定选区朗读**, or enable voice routing and say “Otoji Otoji 绑定选区朗读 over” or “小音小音绑定选区朗读立即执行”. Enable webpage reading first.
 
 ### Memory and recognition

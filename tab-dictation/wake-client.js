@@ -64,6 +64,21 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     const boundary=second || words.length>1 ? '(?![a-z0-9])' : ''
     return new RegExp('^'+pattern+boundary,'u').exec(folded(line))?.[0].length || 0
   }
+  function namedPrefix(line) {
+    const names=[...bindings.keys()].sort((a,b)=>b.length-a.length)
+    for (const name of names) {
+      const length=nameLength(line,name)
+      if (length) return {name,length,approximate:false}
+    }
+    // ASR can spell an uncommon Han alias with homophones. Require a full
+    // isolated alias (or a spoken pause rendered as punctuation), not just
+    // the beginning of an ordinary phrase. Never send on this fallback.
+    if (!soundsAlike) return null
+    const spoken=/^([\p{Script=Han}]{4,24})(?=$|[，、,:：。！？!?；;])/u.exec(line)?.[1]
+    if (!spoken) return null
+    const candidates=names.filter(name=>/^\p{Script=Han}{4,24}$/u.test(name) && soundsAlike(spoken,name))
+    return candidates.length===1 ? {name:candidates[0],length:spoken.length,approximate:true} : null
+  }
   const sameName=(a,b)=>folded(a)===folded(b) || !!soundsAlike?.(a,b)
   const conflict=(name,except)=>[...bindings.keys()].some(w=>w!==except && sameName(w,name))
   function reserved(name) {
@@ -825,8 +840,8 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   function prefix(line,msg,draft) {
     const nickname=node('name')?.value?.trim() || ''
     const word=/^[a-z]{2,16}$/i.test(nickname)?nickname:'Otoji'
-    const name=!draft && [...bindings.keys()].sort((a,b)=>b.length-a.length)
-      .find(w=>nameLength(line,w))
+    const match=!draft && namedPrefix(line)
+    const name=match?.name
     // A pause can finalize the first half of a double wake word alone.
     const previous = firstCall && now()-firstCall.at<=12000 ? firstCall : null
     const words = commandWords()
@@ -834,7 +849,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     const single = !head && !frame && !draft && !name &&
       (words?.start.toLowerCase().startsWith(line.toLowerCase()) && [...line].length>=2 ||
        words?.defaults && (/^otoji$/i.test(line) || line.toLowerCase()===word.toLowerCase()))
-    return {word,name,head,single}
+    return {word,name,head,single,match}
   }
   // Only the mic owner has the complete set of bindings and open commands.
   // Never release a failed/stale command or a cancelled draft to the editor.
@@ -880,7 +895,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     const end = trim(node('end')?.value || '') || '完毕'
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
     if (composing && now()-composing.at > 30000) composing = null
-    const {name,head,word,single}=prefix(line,msg,composing)
+    const {name,head,word,single,match}=prefix(line,msg,composing)
     if (single) {
       firstCall = {at:now(),last:line,target:msg.target,start:msg.start}
       return
@@ -1057,8 +1072,8 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       if (!name) return
       acknowledge(name,msg)
       cue=null
-      composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:maySend(),first:true}
-      body = body.slice(body.indexOf(line)+nameLength(line,name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+      composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:!match.approximate && maySend(),approximate:match.approximate,first:true}
+      body = body.slice(body.indexOf(line)+match.length).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
     task.at=now()
@@ -1069,7 +1084,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       task.first = false
       const second = nameLength(body,task.name,true)
       if (second) {
-        task.send = true
+        task.send = !task.approximate
         body = body.slice(second).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
       }
     }
