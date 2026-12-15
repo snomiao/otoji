@@ -120,7 +120,7 @@ try {
     })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode&&!f.phrase})}))
     f.nameAll=()=>{f.automatic=true;advertise()}
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
@@ -423,6 +423,21 @@ try {
   await locked(false)
   assert.equal(await field.inputValue(),'Existing draft')
   console.log('Untrusted shortcut, no polishing provider and preexisting text cannot arm the lock')
+  await page.evaluate(()=>{window.fixture.phrase='立即发送'})
+  await start()
+  await hear('草稿正文。')
+  await reply('草稿正文。')
+  await value('草稿正文。')
+  assert.deepEqual(await sent(),[])
+  await hear('草稿正文。立即发送。')
+  await reply(['草稿正文。','立即发送。'],1)
+  await wait(()=>window.fixture.sent.length===1)
+  assert.deepEqual(await sent(),['草稿正文。'])
+  await value('')
+  await page.keyboard.press('Escape')
+  await locked(false)
+  await page.evaluate(()=>{const f=window.fixture;f.sent.pop();f.phrase='';f.fresh();f.setting('local')})
+  console.log('Explicit phrase sends a verified spoken draft with timer off')
 
   await field.fill('')
   await field.blur()

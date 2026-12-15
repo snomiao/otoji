@@ -1112,3 +1112,20 @@ test('idle names honor style changes, visibility exclusions and revoking automat
   assert.equal(first.ui.reads,0)
   assert.equal(sent.length,0)
 })
+
+test('name plus explicit send addresses an existing owned draft, near sounds only suggest',async()=>{
+  const sent=[]
+  const {hub,first,log}=fixture({wakeSend:true,sendDraft:el=>{sent.push(el);return true}})
+  await first.sync.manage('bind','雪湖星河',first.el)
+  log(['学福星河立即发送。'])
+  await sleep(15)
+  assert.match(hub.ui.status.textContent,/雪湖星河.*近音未发送/)
+  assert.equal(sent.length,0)
+  log(['雪湖星河立即发送。'],{start:2})
+  await sleep(15)
+  assert.deepEqual(sent,[first.el])
+  first.el.value='edited'
+  log(['雪湖星河立即发送。'],{start:3})
+  await sleep(15)
+  assert.equal(sent.length,1)
+})

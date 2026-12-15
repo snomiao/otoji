@@ -9,7 +9,7 @@ function part(from,to) {
   assert.ok(start>=0 && end>start,from)
   return source.slice(start,end)
 }
-function fixture() {
+function fixture({phrase=false,deferred=false}={}) {
   const key = 'a'.repeat(48), target = 'b'.repeat(32)
   const live = {autoInput:true,focusSend:true,focusSince:10,key,at:10000,sendMode:'local',level:0}
   const sent=[], cues=[], data=new Map([['state',live]])
@@ -43,6 +43,15 @@ function fixture() {
     part('function receipt(', 'function writeLease('),
     part('function unsentOffset(', 'function render(group)')
   ].join('\n'),env)
+  if(phrase){
+    const status={key,at:clock,autoInput:true,wake:true,ordinary:true,level:1,phraseSend:true,sendPhrase:'立即发送',focusSend:false,sendMode:'local'}
+    Object.assign(live,status,env.inputSettings(status,null))
+    Object.assign(env,{wakeMode:true,ordinary:true,intervals:new Map(),level:1})
+  }
+  if(deferred){
+    el.closest=selector=>selector.includes('form')?{}:null
+    env.sendControl=()=>el.value?button:null
+  }
   const group = {el,slices:[],expected:'',label:null,focusControl:env.focusControl(el,'')}
   const slice=env.active={id:target,group,page:'page',key,text:'hi',transcript:'hi',
     info:{version:1,finalLength:2,speech:false,refining:false},version:1,written:1,length:2}
@@ -120,4 +129,71 @@ test('an explicitly locked send uses the same deduplicated success cue',async()=
   await f.tick(1500)
   assert.deepEqual(f.sent,['hi.'])
   assert.deepEqual(f.cues,['send'])
+})
+
+async function marker(f,raw='立即發送。'){
+  const {group,env,tick}=f
+  const slice=env.active
+  slice.text=slice.transcript='hi'+raw
+  slice.length=slice.info.finalLength=slice.text.length
+  slice.written=slice.info.version=slice.version=2
+  await env.candidate({detail:JSON.stringify({target:slice.id,tab:'tab',page:'page',index:1,mode:'local',raw,text:raw})})
+  await tick()
+  await tick()
+}
+
+test('default phrase-only wake mode sends an existing spoken draft once when Send mounts after typing',async()=>{
+  const f=fixture({phrase:true,deferred:true})
+  assert.equal(f.group.lock.phraseOnly,true)
+  assert.equal(f.group.lock.button,null)
+  await f.stage()
+  await f.tick(2500)
+  assert.deepEqual(f.sent,[])
+  await marker(f)
+  await f.tick(20)
+  await f.tick(3000)
+  assert.deepEqual(f.sent,['hi.'])
+  assert.deepEqual(f.cues,['send'])
+  assert.equal(f.env.focusControl(f.el,'manual text'),undefined)
+  assert.equal(fixture({deferred:true}).group.lock,undefined)
+})
+
+test('phrase-only preview still requires the same button, voice ownership and authorization',async()=>{
+  for(const invalidate of [f=>f.env.sendControl=()=>({...f.button}),f=>f.el.value='manual',f=>f.live.focusSince++]){
+    const f=fixture({phrase:true,deferred:true})
+    await f.stage()
+    await marker(f)
+    invalidate(f)
+    await f.tick(20)
+    assert.deepEqual(f.sent,[])
+  }
+})
+
+test('double-click lock accepts explicit send phrases even with timer disabled and wake enabled',async()=>{
+  const f=fixture({phrase:true})
+  const {env,el,group,data}=f
+  runInNewContext(part('function toggleLock(event)','function beginLease(l)')+
+    part('function writeLease(l)','function endLock('),env)
+  Object.assign(env,{LOCK:'lock',id:()=>'session-lock',currentLock:()=>data.get('lock'),
+    release(){},reconcile(){},slackEditor:()=>false,beginLease:l=>env.writeLease(l)})
+  env.document.title='chat'
+  el.closest=el.querySelector=()=>null
+  group.expected=el.value=''
+  env.toggleLock({isTrusted:true,type:'dblclick',button:0,composedPath:()=>[el],preventDefault(){},stopImmediatePropagation(){}})
+  assert.equal(data.get('lock').draft,false)
+  assert.equal(data.get('lock').phraseOnly,true)
+  group.expected=el.value='hi'
+  await f.stage()
+  await f.tick(2100)
+  assert.deepEqual(f.sent,[])
+  await marker(f,'立即发送')
+  await f.tick(20)
+  assert.deepEqual(f.sent,['hi.'])
+})
+
+test('trailing whitespace cannot masquerade as an explicit send phrase',()=>{
+  const {env,group}=fixture({phrase:true})
+  assert.equal(env.withoutPhrase('hi ',group.lock),'hi ')
+  assert.equal(env.withoutPhrase('你好，立即发送。',group.lock),'你好')
+  assert.equal(env.withoutPhrase('立即发送，不行。',group.lock),'立即发送，不行。')
 })
