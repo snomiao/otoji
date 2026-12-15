@@ -51,6 +51,12 @@ test('short answers, numbers, commands, names, pauses and distinct sessions stay
   assert.equal(quietNotes([0,1,2,3].map(i=>({text:'Yeah.',start:i*20000}))).count,0)
   assert.equal(quietNotes([1,1,2,2].map(session=>({text:'Yeah.',session}))).count,0)
 })
+test('affirmative loops and their short tail stop at real speech',()=>{
+  const sample='Yes. Yes. Okay. Yes. Yes. Yes. Maybe.我。H. M. No. Mh.'
+  assert.equal(quietNotes(words(sample)).texts.join(''),'')
+  assert.equal(quietNotes(words(...sample.split(/(?<=[.。])/),'今天开会。','Yes.')).texts.join(''),'今天开会。Yes.')
+  assert.equal(quietNotes(words('Yes. Yes. Okay. No.')).count,0)
+})
 test('a hidden ASR revision can become speech and manual edits survive filtering',()=>{
   const n=notebook()
   n.revise(words('Yeah.','Yeah.'))
