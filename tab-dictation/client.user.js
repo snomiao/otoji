@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.58
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 本机模型连接与选择体验更新。
+// @version      1.19.59
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 减少网页终端打字时听写标记闪烁。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -695,7 +695,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.58'
+      document.documentElement.dataset.tabDictationVersion = '1.19.59'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -923,7 +923,10 @@
     if (el.readOnly || el.matches(':disabled') || privateEditor(el) || !frameVisible()) return false
     const terminal = terminalScreen(el)
     if (el.classList.contains('xterm-helper-textarea') && !terminal) return false
-    if (terminal && (privateEditor(terminal) || el.value || !terminal.closest('.xterm.focus'))) return false
+    // xterm briefly fills its transparent proxy before consuming an input.
+    // Only the existing visual anchor may survive that transient value.
+    const heldProxy = visualOnly && !named && debug?.held===el && (composing || el===editing)
+    if (terminal && (privateEditor(terminal) || (!heldProxy && el.value) || !terminal.closest('.xterm.focus'))) return false
     const surface = terminal || el
     if (surface.checkVisibility && !surface.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true})) return false
     const style = getComputedStyle(surface)
@@ -3403,15 +3406,15 @@ SOFTWARE.
     // across the typing guard and IME composition in this same field.
     if (group && active?.group===group && !group.lock && debug && !debug.selectionOnly)
       debug.held=el
-    if (group) invalidate(group)
     if (event) {
       // Discard the audio tail of the utterance the user just edited. Hold
       // this field only, so switching to another input still works instantly.
       editing = el
       resumeAt = now() + 350
       clearTimeout(editTimer)
-      editTimer = setTimeout(() => { editing = null; reconcile() }, 350)
+      editTimer = setTimeout(() => { editing = null; reconcile(); selectionBadge() }, 350)
     } else queueMicrotask(reconcile)
+    if (group) invalidate(group)
   }
   function caretMoved() {
     if (rendering || !active || active.mode || !eligible(active.group.el) || active.group.el !== deepFocus()) return
