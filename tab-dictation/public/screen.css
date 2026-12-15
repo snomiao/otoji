@@ -654,6 +654,10 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #asr-model-menu > .model-guide {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;}
 #asr-benchmark {width:min(810px,96vw);max-width:none;max-height:92dvh;padding:18px;border:1px solid #d0dfd7;border-radius:16px;box-shadow:0 20px 60px #103c3730;color:#173e32;font:14px/1.55 system-ui;}
 #asr-benchmark::backdrop {background:#102d2766}
+#asr-benchmark .sample-row {display:flex;align-items:center;flex-wrap:wrap;gap:4px;border-top:1px solid #d0dfd7;margin-top:8px;padding-top:8px}
+#asr-benchmark .sample-row select {min-width:0;flex:1 1 110px;padding:6px;border:1px solid #bcd4ca;border-radius:8px;color:inherit;background:white}
+#asr-benchmark .sample-row button {white-space:nowrap;padding-inline:8px}
+#asr-benchmark .sample-row + p:empty {display:none}
 #asr-benchmark strong {display:block;padding:12px;background:#edf6f0;border-radius:8px;margin:10px 0}
 #asr-benchmark label {line-height:1.6;overflow-wrap:anywhere}
 #asr-benchmark input {accent-color:#18614c;vertical-align:middle}
