@@ -72,7 +72,7 @@ function composer(text) {
   const info = {version:1,finalLength:text.length,speech:false,refining:false}
   const slice = {text,transcript:text,group,info,version:1,written:1,length:text.length}
   const button = {click() { sent.push(el.value); el.value = '' }}
-  const env = {active:slice,tabId:'tab',pageId:'page',now:()=>time,sendDelay:1500,
+  const env = {hot:null,active:slice,tabId:'tab',pageId:'page',now:()=>time,sendDelay:1500,
     locked:()=>group.lock === lock, inScope:()=>true, value:()=>el.value,
     sendControl:()=>button, replaceDraft:(_,v)=>{ group.expected = el.value = v },
     displayLock(){}, receipt(){}, stopLock:()=>{ group.lock = null },

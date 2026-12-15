@@ -21,10 +21,11 @@ function mount(run) {
   const menus = new Set()
   const timers = new Set()
   const requests = new Set()
-  const cleanups = []
+  const cleanups = [], guards = []
   const hot = {
     data, signal:controller.signal,
     dispose(callback) { cleanups.push(callback) },
+    guard(callback) { guards.push(callback) },
   }
   const track = (set, add) => (...args) => {
     const id = add(...args)
@@ -68,12 +69,14 @@ function mount(run) {
     dispose()
     throw error
   }
-  return {run, dispose}
+  return {run, dispose, canSwap:()=>guards.every(check=>{
+    try { return check() === true } catch { return false }
+  })}
 }
 
 // A successful Dev client also owns idle names and typed sessions. Keep that
 // exact instance alive until a complete replacement can safely take over.
-let expiry, staged, installing=false
+let expiry, staged, swapTimer, installing=false
 function safeToMount() {
   clearTimeout(expiry)
   if (!isHub && (document.hidden || !document.hasFocus())) return false
@@ -94,7 +97,14 @@ function warn() {
 }
 
 function install() {
+  clearTimeout(swapTimer)
   if (!staged || staged.revision!==wanted || !safeToMount()) return
+  // Silence alone cannot authorize a swap during editor writes, a pending
+  // command or a delivery confirmation. Each guard can veto independently.
+  if (current && !current.canSwap()) {
+    swapTimer=setTimeout(install,250)
+    return
+  }
   const {run,revision} = staged
   staged = null
   // A newly mounted hub can synchronously publish live/quiet state.
@@ -121,6 +131,16 @@ function replace(run,revision) {
   }
   applied = revision
   setDevActive(true)
+  if (revision!=='initial' && revision===wanted) {
+    // Never advertise a pending or failed candidate, or roll back a newer
+    // announcement from another hub that this page hasn't heard yet.
+    if (isHub) {
+      const published=GM_getValue(changes,'')
+      if (newer(published)) return revise(published)
+      if (published!==revision) GM_setValue(changes,revision)
+    }
+    document.dispatchEvent(new CustomEvent('tab-dictation:client-updated',{detail:revision}))
+  }
 }
 
 function load() {
@@ -172,6 +192,7 @@ function newer(revision) {
 function revise(revision) {
   if (!newer(revision)) return
   wanted = revision
+  clearTimeout(swapTimer)
   staged = null
   load()
 }
@@ -196,7 +217,6 @@ if (isHub) {
     if (!Array.isArray(change?.files) || !/^\d{1,24}$/.test(change.revision)) return
     const relevant = ['client.user.js','reading-client.js','wake-client.js','badge-panel.js','badge-data.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
     if (newer(String(change.revision)) && change.files.some(name => relevant.includes(name))) {
-      GM_setValue(changes, String(change.revision))
       revise(String(change.revision))
     }
   })

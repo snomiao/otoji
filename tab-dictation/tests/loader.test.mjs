@@ -233,8 +233,9 @@ test('badge updates are bridged monotonically and older events cannot downgrade 
   h.scripts()[0].finish(program('hub'))
   for(const [i,file] of ['badge-panel.js','badge-data.js'].entries()){
     h.change(String(10+i),[file])
-    assert.equal(h.values.get(REV),String(10+i))
+    assert.equal(h.values.get(REV),i?'10':undefined)
     h.scripts().at(-1).finish(program(file))
+    assert.equal(h.values.get(REV),String(10+i))
   }
   h.change('5',['client.user.js'])
   assert.equal(h.values.get(REV),'11')
@@ -358,6 +359,8 @@ test('only the exact trusted hub bridges dev events, and only relevant filenames
   h.change('6', 'client.user.js')
   assert.equal(h.values.has(REV), false)
   h.change('7', ['browser/relay.js'])
+  assert.equal(h.values.has(REV),false)
+  h.scripts()[1].finish(program('web-next'))
   assert.equal(h.values.get(REV), '7')
   assert.equal(h.scripts().length, 2)
   assert.ok(h.scripts().every(request => request.options.url === client))
@@ -380,6 +383,8 @@ test('native hub ignores legacy personal terms, forwards only revisions, and ign
   assert.deepEqual(terms, [])
   h.scripts()[0].finish(program('hub'))
   socket.receive({revision:'1234', files:['common-words.bloom'], personal:['ExampleTerm']})
+  assert.equal(h.values.has(REV),false)
+  h.scripts()[1].finish(program('hub-next'))
   assert.equal(h.values.get(REV), '1234')
   assert.equal(h.scripts().length, 2)
   assert.equal(terms.length, 0)
@@ -415,4 +420,57 @@ test('a newer initial socket snapshot supersedes an in-flight initial client',()
   assert.equal(h.scripts().length,2)
   h.scripts()[1].finish(program('latest'))
   assert.deepEqual(h.log,['mounted latest'])
+})
+
+test('publish only after delivery guards and microphone owner both permit a swap', () => {
+  const h=fixture({url:base+'/',browser:true,state:live})
+  const updates=[]
+  h.document.addEventListener('tab-dictation:client-updated',e=>updates.push(e.detail))
+  h.document.routeBusy=true
+  h.document.editorBusy=true
+  h.set(QUIET,{...live,quiet:true})
+  h.scripts()[0].finish(program('a',`
+    __tdHot.guard(()=>!document.routeBusy)
+    __tdHot.guard(()=>{if(document.editorBusy)throw Error('pending');return true})
+  `))
+  h.change('401',['client.user.js'])
+  h.scripts()[1].finish(program('b'))
+  assert.deepEqual(h.log,['mounted a'])
+  assert.equal(h.values.has(REV),false)
+  h.document.routeBusy=false
+  h.fire(250)
+  assert.equal(h.values.has(REV),false)
+  h.set(QUIET,{...live,quiet:false})
+  h.document.editorBusy=false
+  h.fire(250)
+  assert.equal(h.values.has(REV),false)
+  assert.deepEqual(updates,[])
+  h.set(QUIET,{...live,quiet:true})
+  assert.deepEqual(h.log,['mounted a','disposed a','mounted b'])
+  assert.equal(h.values.get(REV),'401')
+  assert.deepEqual(updates,['401'])
+})
+
+test('only the latest guarded revision is published when an idle editor becomes safe',()=>{
+  const h=fixture({url:base+'/'})
+  h.document.busy=true
+  h.scripts()[0].finish(program('original','__tdHot.guard(()=>!document.busy)'))
+  for(const rev of ['61','62']){
+    h.change(rev,['wake-client.js'])
+    h.scripts().at(-1).finish(program(rev))
+    assert.equal(h.values.has(REV),false)
+  }
+  h.document.busy=false
+  h.fire(250)
+  assert.deepEqual(h.log,['mounted original','disposed original','mounted 62'])
+  assert.equal(h.values.get(REV),'62')
+})
+
+test('a failed hub candidate never advertises a revision to destination tabs', () => {
+  const h=fixture({url:base+'/',browser:true})
+  h.scripts()[0].finish(program('a'))
+  h.change('402',['client.user.js'])
+  h.scripts()[1].finish(program('b','throw Error("bad mount")'))
+  assert.deepEqual(h.log,['mounted a','disposed a','mounted b','disposed b','mounted a'])
+  assert.equal(h.values.has(REV),false)
 })

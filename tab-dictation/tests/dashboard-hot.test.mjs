@@ -394,6 +394,7 @@ test('a quiet mic keeps the socket and applies pending dashboard code after manu
   h.update('two','public/app.js')
   frames(120)
   await flush()
+  assert.match(h.field('refresh-app').textContent,/停麦后/)
   assert.equal(h.ready,1)
   assert.equal(h.sockets[0].readyState,1)
   h.emit('stop')

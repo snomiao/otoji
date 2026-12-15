@@ -1791,7 +1791,7 @@
       function log(msg) {
         interrupt()
         const id=msg.target+'/'+msg.start
-        if(!msg.done && msg.sentences?.length>msg.finalized)unfinished.add(id)
+        if(!msg.done && !msg.closed && !['sensitive','paused','edited','cancelled'].includes(msg.reason) && msg.sentences?.length>msg.finalized)unfinished.add(id)
         else unfinished.delete(id)
       }
       const beat=setInterval(()=>{
@@ -2165,8 +2165,9 @@
       if (!refresh) return
       refresh.hidden = false
       refresh.disabled = !!current?.updating
-      refresh.textContent = '立即更新'
-      refresh.title = !current ? '刷新以应用更新，笔记保留在此浏览器。' :
+      const waiting=history.hotWaiting && !history.refreshRequired
+      refresh.textContent = waiting ? '停麦后更新' : '立即更新'
+      refresh.title = waiting ? '停麦后自动应用。现在点击会短暂断麦。' : !current ? '刷新以应用更新，笔记保留在此浏览器。' :
         current.gated ? '更新会短暂断麦，刷新后需要重新登记声纹。' :
         current.externalAudio ? '更新会断麦，刷新后需手动确认外部服务。' :
         '更新会短暂断麦，刷新后自动续听。未识别的缓存音频仅补记到笔记。'
@@ -3192,6 +3193,7 @@
     document.addEventListener('tab-dictation:quiet',resume,{signal})
     document.addEventListener('tab-dictation:mic-stopped',resume,{signal})
     function afterStop(files){
+      history.hotWaiting=true
       for(const file of files)deferred.add(file)
       document.dispatchEvent(new Event('tab-dictation:refresh-required'))
     }
@@ -3257,6 +3259,8 @@
               else deferUpdate()
               continue
             }
+            history.hotWaiting=false
+            if($('refresh-app') && !document.documentElement.dataset.updateAvailable)$('refresh-app').hidden=true
             const carry = dispose()
             const old = body && Array.from(document.body.childNodes)
             let restore
