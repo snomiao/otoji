@@ -128,7 +128,9 @@ Use the microphone page to choose the scope before double-clicking an empty inpu
 
 Levels 3 and 4 use the **延时发送** checkbox. Background throttling or a suspended tab can interrupt capture. Changing scope starts a new interval. Existing drafts require manual review.
 
-**网页朗读** queues updates on the microphone page using installed local voices. Choose a region in the userscript menu or save an exact origin and CSS selector. Initial text is optional for saved rules. Stop the microphone to clear playback. Browser echo cancellation depends on the device, so use headphones when needed.
+**网页朗读** queues updates on the microphone page using installed local voices. In **自动发现**, send two different messages into the same conversation within five minutes. Only confirmed sends that match new message bubbles count. The script expands from the two bubbles to their nearest common message list, then reads new replies. When it can generate a unique structural CSS selector, it saves an encrypted rule for that exact URL. On a subsequent visit, one new confirmed send must still match the list before playback starts. A missing or ambiguous match restarts discovery instead of expanding to the page. Manual region selection and explicit site rules take priority; only explicit saved rules can opt in to reading existing text.
+
+While the local voice plays, a stronger nearby voice can pause it. Recognition receives silence during playback and for 200 ms after output stops; the microphone clock and any enabled local recording continue. Give a full command once playback has paused. This heuristic is not acoustic echo cancellation: use headphones when soft speech or loud speakers make interruptions unreliable. Stopping the microphone clears playback.
 
 Automatic input names use three unrelated components (4,096 combinations per language). The microphone page filters candidates against the offline common-word list, current hotwords and the last 16,384 UTF-16 units of notebook text. The check runs locally when a new name is assigned. Existing bindings and user-selected names are unchanged.
 
