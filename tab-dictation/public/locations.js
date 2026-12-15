@@ -42,7 +42,7 @@
     const title=make('strong','',select.getAttribute('aria-label'))
     const hint=make('span','model-help','多选自动 · 不选即关闭')
     if(stage==='asr')hint.textContent='按模型和处理位置选择'
-    if(stage==='polish')hint.textContent='本机多选自动 · 云端需单独授权'
+    if(stage==='polish')hint.textContent='Qwen 可多选 · API 需单独授权'
     const guide=make('div','model-guide','左侧勾选多项，点名称只选一项')
     const list=make('div','model-list')
     button.type='button'
@@ -75,7 +75,7 @@
     const link=value=>stage==='speaker'&&Object.hasOwn(places,value)
     const cloud=value=>value==='byok'||value==='api'
     const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)&&
-      (stage!=='asr'||!o.value.startsWith('browser-'))).map(o=>o.value)
+      (stage!=='asr'||!o.value.startsWith('browser-')) && (stage!=='polish'||o.value!=='browser')).map(o=>o.value)
     const selected=()=>select.value==='auto'?picked||defaults():[select.value]
     const enabled=()=>gate.checked
     const open=()=>panel.matches(':popover-open')
@@ -123,9 +123,10 @@
         input.disabled=select.disabled || !!options().find(o=>o.value===input.value)?.disabled
       }
     }
-    function apply(values){
+    function apply(values,event){
+      const toggle=()=>stage==='polish' ? entry.togglePolish?.(event) : gate.click()
       if(!values.length){
-        if(gate.checked)gate.click()
+        if(gate.checked)toggle()
         if(entry.config)forget()
         picked=undefined
       }else picked=values
@@ -135,9 +136,10 @@
       try{
         select.value=mode
         select.dispatchEvent(new Event('change',{bubbles:true}))
-        if(values.length&&!enabled()&&!(stage==='polish'&&cloud(mode)))gate.click()
+        if(values.length&&!enabled()&&!(stage==='polish'&&cloud(mode)))toggle()
       }finally{applying=false}
-      paint()
+      if(open() && stage==='asr' && !entry.config && list.querySelector('td[data-place=api]'))render()
+      else paint()
     }
     const inventory = new Map()
     const probes=new WeakMap()
@@ -253,8 +255,13 @@
         size.textContent='0 MB'
       }
       else if(stage==='polish') {
-        info.textContent='已安装 · 本机管理'
-        icon(spinner,'saved','已安装')
+        if(id==='browser'){
+          info.textContent='英、日、西、德、法语'
+          icon(spinner,'ready','浏览器模型可用')
+        }else{
+          info.textContent='已安装 · 服务端管理'
+          icon(spinner,'saved','已安装')
+        }
       }
       else if(['qwen','lite','campp','browser-lite','browser-qwen'].includes(id)){
         const action=make('button','model-action')
@@ -328,75 +335,115 @@
     }
     // One selectable cell per real execution path. A remote dashboard's
     // native engine is never the user's localhost app.
-    function asrMatrix(){
-      const scroll=make('div','asr-grid')
-      scroll.tabIndex=0
-      scroll.setAttribute('role','region')
-      scroll.setAttribute('aria-label','模型与处理位置')
-      const table=make('table','asr-matrix')
-      table.dataset.site=site
-      const head=table.createTHead().insertRow()
-      const body=table.createTBody()
+    const providerFor=id=>stage==='polish' ? window.TabDictationLocations.polishProvider?.(id) : entry.config
+    function modelMatrix(){
+      const items=options()
+      const polish=stage==='polish'
+      const peers=window.OtojiRadio?.peers?.() || []
+      const columns=new Map()
+      const rows=new Map()
       const cells=new Map()
-      const columns=[
-        ['browser','浏览器'],...(site==='remote' ? [['remote',currentPlace]] : []),
-        ['app','本机 localhost'],['api','API'],['peer','WebRTC']
-      ]
-      for(const [key,text] of [['title','模型'],...columns]){
-        const th=make('th','',text)
-        th.scope='col'
-        th.dataset.place=key
-        if(key==='remote')th.title=location.hostname
-        head.append(th)
+      function add(id,place,key,title){
+        if(!rows.has(key))rows.set(key,{title,modes:new Map()})
+        rows.get(key).modes.set(place,id)
       }
-      for(const [id,text] of [['qwen','Qwen3-ASR 0.6B'],['lite','SenseVoice Small'],['byok','自定义']]){
-        const row=body.insertRow()
-        const th=make('th','',text)
-        th.scope='row'
-        row.append(th)
-        for(const [place] of columns){
-          const unavailable=place==='peer'||(place==='app'&&site!=='app')
-          if(unavailable && id==='lite')continue
-          const cell=row.insertCell()
-          cell.dataset.place=place
-          let mode
-          if(id==='byok'){
-            if(place==='api')mode='byok'
-          }else if(place===site)mode=id
-          else if(place==='browser')mode='browser-'+id
-          if(mode)cells.set(mode,cell)
-          else if(unavailable && id==='qwen'){
-            cell.rowSpan=2
-            const disabled=make('button','asr-unavailable',place==='peer'?'未配对':'未连接')
-            disabled.type='button'
-            disabled.disabled=true
-            cell.append(disabled)
-          }else cell.textContent='—'
+      const nano=items.some(o=>o.value==='browser' && !o.disabled)
+      if(!polish || nano)columns.set('browser','浏览器')
+      if(!polish)for(const [id,text] of [['qwen','Qwen3-ASR 0.6B'],['lite','SenseVoice Small']]){
+        add(id,site,id,text)
+        if(site!=='browser')add('browser-'+id,'browser',id,text)
+      }
+      if(nano)add('browser','browser','browser','Gemini Nano')
+      if(site!=='browser' && (!polish || items.some(o=>/^qwen/i.test(o.value)&&!o.disabled))){
+        columns.set(site,site==='app'?'本机 localhost':currentPlace)
+        if(polish)for(const o of items)if(/^qwen/i.test(o.value)&&!o.disabled)
+          add(o.value,site,o.value,o.value)
+      }
+      for(const o of items)if(cloud(o.value)){
+        const provider=providerFor(o.value)
+        if(!provider)continue
+        columns.set('api','API')
+        add(o.value,'api',o.value,provider.model||'自定义')
+      }
+      for(const p of peers)columns.set('peer:'+p.id,p.name)
+      panel.style.setProperty('--matrix-width',Math.max(350,Math.min(910,140+(columns.size-peers.length)*210+peers.length*100))+'px')
+      if(columns.size){
+        const scroll=make('div','asr-grid')
+        scroll.tabIndex=0
+        scroll.setAttribute('role','region')
+        scroll.setAttribute('aria-label','模型与处理位置')
+        const table=make('table','model-matrix '+stage+'-matrix')
+        table.style.minWidth=(100+(columns.size-peers.length)*172+peers.length*92)+'px'
+        const head=table.createTHead().insertRow()
+        for(const [key,text] of [['title','模型'],...columns]){
+          const th=make('th','',text)
+          th.scope='col'
+          th.dataset.place=key.split(':')[0]
+          if(key==='remote')th.title=location.hostname
+          if(key.startsWith('peer:')){
+            th.title=text+' · WebRTC 电台仅支持文字投送'
+            th.append(make('small','','WebRTC'))
+          }
+          head.append(th)
         }
+        const body=table.createTBody()
+        if(!rows.size)rows.set('empty',{title:'暂无模型',modes:new Map()})
+        for(const {title,modes} of rows.values()){
+          const row=body.insertRow()
+          const th=make('th','',title)
+          th.scope='row'
+          row.append(th)
+          for(const [place] of columns){
+            const cell=row.insertCell()
+            cell.dataset.place=place.split(':')[0]
+            if(modes.has(place))cells.set(modes.get(place),cell)
+            else if(place.startsWith('peer:')){
+              cell.textContent='仅文字'
+              cell.title='此电台未提供模型推理，不会发送音频或上下文。'
+            }else cell.textContent='—'
+          }
+        }
+        scroll.append(table)
+        list.append(scroll)
       }
-      scroll.append(table)
-      list.append(scroll)
+      if(polish&&!nano)list.append(make('p','model-guide','浏览器 · Gemini Nano 未安装或当前浏览器不支持。'))
+      if(polish&&site!=='browser'&&!columns.has(site))list.append(make('p','model-guide','服务端未发现可用的 Qwen 模型。'))
       return cells
+    }
+    function connectRow(label,action,target,onclick,disabled=false){
+      const row=make('div','model-app-row')
+      const connect=make('button','model-connect',action)
+      connect.type='button'
+      connect.dataset.destination=target
+      connect.disabled=disabled
+      connect.addEventListener('click',e=>{
+        if(!e.isTrusted||select.disabled||button.disabled)return
+        panel.hidePopover()
+        onclick()
+      })
+      row.append(make('span','',label),connect)
+      list.append(row)
     }
     function render(){
       inventory.clear()
       const active=document.activeElement
       const focused=list.contains(active)?active:null
       list.replaceChildren()
-      const matrix=stage==='asr' ? asrMatrix() : null
+      const matrix=['asr','polish'].includes(stage) ? modelMatrix() : null
       for(const o of options()){
-        if(matrix && (o.value==='remote'||o.value==='app'&&site==='app'))continue
         if(o.value==='app'){
-          const row=make('div','model-app-row')
-          const connect=make('button','model-connect','连接')
-          connect.type='button'
-          connect.addEventListener('click',e=>{
-            if(!e.isTrusted)return
-            panel.hidePopover()
-            window.TabDictationScreen?.connect('app')
-          })
-          row.append(make('span','','本机 Otoji App'),connect)
-          list.append(row)
+          if(!matrix||site!=='app')connectRow('本机 Otoji App','连接','app',()=>window.TabDictationScreen?.connect('app'))
+          continue
+        }
+        if(matrix && !matrix.has(o.value)){
+          if(cloud(o.value)){
+            const api=o.value==='api'
+            connectRow(api?'DeepSeek V4.1 Flash · Worker':'自带密钥 · 兼容 API','配置',o.value,()=>{
+              if(stage==='polish')window.TabDictationLocations.configurePolish?.(o.value)
+              else configure(entry,false,()=>apply(['byok']))
+            },o.disabled)
+            if(stage==='asr')asrPresets(o)
+          }
           continue
         }
         if(link(o.value)){
@@ -414,8 +461,10 @@
         const spinner=make('span','model-icon')
         spinner.setAttribute('aria-hidden','true')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
-        const name=make('span','model-name',matrix ? (cloud(o.value) ? '自带密钥' : o.dataset.export || (site==='browser'?'WebGPU':'服务端')) :
-          mb ? o.textContent.slice(0,-mb[0].length) : o.textContent)
+        const detail=cloud(o.value) ? o.value==='api'?'Worker':'自带密钥' :
+          stage==='polish' ? o.value==='browser'?'内置模型':'Ollama' :
+          o.dataset.export || (site==='browser'?'WebGPU':'服务端')
+        const name=make('span','model-name',matrix ? detail : o.textContent)
         const description=o.dataset.export ? o.textContent+' · '+o.dataset.export : o.textContent
         if(!matrix && o.dataset.export)name.append(make('span','model-export',o.dataset.export))
         const size=make('span','model-size',mb?mb[1]:'')
@@ -455,12 +504,14 @@
               paint()
               return
             }
-            if(stage==='polish')for(const v of values)if(cloud(v))values.delete(v)
+            if(stage==='polish')for(const v of values)
+              if(cloud(v)||v==='browser'||o.value==='browser')values.delete(v)
             values.add(o.value)
           }else values.delete(o.value)
-          apply([...values])
+          apply([...values],e)
         }
       }
+      if(matrix)connectRow('WebRTC · Otoji 电台（仅文字）',window.OtojiRadio?.peers?.()?.length?'管理':'连接电台','peer',()=>$('radio-open')?.click())
       const official=make('div','model-app-row')
       const login=make('button','model-connect','查看权限 ↗')
       login.type='button'
@@ -510,6 +561,7 @@
       fields[(index+(e.key==='ArrowDown'?1:-1)+fields.length)%fields.length]?.focus()
     })
     on(window,'resize',position)
+    if(['asr','polish'].includes(stage))on(document,'tab-dictation:radio-peers',()=>{if(open())render()})
     document.addEventListener('scroll',e=>{
       if(open()&&!panel.contains(e.target))position()
     },{capture:true,signal})
@@ -573,14 +625,14 @@
       o.dataset.added='1'
       select.add(o)
     }
-    decorate=(select,stage)=>{
+    decorate=(select,stage,togglePolish)=>{
       if(!select?.options)return
       const local=stage==='wake'||browser && stage!=='polish'
       const device=stage==='speaker'?currentPlace:local || browser?'浏览器':location.hostname.split('.')[0]
       const previous=select.value
       for(const o of [...select.options]){
         if(o.dataset.added){o.remove();continue}
-        if(['auto','api','byok'].includes(o.value)||o.dataset.named)continue
+        if(['auto','api','byok','browser'].includes(o.value)||o.dataset.named)continue
         o.textContent=(stage==='asr'?currentPlace:device)+' · '+o.textContent
         o.dataset.named='1'
       }
@@ -595,7 +647,7 @@
           select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · INT4' : '需要 WebGPU FP16'
           option(select,'browser-lite','浏览器 · SenseVoice Small')
           select.options[select.options.length-1].dataset.export='sherpa-onnx · INT8'
-        }else if(!local)option(select,'browser',stage==='polish'?'浏览器 · 暂不支持':'浏览器 · 请用网页版',true)
+        }
         option(select,'app','本机 Otoji App · 即将推出',true)
         option(select,'remote','远端 Otoji Server · 即将推出',true)
       }
@@ -605,7 +657,7 @@
       consent.className='provider-status'
       const insert=stage==='speaker'?$('speaker-record'):select
       insert.after(consent)
-      const entry={select,stage,consent,previous}
+      const entry={select,stage,consent,previous,togglePolish}
       entries.set(stage,entry)
       signal.addEventListener('abort',()=>{consent.remove();entry.config=null},{once:true})
       const update=entry.update=()=>{

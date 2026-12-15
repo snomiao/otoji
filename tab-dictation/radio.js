@@ -151,6 +151,7 @@ function mount(button,signal){
   })
   listen(window,'pagehide',leave)
   signal.addEventListener('abort',()=>{leave();dialog.close();code.value='';name.value=''},{once:true})
+  window.OtojiRadio.peers=()=>peers.map(({id,name})=>({id,name}))
   window.OtojiRadio.names=()=>!$('voice').checked?[]:peers.filter(p=>!conflict(p)).map(p=>p.name)
   window.OtojiRadio.route=({key,text,final})=>{
     if(!session||!$('voice').checked||reserved(text))return false
