@@ -6,8 +6,9 @@ import {runInNewContext} from 'node:vm'
 
 const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
 const sensitive = client.match(/^[ \t]*const sensitive = .+$/m)?.[0]
+const dotPage = client.match(/^([ \t]*)function dotPage\(\) \{[\s\S]*?^\1\}/m)?.[0]
 const resolver = client.match(/^([ \t]*)function sendControl\(el,routed = false,inspect = false,namedRoute = false\) \{[\s\S]*?^\1\}/m)?.[0]
-assert.ok(sensitive && resolver, 'client.user.js must define sensitive and sendControl(el)')
+assert.ok(sensitive && dotPage && resolver, 'client.user.js must define sensitive and sendControl(el)')
 
 function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send', url = 'https://chat.example.test/room'} = {}) {
   const doc = {hasFocus:() => true, visibilityState:'visible', baseURI:url}
@@ -57,7 +58,7 @@ function fixture({form = true, depth = 0, field = 'textarea', button = 'button',
   doc.hit = node('span', send)
   doc.elementFromPoint = () => doc.hit
   doc.getElementById = id => doc.body.querySelectorAll('[id]').find(n => n.attrs.id === id)
-  const resolve = runInNewContext(sensitive + '\n' + resolver + '\nsendControl', env)
+  const resolve = runInNewContext(sensitive + '\n' + dotPage + '\n' + resolver + '\nsendControl', env)
   return {node, scope, input, send, doc, env, check:() => resolve(input)}
 }
 
@@ -122,6 +123,46 @@ test('excludes extra fields, files, mail, payment and password contexts', () => 
     const f = fixture()
     change(f)
     assert.equal(f.check(), null, String(change))
+  }
+})
+
+const dotURL='https://chatgpt.com/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
+function dotComposer(depth=4) {
+  const f=fixture({url:dotURL,form:false,depth,field:'div',name:'',attrs:{type:'button','aria-label':'发送'}})
+  Object.assign(f.input.attrs,{role:'textbox','aria-label':'消息'})
+  const add=f.node('button',f.scope,{type:'button','aria-label':'添加文件等内容'})
+  const dictate=f.node('button',f.scope,{type:'button','aria-label':'听写'})
+  return {...f,add,dictate}
+}
+
+test('recognizes only the explicit Send action inside Dot’s formless message composer',()=>{
+  const f=dotComposer()
+  assert.equal(f.check(),f.send)
+  Object.assign(f.input.attrs,{'aria-label':'Message'})
+  f.add.attrs['aria-label']='Add files and more'
+  f.dictate.attrs['aria-label']='Dictate'
+  f.send.attrs['aria-label']='Send message'
+  assert.equal(f.check(),f.send)
+  assert.equal(dotComposer(5).check(),null)
+})
+
+test('Dot rejects ambiguous, changed, obscured or nonempty attachment contexts',()=>{
+  for(const change of [
+    ...['https://chatgpt.com/','https://chatgpt.com/dots/new',dotURL+'/other',
+        dotURL.replace('chatgpt.com','chatgpt.com.example.test')].map(url=>f=>{f.env.location=new URL(url)}),
+    f=>{f.input.attrs.role='searchbox'}, f=>{f.input.attrs['aria-label']='Note'},
+    f=>{f.add.attrs['aria-expanded']='true'}, f=>{f.add.attrs['aria-label']='删除附件'},
+    f=>{f.dictate.attrs['aria-label']='发送'}, f=>{f.dictate.attrs['aria-label']='Submit'},
+    f=>{f.send.attrs.type='submit'}, f=>{f.send.attrs.title='Delete'},
+    f=>{f.send.disabled=true}, f=>{f.send.attrs.form='elsewhere'}, f=>{f.doc.hit=f.add},
+    f=>{delete f.send.attrs['aria-label']; f.send.attrs['data-testid']='send-button'},
+    f=>f.node('button',f.scope,{type:'button','aria-label':'Send'}),
+    f=>f.node('input',f.scope,{type:'file'}), f=>f.node('div',f.scope,{'data-attachment':'1'}),
+    f=>f.node('img',f.input), f=>f.node('div',f.scope,{role:'textbox'})
+  ]){
+    const f=dotComposer()
+    change(f)
+    assert.equal(f.check(),null,String(change))
   }
 })
 

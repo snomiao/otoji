@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
+function fixture({idle,previewDraft,finalOnly=false,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
   let i = 0, live = {wake:true,wakeSend,key:idle?'':'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -69,7 +69,7 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
       bindSelection:()=>{ui.read=true;return true},
       idleNames:idle ? ()=>idle : undefined,idleEligible:el=>el.isConnected,
       activateMic:()=>ui.activations++,
-      local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
+      local,tabId,id,previewDraft:local || !finalOnly ? previewDraft : null,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -908,6 +908,27 @@ function streamingFixture(options={}){
   }
   return {...h,receipts,preview}
 }
+
+test('a final-only named editor skips partial writes and sends exactly once unless edited',async()=>{
+  for(const edited of [false,true]){
+    const {first,hub,receipts,preview,log}=streamingFixture({wakeSend:true,finalOnly:true})
+    first.el.value=''
+    await first.sync.manage('bind','小林',first.el)
+    const clicks=[]
+    first.ui.button={click(){clicks.push(first.el.value);first.el.value=''}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    await preview('小林，明天')
+    await preview('小林，明天见')
+    assert.equal(first.el.value,'')
+    if(edited)first.el.value='mine'
+    log(['小林，明天见。','立即发送'])
+    log(['小林，明天见。','立即发送'])
+    await sleep(15)
+    assert.deepEqual(receipts,[])
+    assert.deepEqual(clicks,edited?[]:['明天见。'])
+    assert.equal(first.el.value,edited?'mine':'')
+  }
+})
 
 test('live named speech replaces revisions and never inserts the prefix, repeated name or ending',async()=>{
   const {first,hub,receipts,preview,log,sent}=streamingFixture({wakeSend:true})

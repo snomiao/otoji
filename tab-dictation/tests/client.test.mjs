@@ -91,3 +91,51 @@ test('closing the typed surface during disposal leaves route snapshotting to the
   close()
   assert.equal(repairs,1)
 })
+
+test('Dot writes one owned final paragraph and refuses a changed draft or editor',()=>{
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const paragraph=src.slice(src.indexOf('  function slackInsert('),src.indexOf('  function pinned('))
+  const previews=src.slice(src.indexOf('  const previews=new WeakMap()'),src.indexOf('\n  panelSession ='))
+  function fixture(){
+    let writes=0
+    const line={tagName:'P',firstChild:{nodeName:'BR'},childNodes:[{}],querySelector:()=>null,
+      replaceChildren(node){this.firstChild=node;this.childNodes=[node];writes++}}
+    const el={tagName:'DIV',isContentEditable:true,matches:()=>true,childNodes:[line],firstElementChild:line,
+      querySelector:()=>null,dispatchEvent:()=>true,
+      appendChild(){throw Error('must not append outside the existing paragraph')}}
+    const ctx={dotPage:()=>true,active:null,deepFocus:()=>null,
+      document:{createTextNode:data=>({data,nodeType:3})},InputEvent:class{},
+      namedEligible:()=>true,routeKey:()=>'key',samePage:()=>true,terminalScreen:()=>false,
+      value:el=>el.firstElementChild.firstChild.data||'',slackEditor:()=>false,space:()=>'',
+      rendering:false,pageId:'page',recordDelivery(){},id:()=>'test'}
+    const route=runInNewContext(paragraph+previews+'\nrouteDraft',ctx)
+    return {el,line,write:()=>route(el,'test',true),writes:()=>writes}
+  }
+  const a=fixture()
+  assert.equal(a.write(),true)
+  assert.equal(a.writes(),1)
+  assert.equal(a.line.firstChild.data,'test')
+  for(const change of [
+    ({line})=>{line.firstChild={data:'manual',nodeType:3}},
+    ({line})=>{line.firstChild={nodeName:'IMG'}},
+    ({el})=>{el.childNodes.push({})},
+    ({el})=>{el.querySelector=()=>({})},
+    ({el,line})=>{el.dispatchEvent=()=>{el.firstElementChild={...line};return true}},
+    ({el,line})=>{el.dispatchEvent=()=>{line.firstChild={data:'edited',nodeType:3};return true}}
+  ]){
+    const f=fixture()
+    change(f)
+    assert.equal(f.write(),false,String(change))
+    assert.equal(f.writes(),0)
+  }
+})
+
+test('the default pill clears the Dot composer without moving above the viewport',()=>{
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const position=runInNewContext(src.slice(src.indexOf('  function aboveComposer('),
+    src.indexOf('  function installBadgePosition('))+'\naboveComposer')
+  assert.equal(position(942,32,0,{top:936,bottom:966}),888)
+  assert.equal(position(942,32,20,{top:956,bottom:986}),888)
+  assert.equal(position(942,32,0,{top:200,bottom:230}),942)
+  assert.equal(position(10,32,0,{top:15,bottom:35}),10)
+})
