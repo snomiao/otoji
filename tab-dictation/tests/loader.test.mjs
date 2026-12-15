@@ -9,12 +9,13 @@ const base = 'https://mic.example.test/dictation'
 const client = base + '/tab-dictation.user.js'
 const loader = readFileSync(new URL('../loader.js', import.meta.url), 'utf8')
   .replaceAll('__TAB_DICTATION_BASE__', base)
+const QUIET = 'tab-dictation.quiet.v1'
 const LIVE = 'tab-dictation.live.v1', REV = 'tab-dictation.hmr.v1'
 const now = 1700000000000
 const live = {key:'a'.repeat(48), at:now}
 const next = () => new Promise(resolve => setImmediate(resolve))
 
-function fixture({url = 'https://editor.example.test/', state = live, focused = true,
+function fixture({url = 'https://editor.example.test/', state = null, focused = true,
   hidden = false, dev = true, browser = false} = {}) {
   const window = new EventTarget(), document = new EventTarget()
   document.documentElement = {dataset:{dev:String(dev), browser:String(browser)}}
@@ -23,7 +24,7 @@ function fixture({url = 'https://editor.example.test/', state = live, focused = 
   document.draft = {text:'original', start:0, end:0}
   const log = [], warnings = [], requests = [], sockets = []
   const values = new Map([[LIVE,state]]), listeners = new Map(), timers = new Map(), menus = new Map()
-  let id = 0
+  let id = 0, clock=now
   function set(key, value, remote = true) {
     const old = values.get(key)
     values.set(key, value)
@@ -57,7 +58,7 @@ function fixture({url = 'https://editor.example.test/', state = live, focused = 
   }
   const context = {
     window, document, location:new URL(url), WebSocket, Event, CustomEvent, AbortController, URL,
-    Date:{now:() => now}, queueMicrotask, console:{warn:message => warnings.push(message)},
+    Date:{now:() => clock}, queueMicrotask, console:{warn:message => warnings.push(message)},
     record:message => log.push(message),
     GM_getValue:(key, fallback) => values.has(key) ? values.get(key) : fallback,
     GM_setValue:(key,value) => set(key,value,false),
@@ -81,6 +82,7 @@ function fixture({url = 'https://editor.example.test/', state = live, focused = 
     change(revision, files) {
       document.dispatchEvent(new CustomEvent('tab-dictation:update', {detail:JSON.stringify({revision, files})}))
     },
+    advance(ms){clock+=ms},
     fire(delay) {
       for (const [id, item] of [...timers]) if (item.delay === delay) {
         timers.delete(id)
@@ -122,13 +124,12 @@ function probe(h) {
   h.fire(50)
 }
 
-test('ordinary pages require live, fresh, visible and focused state, including at response time', () => {
+test('idle editors load only in foreground; visibility and focus are rechecked before mounting', () => {
   const h = fixture({state:null, focused:false, hidden:true})
   h.set(LIVE,{...live, at:now - 15001})
   h.focus(true)
-  h.visibility(true)
   assert.equal(h.requests.length, 0)
-  h.set(LIVE,live)
+  h.visibility(true)
   assert.equal(h.scripts().length, 1)
   const request = h.scripts()[0]
   assert.equal(request.options.url, client)
@@ -136,19 +137,109 @@ test('ordinary pages require live, fresh, visible and focused state, including a
   assert.equal(request.options.nocache, true)
   assert.equal(request.options.method, 'GET')
   h.visibility(false)
-  request.finish(program('hidden'))
-  h.visibility(true)
+  request.finish(program('idle'))
   h.focus(false)
-  h.scripts()[1].finish(program('unfocused'))
+  h.visibility(true)
+  h.set(LIVE,null)
+  assert.deepEqual(h.log,[])
   h.focus(true)
-  h.set(LIVE, null)
-  h.scripts()[2].finish(program('revoked'))
-  h.set(LIVE, live)
-  h.scripts()[3].finish(program('active'))
-  assert.deepEqual(h.log, ['mounted active'])
+  assert.deepEqual(h.log,['mounted idle'])
+  h.set(LIVE,live)
+  h.set(LIVE,null)
+  assert.deepEqual(h.log,['mounted idle'])
+  assert.equal(h.scripts().length,1)
+  assert.equal(h.sockets.length,0)
+})
+
+test('speech and stale or mismatched quiet markers defer only replacements and coalesce revisions',()=>{
+  for(const url of [base+'/', 'https://editor.example.test/']){
+    const h=fixture({state:live,url})
+    h.scripts()[0].finish(program('active'))
+    h.set(REV,'21')
+    h.set(REV,'22')
+    const ok={...live,quiet:true}
+    for(const marker of [null,live,{...ok,quiet:false},{...ok,quiet:1},{...ok,key:'different'},
+      {...ok,at:now-5500},{...ok,at:now+1},{...ok,at:String(now)}])h.set(QUIET,marker)
+    assert.equal(h.scripts().length,1)
+    assert.deepEqual(h.log,['mounted active'])
+    h.set(QUIET,{...ok,at:now-5499})
+    assert.equal(h.scripts().length,2)
+    h.set(QUIET,{...ok,quiet:false})
+    h.scripts()[1].finish(program('stale'))
+    h.set(REV,'23')
+    assert.deepEqual(h.log,['mounted active'])
+    h.set(QUIET,ok)
+    assert.equal(h.scripts().length,3)
+    const owner={...live,key:'b'.repeat(48)}
+    h.set(LIVE,owner)
+    h.scripts()[2].finish(program('latest'))
+    assert.deepEqual(h.log,['mounted active'])
+    assert.equal(h.side()[0].aborted,false)
+    h.set(QUIET,{...owner,quiet:true})
+    assert.deepEqual(h.log,['mounted active','disposed active','mounted latest'])
+    assert.equal(h.scripts().length,3)
+    assert.equal(h.side()[0].aborted,true)
+  }
+})
+
+test('stop or heartbeat expiry unblocks pending updates even without a quiet event',()=>{
+  for(const stop of [true,false]){
+    const h=fixture({state:live})
+    h.scripts()[0].finish(program('old'))
+    h.set(REV,'9')
+    assert.equal(h.scripts().length,1)
+    if(stop)h.set(LIVE,null)
+    else {h.advance(15001);h.fire(15001)}
+    assert.equal(h.scripts().length,2)
+    h.scripts()[1].finish(program('new'))
+    assert.deepEqual(h.log,['mounted old','disposed old','mounted new'])
+  }
+})
+
+test('hidden tabs retain bindings and skip a staged revision superseded while frozen',()=>{
+  const h=fixture()
+  h.scripts()[0].finish(program('bound'))
+  h.set(REV,'1')
+  h.focus(false)
+  h.scripts()[1].finish(program('staged'))
+  h.visibility(false)
+  h.values.set(REV,'2')
+  h.window.dispatchEvent(new Event('pageshow'))
+  probe(h)
+  assert.deepEqual(h.log,['mounted bound','listener bound','event bound','timer bound'])
+  assert.equal(h.scripts().length,2)
   h.focus(true)
-  assert.equal(h.scripts().length, 4)
-  assert.equal(h.sockets.length, 0)
+  h.visibility(true)
+  assert.equal(h.scripts().length,3)
+  h.scripts()[2].finish(program('latest'))
+  assert.deepEqual(h.log.slice(-2),['disposed bound','mounted latest'])
+})
+
+test('late callbacks from timed-out requests cannot replace a retry of the same revision',()=>{
+  const h=fixture()
+  const first=h.scripts()[0]
+  first.timeout()
+  h.focus(true)
+  first.finish(program('stale'))
+  first.options.onerror()
+  assert.deepEqual(h.log,[])
+  h.scripts()[1].finish(program('ok'))
+  assert.deepEqual(h.log,['mounted ok'])
+  assert.equal(h.warnings.length,1)
+})
+
+test('badge updates are bridged monotonically and older events cannot downgrade shared state',()=>{
+  const h=fixture({url:base+'/'})
+  h.scripts()[0].finish(program('hub'))
+  for(const [i,file] of ['badge-panel.js','badge-data.js'].entries()){
+    h.change(String(10+i),[file])
+    assert.equal(h.values.get(REV),i?'10':undefined)
+    h.scripts().at(-1).finish(program(file))
+    assert.equal(h.values.get(REV),String(10+i))
+  }
+  h.change('5',['client.user.js'])
+  assert.equal(h.values.get(REV),'11')
+  assert.equal(h.scripts().length,3)
 })
 
 test('a new revision disposes old manager resources and restores draft text and selection', () => {
@@ -167,7 +258,7 @@ test('a new revision disposes old manager resources and restores draft text and 
   assert.equal(h.document.draft.end, 9)
   assert.notEqual(h.document.draft, draft)
   assert.equal(h.timers.size, 1)
-  assert.equal(h.listeners.size, 3)
+  assert.equal(h.listeners.size, 4)
   assert.equal(h.menus.size, 2)
   assert.equal([...h.menus.values()].at(-1).name, 'b')
   old.finish('stale')
@@ -181,10 +272,9 @@ test('a new revision disposes old manager resources and restores draft text and 
   h.visibility(false)
   h.set(REV, '102')
   assert.equal(h.side()[1].aborted, false)
-  assert.equal(h.log.at(-2), 'timeout b')
-  assert.equal(h.log.at(-1), 'disposed b')
-  assert.equal(h.listeners.size, 2)
-  assert.equal(h.menus.size, 1)
+  assert.equal(h.log.at(-1), 'timeout b')
+  assert.equal(h.listeners.size, 4)
+  assert.equal(h.menus.size, 2)
   assert.equal(h.scripts().length, 2)
   h.visibility(true)
   assert.equal(h.scripts().length, 3)
@@ -258,7 +348,7 @@ test('only the exact trusted hub bridges dev events, and only relevant filenames
     h.change('1234', ['client.user.js'])
     assert.equal(h.sockets.length, 0)
     assert.equal(h.values.has(REV), false)
-    assert.equal(h.scripts().length, 0)
+    assert.equal(h.scripts().length, 1)
   }
   const h = fixture({url:base + '/', state:null, focused:false, hidden:true, browser:true})
   assert.equal(h.document.documentElement.dataset.tabDictationDev, '1')
@@ -269,6 +359,8 @@ test('only the exact trusted hub bridges dev events, and only relevant filenames
   h.change('6', 'client.user.js')
   assert.equal(h.values.has(REV), false)
   h.change('7', ['browser/relay.js'])
+  assert.equal(h.values.has(REV),false)
+  h.scripts()[1].finish(program('web-next'))
   assert.equal(h.values.get(REV), '7')
   assert.equal(h.scripts().length, 2)
   assert.ok(h.scripts().every(request => request.options.url === client))
@@ -291,6 +383,8 @@ test('native hub ignores legacy personal terms, forwards only revisions, and ign
   assert.deepEqual(terms, [])
   h.scripts()[0].finish(program('hub'))
   socket.receive({revision:'1234', files:['common-words.bloom'], personal:['ExampleTerm']})
+  assert.equal(h.values.has(REV),false)
+  h.scripts()[1].finish(program('hub-next'))
   assert.equal(h.values.get(REV), '1234')
   assert.equal(h.scripts().length, 2)
   assert.equal(terms.length, 0)
@@ -307,4 +401,76 @@ test('native hub ignores legacy personal terms, forwards only revisions, and ign
   h.fire(2500)
   assert.equal(h.sockets.length, 3)
   h.window.dispatchEvent(new Event('pagehide'))
+})
+
+test('a synchronous quiet notification during installation cannot start a second installer',()=>{
+  const h=fixture({url:base+'/',state:live})
+  h.scripts()[0].finish(program('hub',"GM_setValue('tab-dictation.quiet.v1',{...GM_getValue('tab-dictation.live.v1'),quiet:true})"))
+  assert.equal(h.scripts().length,1)
+  h.change('20',['loader.js'])
+  h.scripts()[1].finish(program('changed',"GM_setValue('tab-dictation.quiet.v1',null)"))
+  assert.equal(h.scripts().length,2)
+  assert.deepEqual(h.log,['mounted hub','disposed hub','mounted changed'])
+})
+
+test('a newer initial socket snapshot supersedes an in-flight initial client',()=>{
+  const h=fixture({url:base+'/'})
+  h.sockets[0].receive({initial:true,revision:'103',files:['client.user.js']})
+  h.scripts()[0].finish(program('obsolete'))
+  assert.equal(h.scripts().length,2)
+  h.scripts()[1].finish(program('latest'))
+  assert.deepEqual(h.log,['mounted latest'])
+})
+
+test('publish only after delivery guards and microphone owner both permit a swap', () => {
+  const h=fixture({url:base+'/',browser:true,state:live})
+  const updates=[]
+  h.document.addEventListener('tab-dictation:client-updated',e=>updates.push(e.detail))
+  h.document.routeBusy=true
+  h.document.editorBusy=true
+  h.set(QUIET,{...live,quiet:true})
+  h.scripts()[0].finish(program('a',`
+    __tdHot.guard(()=>!document.routeBusy)
+    __tdHot.guard(()=>{if(document.editorBusy)throw Error('pending');return true})
+  `))
+  h.change('401',['client.user.js'])
+  h.scripts()[1].finish(program('b'))
+  assert.deepEqual(h.log,['mounted a'])
+  assert.equal(h.values.has(REV),false)
+  h.document.routeBusy=false
+  h.fire(250)
+  assert.equal(h.values.has(REV),false)
+  h.set(QUIET,{...live,quiet:false})
+  h.document.editorBusy=false
+  h.fire(250)
+  assert.equal(h.values.has(REV),false)
+  assert.deepEqual(updates,[])
+  h.set(QUIET,{...live,quiet:true})
+  assert.deepEqual(h.log,['mounted a','disposed a','mounted b'])
+  assert.equal(h.values.get(REV),'401')
+  assert.deepEqual(updates,['401'])
+})
+
+test('only the latest guarded revision is published when an idle editor becomes safe',()=>{
+  const h=fixture({url:base+'/'})
+  h.document.busy=true
+  h.scripts()[0].finish(program('original','__tdHot.guard(()=>!document.busy)'))
+  for(const rev of ['61','62']){
+    h.change(rev,['wake-client.js'])
+    h.scripts().at(-1).finish(program(rev))
+    assert.equal(h.values.has(REV),false)
+  }
+  h.document.busy=false
+  h.fire(250)
+  assert.deepEqual(h.log,['mounted original','disposed original','mounted 62'])
+  assert.equal(h.values.get(REV),'62')
+})
+
+test('a failed hub candidate never advertises a revision to destination tabs', () => {
+  const h=fixture({url:base+'/',browser:true})
+  h.scripts()[0].finish(program('a'))
+  h.change('402',['client.user.js'])
+  h.scripts()[1].finish(program('b','throw Error("bad mount")'))
+  assert.deepEqual(h.log,['mounted a','disposed a','mounted b','disposed b','mounted a'])
+  assert.equal(h.values.has(REV),false)
 })

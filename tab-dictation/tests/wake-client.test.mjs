@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,matchSound=soundsAlike}={}) {
+function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
   let i = 0, live = {wake:true,wakeSend,key:idle?'':'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -27,6 +27,8 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
     const el = {isConnected:true,tagName:'TEXTAREA',matches:()=>false,closest:()=>null,
       getAttribute:()=>null,value:'draft'}
     const slice = {id:'target',group:{el}}
+    const data={}, release=[]
+    let signal, guards, disposals
     const context = {
       document:doc,location,clearTimeout,CustomEvent,window:win,
       setTimeout(fn,ms) {
@@ -37,6 +39,7 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
       GM_addValueChangeListener(k,fn) {
         if (!listeners.has(k)) listeners.set(k,[])
         listeners.get(k).push(fn)
+        if(hotSwap)release.push(()=>listeners.set(k,listeners.get(k).filter(callback=>callback!==fn)))
       },
       GM_setValue(k,v) { sent.push(JSON.stringify(v)); store.set(k,v); for (const fn of listeners.get(k)||[]) fn(k,null,v) },
       GM_getValue:k=>k==='tab-dictation.live.v1'?live:store.get(k),
@@ -57,20 +60,35 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
       ui.find=id=>doc.documentElement.children.filter(node=>node.isConnected)
         .flatMap(node=>node.shadow.children.flatMap(child=>[child,...child.children])).find(child=>child.id===id)
     }
-    const sync = runInNewContext(source+'\ninstallWake',context)({
+    const install=runInNewContext(source+'\ninstallWake',context)
+    function mount(){
+      signal=new AbortController(); guards=[]; disposals=[]
+      const sync=install({
+      hot:hotSwap?{data,signal:signal.signal,guard:fn=>guards.push(fn),dispose:fn=>disposals.push(fn)}:undefined,
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
       idleNames:idle ? ()=>idle : undefined,idleEligible:el=>el.isConnected,
       activateMic:()=>ui.activations++,
-      local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
       pageId:()=>tabId+'page',deepFocus:()=>el,eligible:()=>true,privateEditor:e=>e.private,
       value:e=>{if(idle)ui.reads++;return e.value},insert(e,text){e.value+=text; return true}
     })
-    sync()
-    return {ui,doc,location,el,slice,sync,win}
+      sync()
+      return sync
+    }
+    const target={ui,doc,location,el,slice,win,sync:mount(),
+      canSwap:()=>guards.every(check=>check()),
+      remount(){
+        assert.equal(this.canSwap(),true)
+        signal.abort()
+        for(const dispose of disposals)dispose(data)
+        for(const unsubscribe of release.splice(0))unsubscribe()
+        this.sync=mount()
+      }}
+    return target
   }
   const hub=make(true,'hub'), first=make(false,'first'), second=make(false,'second')
   const log = (sentences,overrides={})=>hub.doc.dispatchEvent(new CustomEvent('tab-dictation:wake-log',
@@ -102,6 +120,30 @@ test('cross-tab wake phrases consume finalized sentences once, without plaintext
   await sleep(5)
   assert.equal(first.el.value,'draft今天下午。一起讨论第二句')
   assert.equal(hub.ui.bindings.textContent,'暂无绑定')
+})
+
+test('hot swaps wait for a named sentence, preserve its binding and never replay a send',async()=>{
+  const {log,hub,first}=fixture({hotSwap:true,wakeSend:true})
+  first.el.value=''
+  const sent=[]
+  first.ui.button={click(){sent.push(first.el.value);first.el.value=''}}
+  hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+  const lines=['小音小音绑定唤醒词小林立即执行','小林，第一条。','立即发送']
+  log(lines,{finalized:2})
+  await sleep(15)
+  assert.equal(hub.canSwap(),false)
+  assert.deepEqual(sent,[])
+  log(lines)
+  await sleep(15)
+  assert.equal(hub.canSwap(),true)
+  assert.deepEqual(sent,['第一条。'])
+  hub.remount()
+  first.remount()
+  assert.equal(hub.ui.bindings.textContent,'小林')
+  log(lines)
+  log(['小林，下一条，立即发送'],{start:2})
+  await sleep(15)
+  assert.deepEqual(sent,['第一条。','下一条'])
 })
 
 test('changed route, changed text, protected field, terminal and session stop prevent writes',async()=>{

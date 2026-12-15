@@ -8,7 +8,8 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
-  let sequence = Promise.resolve(), queued = 0, streaming, previewVersion=0
+  let sequence = Promise.resolve(), queued = 0, streaming, previewVersion=0, receiving=0
+  let resume=hot?.data?.wakeRoutes
   let cue, frame, firstCall, answer, managing, reporting = false
   const option = name => document.getElementById?.(name)?.checked
   const commandsOn = () => option('command-input') !== false
@@ -186,7 +187,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
   // Inactive labels stay in this document. They have no session handle,
   // editor snapshot, or authority to write. Promotion requires the ordinary
   // encrypted bind and the owner's conflict and vocabulary checks.
-  const idleFields=new Map(), preferred=new WeakMap()
+  const idleFields=new Map(), preferred=hot?.data?.preferredNames || new WeakMap()
   const idleSettings=()=>!local && !disposed && !hot?.signal.aborted && !key && !session() && idleNames?.()
   function idleSafe(el){
     return safe(el) && !(el.isContentEditable && el.parentElement?.isContentEditable) &&
@@ -263,7 +264,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       if(automatic()) void Promise.resolve().then(discover)
       return
     }
-    if(local && key && !next && bindings.size && owner()===session())tone('disconnect')
+    if(local && !disposed && key && !next && bindings.size && owner()===session())tone('disconnect')
     if(!local && idleNames && !disposed){
       idleDirty=true
       // Opening the real microphone replaces a temporary typed session.
@@ -273,8 +274,28 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
         if(automatic && hint && idleSafe(el))idleFields.set(el,{el,...hint,idle:true})
       }
     }
-    reset()
+    const carry=next && resume?.key===next && resume.page===pageId() && resume.href===location.href ? resume : null
+    if(next)resume=null
+    reset(!!carry)
     key = next
+    if(carry){
+      for(const [name,dest] of carry.bindings)bindings.set(name,dest)
+      for(const [ref,dest] of carry.fields){
+        if(!unchanged(dest) || value(dest.el)!==dest.previous)continue
+        fields.set(ref,{...dest})
+        assigned.add(dest.el)
+      }
+      for(const [token,count] of carry.seen)seen.set(token,count)
+      for(const ticket of carry.received)received.add(ticket)
+      version=carry.version
+      draw()
+      refreshNames()
+      if(!local) {
+        // Let the owner drop handles whose editor changed during the swap.
+        const lost=[...carry.fields.keys()].filter(ref=>!fields.has(ref))
+        if(lost.length)GM_setValue(revokeBus,{refs:lost,at:now()})
+      }
+    }
     if(!local && !key && idleNames)syncIdle()
     else if(!automatic() && idleFields.size){idleFields.clear();badges?.refresh()}
     if(automatic()) void Promise.resolve().then(discover)
@@ -293,10 +314,12 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     const receive = async (_name,_old,box) => {
       const n = epoch
       if (!box || !valid(n)) return
+      receiving++
       try {
         const msg = await openBox(await keyFor(key),channel,box)
-        if (valid(n) && Math.abs(now()-msg.at) < 5000) handle(msg,n)
+        if (valid(n) && Math.abs(now()-msg.at) < 5000) await handle(msg,n)
       } catch { /* unrelated ciphertext or expired session */ }
+      finally { receiving-- }
     }
     const token = GM_addValueChangeListener(channel,receive)
     if (replay) void receive(channel,null,GM_getValue(channel,null))
@@ -789,7 +812,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       if (received.size > 256) received.delete(received.values().next().value)
       let ok = false
       try { ok = msg.action === 'script' ? await runPage(msg,n) : await apply(msg,n) } catch { /* instructions never retry a write */ }
-      if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
+      if (msg.action !== 'forget') await publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
     let discoveryTimer
     const canDiscover=()=>automatic() || idleSettings()?.autoNames
@@ -1457,7 +1480,21 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       status('已清除全部唤醒词')
     },true)
   }
-  hot?.dispose(()=>{ disposed = true; sync() })
+  const busyForSwap=()=>!!(receiving || queued || pending || managing || writing || frame || streaming ||
+    (firstCall && now()-firstCall.at<=12000) || (composing && now()-composing.at<=30000) ||
+    [...fields.values()].some(dest=>dest.clicked || dest.draft))
+  hot?.guard?.(()=>!busyForSwap())
+  hot?.dispose(data=>{
+    if(data && !hot.production) {
+      // Transfer only document-local handles and replay cursors, never
+      // an open command or an unconfirmed write into the next instance.
+      data.preferredNames=preferred
+      data.wakeRoutes=key && !busyForSwap() ? {key,page:pageId(),href:location.href,
+        fields:new Map(fields),bindings:new Map(bindings),seen:new Map(seen),received:new Set(received),version} : null
+    }
+    disposed = true
+    sync()
+  })
   return sync
 }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.40
+// @version      1.19.41
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -111,7 +111,7 @@
   let ordinary = false, wakeMode = false, syncWake, focusTime = true
   let transform = null
   let sendDelay = 1500, cancelledFocus
-  let sendMode = '', level = 1, autoSend = false, micOwner = '', syncReading
+  let sendMode = '', level = 1, autoSend = false, micOwner = local ? hot?.data.micOwner || '' : '', syncReading
   let autoInput = true, inputSince = 0
   // Re-read the shared switch at each delivery boundary. A suspended tab
   // can miss both edges of the switch and resume with its old editor intact.
@@ -643,6 +643,17 @@
 
   if (local) {
     const noteOwner = handoff()
+    if(hot && !hot.production){
+      // A quiet lease is valid only for this manager's current owner.
+      // No waveform, recognition or page context is shared with the loader.
+      on(document,'tab-dictation:quiet',event=>{
+        let status
+        try{status=JSON.parse(event.detail)}catch{return}
+        if(!micOwner || status?.key!==micOwner || typeof status.quiet!=='boolean' ||
+           GM_getValue(STATE,null)?.key!==micOwner)return
+        GM_setValue('tab-dictation.quiet.v1',{key:micOwner,at:now(),quiet:status.quiet})
+      })
+    }
     GM_addValueChangeListener(RESUME_GATE,(_name,_old,item)=>{
       if (!item || !session || session!==micOwner || hot?.signal.aborted || validUntil<now() ||
           item.tag!==session.slice(0,12) || !Number.isFinite(item.at) || Math.abs(now()-item.at)>2000 ||
@@ -677,7 +688,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.40'
+      document.documentElement.dataset.tabDictationVersion = '1.19.41'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -2852,7 +2863,8 @@ SOFTWARE.
     finally { l.reading = false }
   }
 
-  const ownedDrafts = new WeakMap()
+  const ownedDrafts = hot?.data.ownedDrafts || new WeakMap()
+  hot?.dispose(data=>{ if (!hot.production) data.ownedDrafts=ownedDrafts })
   var filterVoice
   function quietVoice(text) {
     if (!text || filterVoice===false) return text
@@ -3109,6 +3121,7 @@ SOFTWARE.
   function transcriptUpdate(slice,response) {
     const seen = slice.seen ?? slice.version
     if (response.version < seen) return
+    slice.hotPending=!!(response.speech || response.refining)
     const previous = slice.transcript
     if (response.version > seen && typeof response.text === 'string') {
       slice.seen = response.version
@@ -3120,6 +3133,7 @@ SOFTWARE.
     const end = Number.isSafeInteger(response.finalLength) ? response.finalLength :
       response.done || (response.speech === false && response.refining === false) ? text.length : 0
     if (end < 0 || end > text.length) return
+    slice.hotPending ||= end < text.length && !response.done && !response.closed
     const g = slice.group
     // Speculative punctuation may update only an ordinary owned draft.
     const boundary = !slice.until && !wakeMode && !g.lock && !g.terminal && response.version > seen
@@ -3395,6 +3409,9 @@ SOFTWARE.
   on(window, 'pagehide', selectionBadge)
   on(document, 'focusin', selectionBadge, true)
   on(window, 'focus', () => queueMicrotask(selectionBadge))
+  hot?.guard?.(()=>!rendering && !composing && !active?.group.lock && !active?.hotPending &&
+    ![...intervals.values()].some(slice=>!slice.done && slice.hotPending) &&
+    !liveState()?.typed)
   hot?.dispose(data => {
     data.blocked = blocked
     data.tabId = tabId
@@ -3479,7 +3496,9 @@ SOFTWARE.
     clearTimeout(typedTimer)
     if(typedOwner && GM_getValue(TYPED,null)?.key===typedOwner)GM_deleteValue(TYPED)
     typedOwner=''
-    syncWake?.()
+    // The wake client snapshots its live routes during its own disposal.
+    // Closing this optional surface must not erase them first.
+    if(!hot?.signal.aborted)syncWake?.()
   }
   if(local){
     const control=name=>document.getElementById(name)
@@ -3565,9 +3584,14 @@ SOFTWARE.
           Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
         }
         draft.expected=next
-        if(active?.group.el===el)active.group.expected=next
+        const group=active?.group.el===el ? active.group : null
+        if(group)group.expected=next
         el.dispatchEvent(new InputEvent('input',props))
         if(!valid())return false
+        // A native setter may move the focused cursor. Capture its owned
+        // selection so the delayed selectionchange isn't mistaken for an
+        // edit that cancels the still-streaming spoken command.
+        if(group && active?.group===group)group.points=selection(el)
       }
       if(!final)previews.set(el,draft)
       else if(text){
