@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.31
+// @version      1.19.32
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -675,7 +675,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.31'
+      document.documentElement.dataset.tabDictationVersion = '1.19.32'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -893,10 +893,10 @@
     return !!l && !l.focusOnly && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
   }
 
-  function eligible(el, routed = false, late = false) {
+  function eligible(el, routed = false, late = false, visualOnly = false) {
     if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
-      || suspended || blocked || composing || !session || validUntil < now()
-      || (el === editing && now() < resumeAt)) return false
+      || suspended || blocked || !session || validUntil < now()
+      || (!visualOnly && (composing || (el === editing && now() < resumeAt)))) return false
     if (el.tagName === 'INPUT') {
       if (!['text', 'search', 'url', 'email', 'tel'].includes(el.type)) return false
     } else if (el.tagName !== 'TEXTAREA' && !el.isContentEditable) return false
@@ -1725,7 +1725,13 @@ SOFTWARE.
     return !!el && !el.matches('iframe,frame,object,embed,input,textarea,[role="textbox"]') &&
       !el.isContentEditable && !privateEditor(el) && !suppression(el)
   }
+  function keepEditingBadge() {
+    const el=debug?.held
+    return !!el && el===deepFocus() && samePage() && inputAllowed() && !currentLock() &&
+      eligible(el,false,false,true)
+  }
   function selectionBadge() {
+    if (debug?.held && !keepEditingBadge()) showBadge(false)
     const idle=floatingPage()
     if(!idle)idleSince=0
     else if(!idleSince)idleSince=now()
@@ -1968,7 +1974,12 @@ SOFTWARE.
     return () => { if (size) size.disconnect(); lifetime.abort() }
   }
 
-  function showBadge(visible, selectionOnly = false) {
+  function showBadge(visible, selectionOnly = false, released = null) {
+    if (!visible && released && debug?.held===released && keepEditingBadge()) {
+      monitorWords(null)
+      streamToast('')
+      return
+    }
     if (!visible) {
       monitorWords(null)
       clearTimeout(debug?.dismiss)
@@ -1979,6 +1990,12 @@ SOFTWARE.
       return
     }
     if (debug?.selectionOnly && !selectionOnly) showBadge(false)
+    if (badge?.isConnected && debug?.held && active && !active.mode) {
+      debug.held=null
+      monitorWords(active)
+      debug.refreshCaption()
+      refreshDebug(active)
+    }
     if (badge?.isConnected || !document.documentElement) return
     const host = badge = document.createElement('div')
     host.style.cssText = 'all:initial!important;position:fixed!important;width:max-content!important;z-index:2147483646!important;display:block!important'
@@ -2133,6 +2150,7 @@ SOFTWARE.
     tag.firstChild.replaceWith(caption)
     let sleeping=false
     function refreshCaption() {
+      if(debug?.held && !sleeping)return
       let text=listening
       if (sleeping) text=selectionOnly?'🌙 OTOJI':'🌙 休眠中'
       else if (!selectionOnly && wakeMode && active && !active.mode && !active.until &&
@@ -2933,7 +2951,7 @@ SOFTWARE.
       discard = true
     }
     active = null
-    showBadge(false)
+    showBadge(false,false,slice.group.el)
     clearTimeout(slice.timer)
     slice.until = now()
     if(slice.classified)setTimeout(()=>intervals.delete(slice.id),30000)
@@ -3191,6 +3209,10 @@ SOFTWARE.
     if (!el || (event && !event.composedPath().includes(el))) return
     const group = fields.get(el)
     if (group?.lock?.clicked && event && !event.isTrusted && value(el) === '') return
+    // Retire the editor receipt immediately, but keep the visual anchor
+    // across the typing guard and IME composition in this same field.
+    if (group && active?.group===group && !group.lock && debug && !debug.selectionOnly)
+      debug.held=el
     if (group) invalidate(group)
     if (event) {
       // Discard the audio tail of the utterance the user just edited. Hold
