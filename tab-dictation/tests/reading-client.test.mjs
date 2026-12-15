@@ -274,3 +274,29 @@ test('automatic replies require a receipt and matching new bubbles, then skip se
   await until(()=>!page.sync.monitoring())
   assert.equal(page.sync.beforeSend('Ignored'),undefined)
 })
+
+test('a reply inserted before the send receipt is read once, without reading the existing tail',async()=>{
+  const {key,tab}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const feed=element()
+  feed.querySelector=()=>null
+  const row=text=>Object.assign(element(text),{parentElement:feed,localName:'div',textContent:text,
+    childElementCount:0,closest(selector){return selector.startsWith('[role="log"]') ? feed : null}})
+  const sent=row('New voice message')
+  const old=row('Existing content below the new row')
+  const fast=row('Fast assistant reply')
+  sent.nextElementSibling=old
+  old.nextElementSibling=fast
+
+  hub.configure([],true,true)
+  let confirm
+  await until(()=>{confirm=page.sync.beforeSend('New voice message');return !!confirm})
+  page.mutate([{addedNodes:[sent]}])
+  page.mutate([{addedNodes:[fast]}])
+  assert.equal(hub.messages.length,0)
+  confirm()
+  await until(()=>hub.messages.length===1)
+  page.mutate()
+  page.scans.shift()()
+  assert.deepEqual(hub.messages.map(m=>m.text),['Fast assistant reply'])
+})
