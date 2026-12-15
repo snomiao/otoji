@@ -18,7 +18,10 @@
     if(!check || !select || !rule)return
     const threshold=$('second-threshold'),root=$('second-pass')
     const store='otoji.second.v1'
-    let dedicated,api,session=new AbortController(),pending=0
+    let dedicated,api,session=new AbortController(),pending=0,decoding=0
+    function phase(failed=false){
+      select.dataset.phase=decoding?'running':pending?'loading':failed?'error':'idle'
+    }
     const frames=[],targets=new Map()
     const on=(node,type,fn)=>node.addEventListener(type,fn,{signal})
     try{
@@ -44,7 +47,8 @@
       if(select.value==='byok')check.checked=false
       api=null
       caption()
-      pending=0
+      pending=decoding=0
+      phase()
       delete root.dataset.busy
     }
     function change(){
@@ -121,20 +125,32 @@
       const pcm=new Int16Array(span.length*320)
       span.forEach((f,i)=>pcm.set(f.pcm,i*320))
       pending++
+      phase()
       root.dataset.busy='true'
       status.textContent=why+' · '+(api?.model||select.selectedOptions[0].textContent)
       row.task=(async()=>{
+        let running=false,failed=false
+        function onDecode(){
+          if(token.aborted || running)return
+          running=true
+          decoding++
+          phase()
+        }
         try{
-          const result=await run(mode,pcm,AbortSignal.any([token,AbortSignal.timeout(16000)]),api)
+          const result=await run(mode,pcm,AbortSignal.any([token,AbortSignal.timeout(16000)]),api,onDecode)
           if(token.aborted)return
           const text=result?.text?.trim()
           if(!text || text.length>Math.min(480,row.raw.length*3+24) || /[\r\n]/u.test(text))throw Error()
           status.textContent=why+' · '+text
           return text
-        }catch{if(!token.aborted)status.textContent=why+' · 精听不可用，保留原文。'}
+        }catch{failed=true;if(!token.aborted)status.textContent=why+' · 精听不可用，保留原文。'}
         finally{
           pcm.fill(0)
-          if(!token.aborted && !--pending)delete root.dataset.busy
+          if(!token.aborted){
+            if(running)decoding--
+            if(!--pending)delete root.dataset.busy
+            phase(failed)
+          }
         }
       })()
       return row.task

@@ -25,7 +25,7 @@
     return new Blob([buffer], { type:'audio/wav' })
   }
 
-  async function byok(sample, signal, api) {
+  async function byok(sample, signal, api, onDecode) {
     const { endpoint, token, model } = api || {}
     let url
     try { url = new URL(endpoint) } catch {}
@@ -40,6 +40,7 @@
     body.append('model', model)
     body.append('file', wave(sample), 'sample.wav')
     try {
+      onDecode?.()
       const response = await fetch(url.href, {
         method:'POST', body, signal, headers:{ Authorization:'Bearer ' + token },
         mode:'cors', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', cache:'no-store',
@@ -116,6 +117,7 @@
     function decode() {
       decoding = true
       const samples = Float32Array.from(sample, value => value / 32768)
+      options.onDecode?.()
       submitted = performance.now()
       worker.postMessage({ type:'decode', id, samples, final:true }, [samples.buffer])
     }
@@ -202,7 +204,7 @@
     const start = performance.now()
     try {
       let result
-      if (mode === 'byok') result = await byok(sample, signal, options.api)
+      if (mode === 'byok') result = await byok(sample, signal, options.api, options.onDecode)
       else if (options.inBrowser || mode.startsWith('browser-'))
         result = await browser(mode.replace(/^browser-/, ''), sample, signal, options, batch)
       else result = await remote(mode, sample, signal)

@@ -1,5 +1,43 @@
 // All endpoints and credentials live inside the page, never in the userscript.
 (() => {
+  const statuses={
+    idle:['待机','M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0 M8 12h8'],
+    disabled:['已关闭','M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0 M6 6l12 12'],
+    pending:['等待检查','M6 3h12v3l-5 6 5 6v3H6v-3l5-6-5-6z'],
+    download:['未下载','M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5'],
+    downloading:['正在下载','M7 3l5 5 5-5 M7 10l5 5 5-5 M3 20h10 M18 20h2'],
+    saved:['已下载 · 未加载','M4 3h12l5 5v13H3V3z M7 3v6h9V3 M7 21v-8h10v8'],
+    loading:['正在载入内存','M12 2v10 M8 8l4 4 4-4 M3 15h18v5H3z M7 20v2 M12 20v2 M17 20v2'],
+    ready:['已加载','M5 5h14v14H5z M9 9h6v6H9z M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3'],
+    cloud:['远端服务已就绪','M6 19a5 5 0 0 1-1-10 7 7 0 0 1 14 1 4.5 4.5 0 0 1-1 9z M9 12l2 2 4-4'],
+    disconnected:['未连接','M3 3l18 18 M8 8l-4 4 8 8 4-4 M14 6l4-4 M18 10l4-4 M12 4l8 8 M8 16l-6 6'],
+    running:['运行中','M12 2a10 10 0 1 1-10 10'],
+    error:['不可用','M12 3v11 M12 19v1'],
+    clock:['休眠规则','M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0 M12 6v6l4 2'],
+    edit:['编辑','M3 21l1-5L17 3l4 4L8 20z M14 6l4 4'],
+    context:['上下文','M4 3h16v18H4z M8 8h8 M8 12h8 M8 16h4'],
+    tag:['名称','M3 3h9l10 10-9 9L3 12z M8 8h.1'],
+    speaker:['朗读','M3 9h4l5-5v16l-5-5H3z M16 9q3 3 0 6 M19 5q6 7 0 14']
+  }
+  function statusIcon(slot,state,title){
+    if(!Object.hasOwn(statuses,state))state='idle'
+    const [caption,d]=statuses[state]
+    const label=title||caption
+    slot.classList?.add('model-icon')
+    if(slot.dataset.state===state && slot.title===label && slot.firstChild)return
+    slot.dataset.state=state
+    slot.title=label
+    slot.setAttribute('role','img')
+    slot.setAttribute('aria-label',label)
+    slot.removeAttribute('aria-hidden')
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+    svg.setAttribute('viewBox','0 0 24 24')
+    svg.setAttribute('aria-hidden','true')
+    const path=document.createElementNS(svg.namespaceURI,'path')
+    path.setAttribute('d',d)
+    svg.append(path)
+    slot.replaceChildren(svg)
+  }
   const $=id=>document.getElementById(id)
   const browser=document.documentElement.dataset.browser==='true'
   const loopback=host=>host==='localhost'||host==='[::1]'||/^127(?:\.\d{1,3}){3}$/.test(host)
@@ -185,21 +223,18 @@
       const active=live && (live.label || (live.id!=='auto' && modelName(live.id)))
       const caption=active || (names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭'))
       if(button.textContent!==caption)button.textContent=caption
-      if(live && live.state!=='reported'){
-        const label={running:'运行中',loading:'准备中',ready:'已就绪'}[live.state]
-        if(indicator.parentElement!==button)button.prepend(indicator)
-        icon(indicator,live.state==='ready'?'ready':'running',label)
-        button.title=caption+' · '+label+' · '+names.join('、')
-      }else{
-        if(indicator.parentElement===button)indicator.remove()
-        button.removeAttribute?.('aria-description')
-        button.title=live?.state==='reported'?caption:names.join('、')||caption
-      }
+      const id=live?.id || (values.length===1?values[0]:null)
+      const base=id && [...slots.values()].find(item=>item.id===id)
+      const state=displayState(live,base) || (!enabled()?'disabled':base?.state==='running'?'idle':base?.state||'idle')
+      const label=state===base?.state?base.label:statuses[state][0]
+      if(indicator.parentElement!==button)button.prepend(indicator)
+      icon(indicator,state,label)
+      button.title=[caption,indicator.title,names.length>1?names.join('、'):''].filter(Boolean).join(' · ')
       for(const [slot,base] of slots)paintSlot(slot,base)
-      const autoRunning=live?.id==='auto' && ['loading','running'].includes(live.state)
+      const autoRunning=live?.id==='auto' && ['downloading','loading','running'].includes(live.state)
       if(autoRunning && !autoStatus.firstChild)autoStatus.append(make('span','model-icon'),make('span',''))
       if(autoRunning){
-        icon(autoStatus.firstChild,'running',live.state==='loading'?'准备中':'运行中')
+        icon(autoStatus.firstChild,state,label)
         autoStatus.lastChild.textContent=caption
       }else if(autoStatus.firstChild)autoStatus.replaceChildren()
       button.setAttribute('aria-label',title.textContent+' · '+caption)
@@ -234,6 +269,12 @@
     const probes=new WeakMap()
     let revision = 0, timer, poll
     // One fixed slot. Only a positive probe on this exact configuration earns a checkmark.
+    function displayState(live,base){
+      if(!live || !Object.hasOwn(statuses,live.state))return null
+      if(live.state==='loading' && base?.state==='downloading')return 'downloading'
+      if(live.state==='ready' && (cloud(live.id) || (site==='remote' && !live.id?.startsWith('browser'))))return 'cloud'
+      return live.state
+    }
     function icon(slot,state,label) {
       const base=slots.get(slot)
       if(base){
@@ -244,9 +285,9 @@
       drawIcon(slot,state,label)
     }
     function paintSlot(slot,base){
-      const busy=live?.id===base.id && (live.state==='running'||live.state==='loading')
-      if(busy){
-        drawIcon(slot,'running',(live.label||modelName(base.id))+' · '+(live.state==='loading'?'准备中':'运行中'))
+      const state=live?.id===base.id && displayState(live,base)
+      if(state){
+        drawIcon(slot,state,(live.label||modelName(base.id))+' · '+statuses[state][0])
       }else if(base.state)drawIcon(slot,base.state,base.label)
       else if(slot.dataset.state){
         delete slot.dataset.state
@@ -258,35 +299,18 @@
       }
     }
     function drawIcon(slot,state,label) {
-      if(slot.dataset.state===state && slot.title===label)return
-      slot.dataset.state=state
-      slot.title=label
-      slot.setAttribute('role','img')
-      slot.setAttribute('aria-label',label)
-      slot.removeAttribute('aria-hidden')
-      slot.parentElement?.setAttribute('aria-description',label)
-      slot.replaceChildren()
-      const shapes={
-        download:'M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5',
-        saved:'M4 3h12l5 5v13H3V3z M7 3v6h9V3 M7 21v-8h10v8',
-        ready:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12l3 3 7-7',
-        running:'M12 2a10 10 0 1 1-10 10',
-        error:'M12 3v11 M12 19v1'
-      }
-      if(!shapes[state])return
-      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
-      svg.setAttribute('viewBox','0 0 24 24')
-      const path=document.createElementNS(svg.namespaceURI,'path')
-      path.setAttribute('d',shapes[state])
-      svg.append(path)
-      slot.append(svg)
+      statusIcon(slot,state,label)
+      slot.parentElement?.setAttribute('aria-description',slot.title)
     }
     function activity(){
       for(const [id,c] of inventory){
         const m=c.model
         if(!m)continue
         const running=m.loaded && (m.running || window.TabDictationLocations.running?.(id))
-        if(m.loading || running)icon(c.spinner,'running',m.loading?'加载中':'运行中')
+        if(running)icon(c.spinner,'running')
+        else if(m.downloading)icon(c.spinner,'downloading')
+        else if(m.loading)icon(c.spinner,'loading')
+        else if(m.shared && site==='remote')icon(c.spinner,'cloud',m.loaded?'远端已加载':c.status)
         else if(m.loaded)icon(c.spinner,'ready','已加载')
         else if(m.downloaded)icon(c.spinner,'saved','已下载 · 未加载')
         else icon(c.spinner,'download',c.status)
@@ -306,7 +330,7 @@
         action.textContent=!provider?'配置':pending?'测试中':state?'重测':'测试'
         action.title=provider?'仅检查服务 /health，不发送密钥、语音或文字':'打开 API 配置'
         info.textContent=!provider?'未配置':pending?'检查中':state==='ready'?'服务正常':state==='error'?'未通过':'未测试'
-        icon(slot,state||'idle',info.textContent)
+        icon(slot,!provider?'disconnected':state==='ready'?'cloud':state==='error'?'error':'pending',info.textContent)
       }
       sync()
       action.addEventListener('click',async event=>{
@@ -352,17 +376,18 @@
         info.textContent=!model.loaded && model.shared && model.limited?'服务器内存偏低 · 自动模式优先轻量模型':''
         action.hidden=!!model.shared || (!model.loaded && !model.downloaded && !model.partial)
         if(info.parentElement)info.parentElement.hidden=action.hidden && !info.textContent
-        action.disabled=!!model.loading
+        action.disabled=!!(model.loading||model.downloading)
         action.textContent=model.loaded?'释放':'删除'
         action.title=model.loaded?'释放内存，保留下载和勾选。下次需要时自动加载。':
           '删除此模型的浏览器缓存，保留勾选。下次需要时自动重新下载。'
         action.setAttribute('aria-description',action.title)
       }
       activity()
+      paint()
       position()
     }
     function inventoryRow(row,o,size,spinner){
-      if (o.disabled)return
+      if (o.disabled)return icon(spinner,'disabled','不可用')
       const id=o.value
       const bar=make('div','model-resources')
       const info=make('span','','')
@@ -370,7 +395,8 @@
       if(cloud(id)) apiRow(id,bar,info,spinner)
       else if(nativeModels.some(m=>m.id===id)){
         info.textContent='127.0.0.1'
-        if(entry.nativeReady?.has(id))icon(spinner,'ready','本机 App 已连接')
+        if(entry.nativeReady?.has(id))icon(spinner,'idle','本机 App 已连接')
+        else icon(spinner,'disconnected')
       }
       else if(stage==='wake') {
         info.textContent='复用语音识别'
@@ -382,7 +408,7 @@
           icon(spinner,'ready','浏览器模型可用')
         }else{
           info.textContent='服务端管理'
-          icon(spinner,'saved','已安装')
+          icon(spinner,site==='remote'?'cloud':'saved',site==='remote'?'服务端已安装':'已安装')
         }
       }
       else if(['qwen','lite','campp','browser-lite','browser-qwen','browser-whisper-tiny','browser-whisper-base','browser-whisper-tiny-gpu'].includes(id)){
@@ -606,7 +632,12 @@
         panel.hidePopover()
         onclick()
       })
-      row.append(make('span','',label),connect)
+      const caption=make('span','',label)
+      const status=make('span','model-icon')
+      caption.prepend(status)
+      const connected=target==='peer' && !!window.OtojiRadio?.peers?.()?.length
+      statusIcon(status,disabled?'disabled':connected?'idle':'disconnected',disabled?'不可用':connected?'电台已连接':'尚未连接')
+      row.append(caption,connect)
       list.append(row)
     }
     function render(){
@@ -649,7 +680,7 @@
         const only=make('button','model-only')
         const spinner=make('span','model-icon')
         slots.set(spinner,{id:o.value})
-        spinner.setAttribute('aria-hidden','true')
+        icon(spinner,'idle')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
         const detail=cloud(o.value) ? o.value==='api'?'Worker':'自带密钥' :
           stage==='polish' ? o.value==='browser'?'内置模型':'Ollama' :
@@ -716,7 +747,11 @@
       login.addEventListener('click',event=>{
         if(event.isTrusted)window.open('https://otoji.org/auth/#'+stage,'_blank','noopener,noreferrer')
       })
-      official.append(make('span','','OTOJI.org · 官网服务（筹备中）'),login)
+      const service=make('span','','OTOJI.org · 官网服务（筹备中）')
+      const unavailable=make('span','model-icon')
+      statusIcon(unavailable,'disabled','筹备中')
+      service.prepend(unavailable)
+      official.append(service,login)
       list.append(official)
       paint()
       position()
@@ -994,5 +1029,5 @@
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
     return {config,apiOnly,active,secondPresets:cb=>entries.get('asr')?.openPresets?.(cb),get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
-  window.TabDictationLocations={mount,decorate(...args){decorate?.(...args)}}
+  window.TabDictationLocations={statusIcon,mount,decorate(...args){decorate?.(...args)}}
 })()

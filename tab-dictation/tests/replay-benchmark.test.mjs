@@ -39,7 +39,8 @@ test('browser decoder runs sequentially, has no contextual inputs, releases work
   }
   let now=0
   const run = setup({ Worker,performance:{now:()=>now+=120} })
-  const options = { cacheBrowserModel:async (signal, progress, mode) => events.push('cache ' + mode) }
+  const options = { cacheBrowserModel:async (signal, progress, mode) => events.push('cache ' + mode),
+    onDecode:()=>events.push('decode') }
   const [first, second] = await Promise.all([
     run({mode:'browser-lite'}, sample, null, options),
     run({mode:'lite'}, sample, null, {...options, inBrowser:true}),
@@ -48,7 +49,7 @@ test('browser decoder runs sequentially, has no contextual inputs, releases work
   assert.equal(first.latencyMs,120)
   assert.ok(first.elapsedMs>first.latencyMs)
   assert.equal(second.text, 'test')
-  assert.deepEqual(events, Array(2).fill(['cache lite','worker','lite','release']).flat())
+  assert.deepEqual(events, Array(2).fill(['cache lite','worker','lite','decode','release']).flat())
 })
 
 test('only disposable browser GPU tests request or accept buffer peak data',async()=>{
