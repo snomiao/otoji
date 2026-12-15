@@ -749,12 +749,13 @@
   // weights. Keep these exact paths in sync with the three worker loaders.
   const qwenRoot = 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
   const senseRoot = 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
-  const whisperSpec=(name,mb,revision)=>({
+  const whisperSpec=(name,mb,revision,precision='quantized')=>({
     mb,cache:'otoji-'+name+'-v1',
-    urls:['tokenizer.json','onnx/encoder_model_quantized.onnx','onnx/decoder_model_merged_quantized.onnx']
-      .map(file=>'https://huggingface.co/Xenova/'+name+'/resolve/'+revision+'/'+file)
+    urls:['tokenizer.json','onnx/encoder_model_'+precision+'.onnx','onnx/decoder_model_merged_'+precision+'.onnx']
+      .map(file=>'https://huggingface.co/Xenova/'+name.replace(/-gpu$/,'')+'/resolve/'+revision+'/'+file)
   })
   const models = {
+    'whisper-tiny-gpu':whisperSpec('whisper-tiny-gpu',75,'5332fcc35e32a33b86612b9a57a89be7906102b1','fp16'),
     'whisper-tiny':whisperSpec('whisper-tiny',41,'5332fcc35e32a33b86612b9a57a89be7906102b1'),
     'whisper-base':whisperSpec('whisper-base',76,'64da57285918e20ea79ea5c88eed7197933abaa8'),
     qwen:{mb:624, cache:'otoji-qwen3-asr-v1', urls:[
@@ -806,7 +807,7 @@
   }
 
   async function prepare(progress = () => {}, signal, model = 'auto') {
-    if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base') return startWorker(progress, signal, model)
+    if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base' || model === 'whisper-tiny-gpu') return startWorker(progress, signal, model)
     if (model === 'auto') {
       if (memoryConstrained()) {
         progress('可用内存可能不足，自动选择 SenseVoice 轻量模型…')

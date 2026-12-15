@@ -632,6 +632,64 @@
     return {tick,wake,reset,match,unload,busy:()=>pending||phase==='loading',dispose(){disposed=true;recent=[];detector?.dispose()}}
   }
 
+  // Deep links name a view only. Never serialize drafts, destinations, credentials
+  // or room IDs, and never replay microphone, playback or authorization actions.
+  function popupLinks(signal,locations) {
+    if(typeof HTMLDialogElement==='undefined' || !window.history?.replaceState)return
+    const views=new Map([
+      ['asr-benchmark',()=>document.querySelector('#latency > button')?.click()],
+      ['asr-online',()=>locations?.openPresets?.()],
+      ['telegram-guide',()=>$('telegram-open')?.click()],
+      ['install-help',()=>$('install-help')?.showModal()],
+      ['replay-dialog',()=>$('replay-open')?.click()],
+      ['radio-dialog',()=>$('radio-open')?.click()],
+      ['about',()=>$('about')?.showPopover?.()],
+      ['connect-popup',()=>$('connect-popup')?.showPopover?.()]
+    ])
+    for(const id of ['sleep','words','wake','adapter','reply'])
+      views.set(id+'-dialog',()=>$(id+'-config')?.click())
+    for(const id of ['app','extension','mcp','webhooks'])
+      views.set('connector-'+id,()=>window.TabDictationScreen?.connect(id))
+    function name(el){
+      return el.id==='connector-guide'?'connector-'+el.querySelector('[data-guide]:not([hidden])')?.dataset.guide:el.id
+    }
+    const key=()=>location.hash.startsWith('#popup=')?location.hash.slice(7):''
+    const active=()=>Array.from(document.querySelectorAll('dialog[open]')).find(el=>views.has(name(el))) ||
+      [$('about'),$('connect-popup')].find(el=>el?.showPopover && el.matches(':popover-open'))
+    function remember(changes){
+      // Respect existing anchors, in particular one-shot userscript mic tickets.
+      if(signal.aborted || (location.hash && !views.has(key())))return
+      const popup=active()
+      // A delayed close from a previous view must not erase a new fragment.
+      if(!popup && !changes.some(el=>name(el)===key()))return
+      const hash=popup?'#popup='+name(popup):''
+      if(location.hash===hash)return
+      try{window.history.replaceState(window.history.state,'',location.pathname+location.search+hash)}catch{}
+    }
+    function restore(){
+      const route=key()
+      const popup=active()
+      if(popup){
+        if(name(popup)===route)return
+        if(popup.open)popup.close()
+        else popup.hidePopover()
+      }
+      if(!document.querySelector('dialog[open]'))views.get(route)?.()
+    }
+    document.addEventListener('toggle',event=>{
+      if(event.target.hasAttribute?.('popover') && views.has(name(event.target)))remember([event.target])
+    },{signal,capture:true})
+    // Older browsers support dialog.showModal() without dialog toggle events.
+    const observer=new MutationObserver(records=>{
+      const changed=records.map(r=>r.target).filter(el=>el.localName==='dialog' && views.has(name(el)))
+      if(changed.length)remember(changed)
+    })
+    observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']})
+    signal.addEventListener('abort',()=>observer.disconnect(),{once:true})
+    window.addEventListener('hashchange',restore,{signal})
+    if(views.has(key()))restore()
+  }
+
   function mount(carry, revision = '', history = newJournal()) {
     const ui = new AbortController()
     try { activate(ui, carry, revision, history) }
@@ -681,7 +739,8 @@
       if(!engine?.prepare)throw Error('Browser recognition unavailable')
       return engine
     }
-    const whisperNames={'browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
+    const whisperGPU='browser-whisper-tiny-gpu'
+    const whisperNames={[whisperGPU]:'Whisper Tiny GPU','browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
     const isWhisper=mode=>Object.hasOwn(whisperNames,mode)
     const browserASR = mode => isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
@@ -1846,7 +1905,7 @@
       const allowed=locations?.allowed?.('asr')
       const enabled=recognize?.checked!==false && (choice!=='auto' ? choice===mode :
         allowed ? allowed.includes(mode) : !browserASR(mode) && mode!=='byok')
-      const safe = provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
+      const safe = mode===whisperGPU ? !!navigator.gpu && typeof Float16Array!=='undefined' : provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
         (browser ? !!navigator.gpu && typeof Float16Array!=='undefined' &&
           !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
       return {id,label,mode,device:browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
@@ -2021,7 +2080,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.52', latestLoader = '1.4.4'
+    const latestClient = '1.19.53', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2707,6 +2766,12 @@
             await ctx.resume()
             if (s !== current) return
             let prepared
+            if(s.choice===whisperGPU){
+              const adapter=await navigator.gpu?.requestAdapter()
+              if(s!==current)return
+              if(!adapter?.features.has('shader-f16') || typeof Float16Array==='undefined')
+                return fail('Whisper Tiny GPU 需要支持 FP16 的 WebGPU。请选择 Whisper Tiny 或 Base 的 WASM 版。')
+            }
             if(!inBrowser){
               await browserRuntime()
               if(s!==current)return
@@ -2752,7 +2817,7 @@
             s.engine = prepared
             s.actual = onDevice ? s.choice : s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
-            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+' · WebAssembly' : prepared.model === 'qwen'
+            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+(s.choice===whisperGPU?' · WebGPU':' · WebAssembly') : prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
             if (s.choice==='byok') return fail('请检查转写 API 地址、密钥与模型。')
@@ -3098,6 +3163,7 @@
       return next
     },()=>current?.isQuiet?.() ?? true))
     window.TabDictationScreen?.mount({signal:ui.signal})
+    popupLinks(ui.signal,locations)
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     publishIdleNames()

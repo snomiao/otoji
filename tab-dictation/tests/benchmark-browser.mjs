@@ -24,8 +24,8 @@ try {
   await p.evaluate(()=>{TabDictationLocations.liveStage=()=>null})
   await p.locator('#asr-model-trigger').click()
   await p.locator('.asr-matrix input[value=browser-whisper-base]').waitFor({state:'attached'})
-  assert.equal(await p.locator('.asr-matrix [data-place=browser] input').count(),4)
-  for(const id of ['tiny','base']){
+  assert.equal(await p.locator('.asr-matrix [data-place=browser] input').count(),5)
+  for(const id of ['tiny','base','tiny-gpu']){
     const mode='browser-whisper-'+id
     assert.equal(await p.locator('.asr-matrix input[value="'+mode+'"]').isChecked(),false)
     await p.locator('.asr-matrix button[value="'+mode+'"]').click()
@@ -83,16 +83,16 @@ try {
   assert.equal(await p.evaluate(()=>original.readyState),'live')
   assert.equal(await fork.locator('select').inputValue(),'common')
   assert.deepEqual(await p.evaluate(async()=> (await otojiDemoAudio('common')).map(c=>c.label)),
-    ['中文','英语','中文 · 数字','英语 · 人名'])
-  await fork.locator('select').selectOption('8')
+    ["真人 · 普通话 · 观点", "真人 · 英语 · 村庄", "真人 · 普通话 · WiFi", "真人 · 英语 · 木材"])
+  await fork.locator('select').selectOption('4')
   await fork.getByText('▶ 试听').click()
   await fork.getByText('■ 停止').click()
   assert.equal(await p.evaluate(()=>stats.count),0)
   await fork.locator('select').selectOption('all')
   await fork.getByText('测试样音').click()
   await fork.getByText('已完成 3 / 3 条路径。').waitFor()
-  assert.deepEqual(await p.evaluate(()=>stats),{peak:2,count:30,collision:false})
-  assert.equal(await fork.locator('details p').count(),30)
+  assert.deepEqual(await p.evaluate(()=>stats),{peak:2,count:54,collision:false})
+  assert.equal(await fork.locator('details p').count(),54)
   assert.equal(await p.evaluate(()=>original.readyState),'live')
   await p.evaluate(()=>original.stop())
   assert.deepEqual(errors,[])

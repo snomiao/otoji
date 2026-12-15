@@ -2,6 +2,11 @@
 const params=new URL(self.location.href).searchParams
 const qwen=params.get('model')==='qwen'
 const variants = {
+  'whisper-tiny-gpu': {
+    revision:'5332fcc35e32a33b86612b9a57a89be7906102b1',
+    encoder:'975ccfeb5cb2096ef3ca858cf4e62473aac515a2af115413910a87be4d3e3886',
+    decoder:'b5b6e3f37071723df3f47cf1b448a9672780b015846886336a5e712f02813541'
+  },
   'whisper-tiny': {
     revision:'5332fcc35e32a33b86612b9a57a89be7906102b1',
     encoder:'fd9d995b9dcb0520f0dbf6cf68651af639fc385f594d9d876e69ca2802dc438e',
@@ -17,13 +22,15 @@ const tokenizer='27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a56
 
 const mode=params.get('model')
 const whisper=Object.hasOwn(variants,mode)?variants[mode]:null
-const base=whisper?'https://huggingface.co/Xenova/'+mode+'/resolve/'+whisper.revision+'/':qwen ? 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
+const base=whisper?'https://huggingface.co/Xenova/'+mode.replace(/-gpu$/,'')+'/resolve/'+whisper.revision+'/':qwen ? 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
   : 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
 const tiny=mode==='whisper-tiny'
+const gpu=mode==='whisper-tiny-gpu'
+const precision=gpu?'fp16':'quantized'
 const files=whisper ? [
   ['tokenizer.json',2480466,tokenizer],
-  ['onnx/encoder_model_quantized.onnx',tiny?10124910:23200850,whisper.encoder],
-  ['onnx/decoder_model_merged_quantized.onnx',tiny?30727765:53707539,whisper.decoder]
+  ['onnx/encoder_model_'+precision+'.onnx',gpu?16519776:tiny?10124910:23200850,whisper.encoder],
+  ['onnx/decoder_model_merged_'+precision+'.onnx',gpu?59603028:tiny?30727765:53707539,whisper.decoder]
 ] : qwen ? [
   ['decoder_weights.q4f16.data',344670208,'898d0c82aad4cae494a4241639c73f9c8e79486fea3b4bac918883397b8f0bcc'],
   ['embed_scales.f32.bin',607744,'acce138a5f06f1233faa4a8a359903b3c303efc0ce37818ad8cf0f9be11fc9b3'],

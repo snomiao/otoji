@@ -155,6 +155,8 @@
     note.setAttribute('role','status')
     let source, prompt, hint, report, consent, destinations, start, finish, cancel
     const clips=window.otojiDemoClips || []
+    const bundles={common:'真人中英',human:'全部真人',synthetic:'全部合成',all:'全部样音'}
+    const sizes={common:window.otojiDemoCommonCount,human:8,synthetic:10,all:clips.length}
     let preview, play, testDemo, caption, demoConsent, demoDest, demoKey='', recordingRun=false
     function stopPreview(){
       if(!preview)return
@@ -211,9 +213,14 @@
       row.className='sample-row'
       source=add(row,'select')
       source.setAttribute('aria-label','选择样音')
-      add(source,'option','中英对比 · '+window.otojiDemoCommonCount+' 段').value='common'
-      add(source,'option','全部样音 · '+clips.length+' 段').value='all'
-      clips.forEach(({label},i)=>{add(source,'option',label).value=String(i)})
+      for(const [key,label] of Object.entries(bundles))
+        add(source,'option',label+' · '+sizes[key]+' 段').value=key
+      clips.forEach(({label},i)=>{add(source,'option',(label.startsWith('真人')?'':'合成 · ')+label).value=String(i)})
+      const sampleKey='otoji.asr.demo.v2'
+      try {
+        const saved=sessionStorage.getItem(sampleKey)
+        if(saved && Array.from(source.options).some(o=>o.value===saved))source.value=saved
+      } catch {}
       play=add(row,'button','▶ 试听')
       play.type='button'
       play.onclick=listen
@@ -221,8 +228,20 @@
       testDemo.type='button'
       testDemo.onclick=e=>{if(e.isTrusted)return testAll(true)}
       caption=add(panel,'p')
-      add(panel,'small','合成样音仅供对比。全部 10 段中有 6 段超出 SenseVoice 标称语种。')
+      caption.textContent=clips[source.value]?.reference || ''
+      const credit=add(panel,'small','真人录音和逐字稿来自 ')
+      const dataset=add(credit,'a','Google FLEURS')
+      dataset.href='https://huggingface.co/datasets/google/fleurs'
+      const license=add(credit,'a','CC BY 4.0')
+      license.href='https://creativecommons.org/licenses/by/4.0/'
+      for(const link of [dataset,license]){
+        link.target='_blank'
+        link.rel='noopener noreferrer'
+        link.style.marginRight='5px'
+      }
+      add(credit,'span','已调整响度并转为 MP3。SenseVoice 支持中、英、日、韩、粤语。')
       source.onchange=()=>{
+        try {sessionStorage.setItem(sampleKey,source.value)} catch {}
         stopPreview()
         caption.textContent=clips[source.value]?.reference || ''
         demoConsent.checked=false
@@ -328,7 +347,7 @@
         }
         controller.signal.throwIfAborted()
         report.hidden=false
-        const basis=demo?(source.value==='common'?'中英对比':source.value==='all'?'全部语言':clips[0].label):'我的声音'
+        const basis=demo?(bundles[source.value]||clips[0].label):'我的声音'
         add(report,'summary',basis+' · '+clips.length+' 段 · 查看逐句原文和评分')
         const groups=new Map()
         for(const p of list){
@@ -423,7 +442,7 @@
         hint.textContent='请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读和外放的试听内容都可能被写入或发送，建议戴耳机。':'测试录音不存档，不写入聊天框。')
         const hosts=remotePaths.map(p=>p.label).join('、')
         destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'
-        demoDest.textContent='同意将所选样音（'+(source.value==='common'?window.otojiDemoCommonCount:source.value==='all'?clips.length:1)+' 段）发给 '+hosts+'，可能收费。'
+        demoDest.textContent='同意将所选样音（'+(sizes[source.value]||1)+' 段）发给 '+hosts+'，可能收费。'
         start.hidden=!!run
         start.disabled=!canBenchmark() || !available.length
         finish.hidden=!finishCapture

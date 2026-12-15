@@ -30,7 +30,7 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
     if (data.type === 'prepare') {
       if (data.mode === 'qwen') {
         recognize = await prepareQwen(message => self.postMessage({type:'progress', message}))
-      } else if (data.mode === 'whisper-tiny' || data.mode === 'whisper-base') {
+      } else if (['whisper-tiny','whisper-base','whisper-tiny-gpu'].includes(data.mode)) {
         const { prepareWhisper } = await import('./whisper.js')
         recognize = await prepareWhisper(data.mode,message => self.postMessage({type:'progress', message}))
       } else await warmSenseVoice(undefined, progress)

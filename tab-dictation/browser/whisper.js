@@ -1,8 +1,13 @@
-// Xenova multilingual Whisper INT8 (Apache-2.0). Only model files leave
+// Xenova multilingual Whisper INT8 / FP16 (Apache-2.0). Only model files leave
 // the same-origin runtime boundary, never microphone frames or transcripts.
-import { detokenizer, logMel } from './qwen.js'
+import { detokenizer, logMel, webGpuRuntime } from './qwen.js'
 
 const variants = {
+  'whisper-tiny-gpu': {
+    revision:'5332fcc35e32a33b86612b9a57a89be7906102b1',
+    encoder:'975ccfeb5cb2096ef3ca858cf4e62473aac515a2af115413910a87be4d3e3886',
+    decoder:'b5b6e3f37071723df3f47cf1b448a9672780b015846886336a5e712f02813541'
+  },
   'whisper-tiny': {
     revision:'5332fcc35e32a33b86612b9a57a89be7906102b1',
     encoder:'fd9d995b9dcb0520f0dbf6cf68651af639fc385f594d9d876e69ca2802dc438e',
@@ -77,15 +82,17 @@ function maxToken(logits,start,end) {
 
 export async function prepareWhisper(mode,progress) {
   const spec=variants[mode]
-  const base='https://huggingface.co/Xenova/'+mode+'/resolve/'+spec.revision+'/'
+  const gpu=mode.endsWith('-gpu')
+  const precision=gpu?'fp16':'quantized'
+  const base='https://huggingface.co/Xenova/'+mode.replace(/-gpu$/,'')+'/resolve/'+spec.revision+'/'
   let cache
   try { cache=await caches.open('otoji-'+mode+'-v1') } catch { /* private browsing */ }
   const files=[
     ['tokenizer.json',tokenizer],
-    ['onnx/encoder_model_quantized.onnx',spec.encoder],
-    ['onnx/decoder_model_merged_quantized.onnx',spec.decoder]
+    ['onnx/encoder_model_'+precision+'.onnx',spec.encoder],
+    ['onnx/decoder_model_merged_'+precision+'.onnx',spec.decoder]
   ]
-  const ort=await import('onnxruntime-web/wasm')
+  const ort=gpu?await webGpuRuntime():await import('onnxruntime-web/wasm')
   ort.env.wasm.numThreads=1
   ort.env.wasm.wasmPaths=new URL('./',self.location.href).href
   const sessions=[]
@@ -94,7 +101,10 @@ export async function prepareWhisper(mode,progress) {
     progress('正在准备 '+mode+' · '+(i+1)+' / 3')
     const bytes=await asset(cache,base+name,digest)
     if (!i) decode=detokenizer(JSON.parse(new TextDecoder().decode(bytes)).model.vocab)
-    else sessions.push(await ort.InferenceSession.create(bytes,{executionProviders:['wasm']}))
+    else {
+      sessions.push(await ort.InferenceSession.create(bytes,{executionProviders:[gpu?'webgpu':'wasm']}))
+      if(gpu && i===1)delete ort.env.wasm.wasmBinary
+    }
   }
   const [encoder,decoder]=sessions
   const filters=melFilters()

@@ -123,7 +123,7 @@ export function namePrompt({vocab,splits},prefix,names) {
   return [...prefix.slice(0,3),...ids,...prefix.slice(3)]
 }
 
-export async function prepareQwen(progress) {
+export async function webGpuRuntime() {
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') throw Error('WebGPU FP16 unavailable')
   const ort = await import('ort-qwen/webgpu')
@@ -135,6 +135,11 @@ export async function prepareQwen(progress) {
   ort.env.wasm.wasmBinary = await new Response(
     archive.body.pipeThrough(new DecompressionStream('gzip'))
   ).arrayBuffer()
+  return ort
+}
+
+export async function prepareQwen(progress) {
+  const ort = await webGpuRuntime()
   const session = (graph, options = {}) => ort.InferenceSession.create(new Uint8Array(graph), {
     executionProviders:['webgpu'], ...options
   })
