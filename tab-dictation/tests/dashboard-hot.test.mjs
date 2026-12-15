@@ -160,6 +160,7 @@ function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false
   let timer = 0
   const remember = (fn, delay) => {
     if (delay === 15000) state.expireAsset = fn
+    if (delay === 3000) state.beat = fn
     if ([1800,10000,15000].includes(delay)) state.retry=fn
     state.timers.set(++timer, delay)
     return timer
@@ -180,7 +181,7 @@ function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false
       constructor(url){state.workerURL=url.href;queueMicrotask(()=>this.onmessage?.({data:{done:true}}))}
       terminate(){}
     },
-    AbortController, performance:{timeOrigin:performance.timeOrigin,now:()=>performance.now(),getEntriesByType:()=>[{type:navigation}]}, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
+    AbortController, performance:{timeOrigin:performance.timeOrigin,now:()=>state.now??performance.now(),getEntriesByType:()=>[{type:navigation}]}, setTimeout:remember, clearTimeout:cancel, setInterval:remember, clearInterval:cancel,
     fetch:async (url, options) => {
       state.loads.push(url.href)
       return {ok:true, json:async () => ({active:multiSession, multiSession, vocabulary:true, loader:true, modelSelection:true}),
@@ -300,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.40/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.41/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.40 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.41 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.40'
+  data.tabDictationVersion = '1.19.41'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.41'
+  data.tabDictationVersion = '1.19.42'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -325,14 +326,14 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.40'
+  data.tabDictationVersion = '1.19.41'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
   assert.equal(h.field('installed').dataset.status,'outdated')
-  assert.match(row.textContent,/当前 1\.4\.0 · 最新 1\.4\.2 · 有更新/)
+  assert.match(row.textContent,/当前 1\.4\.0 · 最新 1\.4\.3 · 有更新/)
   assert.equal(h.field('dev').textContent,'更新开发版加载器')
-  data.tabDictationLoaderVersion = '1.4.2'
+  data.tabDictationLoaderVersion = '1.4.3'
   h.emit('installed')
   assert.equal(h.field('installed').textContent,'脚本已连接')
   assert.equal(row.dataset.status,'current')
@@ -366,11 +367,13 @@ test('private terms cannot be injected by a legacy loader', async () => {
 })
 
 test('stylesheet swaps without detaching the current track or accepting other filenames', async () => {
-  const h = fixture({dev:false, loader:true})
-  await h.start()
+  const {h,frames} = await quietFixture({dev:false, loader:true})
   const old = h.styles()[0]
   h.update('a', 'loader.js','client.user.js','common-words.bloom','browser/relay.js','//other.example/app.js')
   h.update('../unsafe?path', 'public/style.css')
+  await flush()
+  assert.equal(h.styles()[0],old)
+  frames(101)
   await flush()
   assert.equal(h.styles().length, 1)
   assert.notEqual(h.styles()[0], old)
@@ -383,6 +386,21 @@ test('stylesheet swaps without detaching the current track or accepting other fi
   assert.equal(h.updates.length, 1)
   assert.equal(h.ready, 1)
   h.emit('stop')
+})
+
+test('a quiet mic keeps the socket and applies pending dashboard code after manual stop',async()=>{
+  const {h,frames}=await quietFixture()
+  h.update('one','public/app.js')
+  h.update('two','public/app.js')
+  frames(120)
+  await flush()
+  assert.equal(h.ready,1)
+  assert.equal(h.sockets[0].readyState,1)
+  h.emit('stop')
+  await flush()
+  assert.equal(h.ready,2)
+  assert.equal(h.sockets.length,1)
+  assert.equal(h.requests.length,1)
 })
 
 test('a code update never disconnects a live session or forces a reload', async () => {
@@ -559,7 +577,7 @@ test('lazy native service receives a two-minute startup budget until ready', asy
   assert.equal(h.field('state').textContent, '正在加载本机识别模型')
   assert.deepEqual([...h.timers.values()], [120000])
   socket.message('ready')
-  assert.deepEqual([...h.timers.values()], [5000])
+  assert.deepEqual([...h.timers.values()], [3000,5000])
   h.emit('stop')
   assert.equal(h.timers.size, 0)
 })
@@ -1170,6 +1188,109 @@ function sample(h,i){
   h.nodes[0].port.onmessage({data:{frame,start:i*20,peak:.5}})
 }
 const audioPackets=h=>h.sockets[0].sent.filter(p=>typeof p!=='string')
+
+async function quietFixture(options={}) {
+  const h=fixture(options)
+  h.now=0
+  const events=[]
+  h.document.addEventListener('tab-dictation:quiet',event=>events.push(JSON.parse(event.detail)))
+  if(options.standalone) delete h.document.documentElement.dataset.tabDictation
+  await h.start()
+  let index=0
+  const frames=(count,talk=false)=>{
+    for(let i=0;i<count;i++){
+      h.now=index*20
+      h.contexts[0].currentTime=h.now/1000
+      if(talk)sample(h,index)
+      else pcm(h,index)
+      index++
+    }
+  }
+  return {h,frames,events,ws:h.sockets[0],last:()=>events.at(-1)?.quiet}
+}
+
+test('dev quiet snapshots require two seconds of fresh continuous samples and stop on the first sound',async()=>{
+  const {h,frames,events,last}=await quietFixture()
+  assert.deepEqual(events,[{key:'a'.repeat(48),quiet:false}])
+  frames(100)
+  assert.equal(events.length,1)
+  frames(1)
+  assert.equal(last(),true)
+  frames(49)
+  h.beat()
+  assert.deepEqual(events.map(e=>e.quiet),[false,true,true])
+  frames(1,true)
+  assert.equal(last(),false)
+  frames(101)
+  assert.equal(last(),true)
+  h.now+=500
+  h.beat()
+  assert.equal(last(),false,'stale audio clock')
+  frames(101)
+  assert.equal(last(),true)
+  h.emit('stop')
+  assert.equal(last(),false)
+  assert.equal(h.timers.size,0)
+  assert.ok(events.every(e=>Object.keys(e).join(',')==='key,quiet'))
+})
+
+test('quiet revokes on VAD, ASR speech, pending finals, transport backlog and polish',async()=>{
+  const vad=detector('silero',{light:0})
+  const {h,ws,frames,last}=await quietFixture({vad,polish:true})
+  frames(120)
+  assert.equal(last(),false,'worker loading')
+  h.workers[0].submit({type:'ready'})
+  frames(101)
+  assert.equal(last(),true)
+  vad.probability=.9
+  frames(1)
+  assert.equal(last(),false)
+  vad.probability=0
+  frames(101)
+  assert.equal(last(),true)
+  ws.log({type:'status',speech:true})
+  assert.equal(last(),false)
+  frames(101)
+  assert.equal(last(),false)
+  ws.log({type:'status',speech:false})
+  frames(101)
+  assert.equal(last(),true)
+  ws.log({sentences:['draft'],finalized:0})
+  assert.equal(last(),false)
+  frames(101)
+  assert.equal(last(),false)
+  ws.log({sentences:['final'],finalized:1,version:2})
+  frames(101)
+  assert.equal(last(),true)
+  ws.bufferedAmount=3000
+  frames(1)
+  assert.equal(last(),false)
+  ws.bufferedAmount=0
+  h.polishes[0].running=()=>true
+  frames(101)
+  assert.equal(last(),false)
+  h.polishes[0].running=()=>false
+  frames(101)
+  assert.equal(last(),true)
+  ws.running=()=>true
+  frames(1)
+  assert.equal(last(),false)
+  ws.running=()=>false
+  frames(101)
+  assert.equal(last(),true)
+  ws.close()
+  assert.equal(last(),false)
+  h.emit('stop')
+})
+
+test('production and unpaired microphones never publish quiet keys',async()=>{
+  for(const options of [{dev:false},{standalone:true}]){
+    const {h,events,frames}=await quietFixture(options)
+    frames(110)
+    h.emit('stop')
+    assert.deepEqual(events,[])
+  }
+})
 
 for(const method of ['auto','silero','webrtc']){
   test(method+' worker gates noisy AFK, keeps pre/post-roll, and releases on stop',async()=>{

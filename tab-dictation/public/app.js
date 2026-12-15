@@ -472,7 +472,7 @@
   }
 
   // Sleep has no access to page text and never changes a frame's capture time.
-  function sleepGate({read,show,notify,stop,release,reload,send,pressure,vad,level,endpoint,native}) {
+  function sleepGate({read,show,notify,stop,release,reload,send,pressure,vad,level,endpoint,native,activity}) {
     const detector=vad && localVAD({...vad,deliver:classify})
     let speechAt,lastPoll=0
     let cfg = read(), phase = '', last, latest, retry = 0, noise = .002, attack = 0
@@ -531,12 +531,14 @@
       }
       latest = stamp
       if ((!cfg.enabled || cfg.mode==='always') && phase!=='deep') {
+        activity?.(stamp,!frame || rms>.009)
         if (rms>.009 || last===undefined) last=stamp
         return send(frame)
       }
       if (last===undefined || stamp<last) last=stamp
       const threshold = .003 * 10 ** cfg.threshold
       const loud = neural ? prob>=(cfg.vad==='webrtc' ? .5 : cfg.threshold) : rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
+      activity?.(stamp,!frame || loud)
       if (!loud) noise = noise*.98 + Math.min(rms,.012)*.02
       const onset=neural?3:2
       attack = loud ? Math.min(onset,attack+1) : 0
@@ -628,7 +630,7 @@
       set('deep')
       return true
     }
-    return {tick,wake,reset,match,unload,dispose(){disposed=true;recent=[];detector?.dispose()}}
+    return {tick,wake,reset,match,unload,busy:()=>pending||phase==='loading',dispose(){disposed=true;recent=[];detector?.dispose()}}
   }
 
   function mount(carry, revision = '', history = newJournal()) {
@@ -643,7 +645,7 @@
     const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
     // The capture clock is independent of ASR, network latency and routing.
     // Two loud frames interrupt playback. Bridge short pauses within words.
-    function readingDetector() {
+    function readingDetector(s) {
       let noise = .002, attack = 0, quiet = 0, speaking = false
       let onset=0,last=0
       return frame => {
@@ -652,6 +654,7 @@
         for (const n of pcm) { sum += n; power += n*n }
         const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
         const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
+        if(loud)s.idleWatch?.interrupt()
         if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
@@ -1418,6 +1421,7 @@
       for (let i=first;i<msg.finalized;i++) {
         const text=msg.sentences[i]
         if (!text || (!msg.radioIndices?.includes(i) && !localPolish(text))) continue
+        s.pendingWake=(s.pendingWake||0)+1
         s.wakeChain=(s.wakeChain||Promise.resolve()).then(async()=>{
           if (!valid()) return
           if(msg.radioIndices?.includes(i)){
@@ -1435,6 +1439,7 @@
           if (valid() && ['YES','NO'].includes(data.choices?.[0]?.message?.content?.trim()))
             dispatch({...msg,sentences:[...Array(i).fill(''),text],finalized:i+1})
         }).catch(()=>{if(valid()) $('wake-status').textContent='唤醒检测服务不可用，本句已跳过。'})
+          .finally(()=>{s.pendingWake--})
       }
     }
     const capabilities=$('capabilities'),capTrigger=$('capability-trigger'),capList=$('capability-list')
@@ -1749,8 +1754,64 @@
     })
 
     if ($('notes-auto')) listen($('notes-auto'),'change',()=>{if(current?.key)announce(current.key)})
+    // Only an already-announced development session can grant a quiet
+    // window. Measure silence in the capture clock. A stalled tab, worker
+    // or audio track cannot turn the mere passage of time into permission.
+    function watchQuiet(s) {
+      const key=s.key, unfinished=new Set()
+      let since, last, value, closed=false
+      function eligible() {
+        const track=s.stream?.getAudioTracks()[0]
+        return !closed && current===s && dev() && s.key===key && !s.standalone &&
+          scriptReady() && useScript() && s.ready && !s.registering && !s.updating &&
+          !s.catching && !s.replaying && !s.recognizing && !s.retry &&
+          track?.readyState==='live' && track.enabled!==false && !track.muted &&
+          (!s.ctx.state || s.ctx.state==='running') && s.ws?.readyState===WebSocket.OPEN &&
+          !s.hasQueuedAudio?.() && !s.gate?.busy?.() && !s.ws.running?.() &&
+          (s.sleeping || !s.ws.busy?.()) && !unfinished.size && !s.pendingWake &&
+          !suggestions.size && !polish?.running?.() && !latency?.busy?.()
+      }
+      const fresh=stamp=>Math.abs(performance.timeOrigin+performance.now()-stamp)<180
+      const isQuiet=()=>last-since>=2000 && fresh(last) && eligible()
+      function publish(quiet,force=false) {
+        if(closed || !dev() || !force && quiet===value)return
+        value=quiet
+        document.dispatchEvent(new CustomEvent('tab-dictation:quiet',{detail:JSON.stringify({key,quiet})}))
+      }
+      function interrupt() {
+        since=undefined
+        publish(false)
+      }
+      function sample(stamp,loud) {
+        if(loud || !fresh(stamp) || !eligible())return interrupt()
+        if(since===undefined || stamp<=last || stamp-last>50)since=stamp
+        last=stamp
+        publish(stamp-since>=2000)
+      }
+      function log(msg) {
+        interrupt()
+        const id=msg.target+'/'+msg.start
+        if(!msg.done && msg.sentences?.length>msg.finalized)unfinished.add(id)
+        else unfinished.delete(id)
+      }
+      const beat=setInterval(()=>{
+        if(!fresh(last) || !eligible())since=undefined
+        publish(last-since>=2000,true)
+      },3000)
+      const close=()=>{
+        clearInterval(beat)
+        interrupt()
+        closed=true
+        s.idleWatch=undefined
+        s.isQuiet=undefined
+      }
+      s.isQuiet=isQuiet
+      s.idleWatch={sample,interrupt,close,log}
+      interrupt()
+    }
     function announce(key, old = '') {
       if (current?.standalone || (key && current?.catching)) return
+      if(!key && old && current?.key===old)current.idleWatch?.close()
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:browserASR(current?.choice) || current?.choice==='byok',
           sendPhrase:phrase?.checked ? sendPhrase : '',
@@ -1760,6 +1821,7 @@
           wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
+      if(key && current?.key===key && dev() && !current.idleWatch && scriptReady() && useScript())watchQuiet(current)
     }
 
     const asrNames = {qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
@@ -1951,7 +2013,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.40', latestLoader = '1.4.2'
+    const latestClient = '1.19.41', latestLoader = '1.4.3'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2120,6 +2182,7 @@
           sessionStorage.setItem(audioKey,'')
           sessionStorage.removeItem(audioKey)
           s.updating=true
+          s.idleWatch?.interrupt()
           showRefresh()
           await archive?.flush()
           const frames=await s.pendingFrames?.()
@@ -2168,6 +2231,7 @@
       micRequest=null
       const s = current
       if (!s) return
+      s.idleWatch?.close()
       current = null
       for (const i of [2,5,8]) wordWeights[i] = 0
       renderWeights()
@@ -2225,6 +2289,9 @@
         s.ws.close()
       }
       s.abort.abort()
+      if(!transfer && dev())Promise.resolve().then(()=>{
+        if(!current && !ui.signal.aborted)document.dispatchEvent(new Event('tab-dictation:mic-stopped'))
+      })
       s.engine?.close()
       bindingWords=[]
       preferences()
@@ -2400,6 +2467,7 @@
           error=>{if(current===s){spillError=error.message;notice(waiting||'暂存受限')}})
         const ring = new Array(spool ? 0 : bufferSeconds * framesPerSecond)
         let head = 0, count = 0, dropped = false, waiting = '', draining = false
+        s.hasQueuedAudio=()=>!!(count || draining || s.ws?.bufferedAmount)
         s.clearAudio = () => { if(spool)spool.clear(); ring.fill(undefined); count = 0; clearTimeout(s.retry) }
         function notice(detail) {
           waiting = detail
@@ -2475,6 +2543,7 @@
           sleepUI.setBrowser?.(canRelease)
           s.gate = sleepGate({
             read:sleepUI.get, send:transmit, stop:fail,
+            activity:(stamp,loud)=>s.idleWatch?.sample(stamp,loud),
             native:!useBrowser, endpoint:()=>history.endpointMs,
             vad:{
               create:mode=>new Worker(asset('worker.js?mode='+(mode==='webrtc'?'vad-webrtc':'vad')),{type:'module'}),
@@ -2521,7 +2590,7 @@
           node.onprocessorerror = () => fail('音频处理已停止，请重新开启。')
           let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
           let last = 0
-          const senseSpeech = readingDetector()
+          const senseSpeech = readingDetector(s)
           if(!s.noASR)configureGate()
           node.port.onmessage = ({ data }) => {
             if (current !== s || s.updating) return
@@ -2580,7 +2649,10 @@
               if(!s.ready || s.catching)s.recordOnlyUntil=stamp
               s.gate.tick(data.frame,stamp,rms)
               if(count)drain()
-            }else transmit(data.frame)
+            }else {
+              s.idleWatch?.sample(stamp,!Number.isFinite(rms) || rms>.009)
+              transmit(data.frame)
+            }
             if (now - last >= 50 && !document.hidden) {
               last = now
               peaks.shift()
@@ -2726,7 +2798,7 @@
           clearTimeout(s.timeout)
           clearInterval(s.keepAlive)
           document.dispatchEvent(new Event('tab-dictation:radio-reset'))
-          s.ready = s.catching = false
+          s.ready = s.catching = s.recognizing = false
           const old = s.ws
           if (old) {
             old.onmessage = old.onclose = old.onerror = null
@@ -2781,6 +2853,7 @@
               return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
             }
             if (msg.type === 'log') {
+              s.idleWatch?.log(msg)
               // Audio recorded without an active route must never execute commands,
               // be auto-sent, or be reclaimed by a subsequently focused editor.
               if (s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
@@ -2830,6 +2903,7 @@
             }
             if (msg.type === 'status') {
               s.recognizing=!!msg.speech
+              if (s.recognizing)s.idleWatch?.interrupt()
               if (s.catching) return
               if (s.standalone || (!writing() && !wake?.checked)) {
                 s.target = undefined
@@ -3008,7 +3082,7 @@
       ui.abort()
       bars.forEach(el => el.remove())
       return next
-    }))
+    },()=>current?.isQuiet?.() ?? true))
     window.TabDictationScreen?.mount({signal:ui.signal})
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
@@ -3103,7 +3177,24 @@
     }
   }
 
-  function updates(revision, signal, history, recording, dispose) {
+  function updates(revision, signal, history, recording, dispose, quiet) {
+    // Never remount the owner of a live audio graph. Keep the newest
+    // revisions until normal microphone shutdown, even after a long silence.
+    const deferred=new Set()
+    function resume(){
+      if(signal.aborted || !dev())return
+      if(!recording()){
+        for(const file of deferred)pending.add(file)
+        deferred.clear()
+      }
+      if(!busy && pending.size && quiet())void flush()
+    }
+    document.addEventListener('tab-dictation:quiet',resume,{signal})
+    document.addEventListener('tab-dictation:mic-stopped',resume,{signal})
+    function afterStop(files){
+      for(const file of files)deferred.add(file)
+      document.dispatchEvent(new Event('tab-dictation:refresh-required'))
+    }
     function deferUpdate() {
       history.refreshRequired = true
       document.dispatchEvent(new Event('tab-dictation:refresh-required'))
@@ -3115,6 +3206,14 @@
     async function flush() {
       busy = true
       while (pending.size && dev() && !signal.aborted) {
+        if(recording()){
+          const code=[...pending].filter(file=>!file.endsWith('.css'))
+          if(code.length){
+            afterStop(code)
+            for(const file of code)pending.delete(file)
+          }
+          if(!pending.size || !quiet())break
+        }
         const files = new Set(pending)
         const next = latest
         pending.clear()
@@ -3154,7 +3253,8 @@
             if (recording() || history.refreshRequired) {
               if (inBrowser) globalThis.TabDictationBrowser = previousEngine
               window.TabDictationPolish = previousPolish
-              deferUpdate()
+              if(recording())afterStop(files)
+              else deferUpdate()
               continue
             }
             const carry = dispose()

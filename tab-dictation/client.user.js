@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.40
+// @version      1.19.41
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -643,6 +643,18 @@
 
   if (local) {
     const noteOwner = handoff()
+    micOwner=hot?.data?.micOwner || ''
+    if(hot && !hot.production){
+      // A quiet lease is valid only for this manager's current owner.
+      // No waveform, recognition or page context is shared with the loader.
+      on(document,'tab-dictation:quiet',event=>{
+        let status
+        try{status=JSON.parse(event.detail)}catch{return}
+        if(!micOwner || status?.key!==micOwner || typeof status.quiet!=='boolean' ||
+           GM_getValue(STATE,null)?.key!==micOwner)return
+        GM_setValue('tab-dictation.quiet.v1',{key:micOwner,at:now(),quiet:status.quiet})
+      })
+    }
     GM_addValueChangeListener(RESUME_GATE,(_name,_old,item)=>{
       if (!item || !session || session!==micOwner || hot?.signal.aborted || validUntil<now() ||
           item.tag!==session.slice(0,12) || !Number.isFinite(item.at) || Math.abs(now()-item.at)>2000 ||
@@ -677,7 +689,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.40'
+      document.documentElement.dataset.tabDictationVersion = '1.19.41'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'

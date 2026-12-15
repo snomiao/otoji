@@ -74,7 +74,7 @@ test('loading or failed Dev leaves production active, including failed initial m
   const h=fixture()
   h.production()
   h.development()
-  assert.equal(h.requests.length,1)
+  assert.equal(h.requests.length,2)
   h.begin()
   assert.deepEqual(h.log,['prod start'])
   h.respond('',500)
@@ -87,7 +87,7 @@ test('loading or failed Dev leaves production active, including failed initial m
   assert.equal(h.log.at(-1),'prod event')
 })
 
-test('late Dev success cancels all production work and stale callbacks, then releases on stop',async()=>{
+test('late Dev success cancels all production work and stale callbacks, and stays active for idle labels on stop',async()=>{
   const h=fixture()
   h.production()
   const pending=h.requests[0], listener=[...h.listeners.values()][0], menu=[...h.menus.values()][0]
@@ -104,23 +104,26 @@ test('late Dev success cancels all production work and stale callbacks, then rel
   assert.deepEqual(h.log,['prod start','dev start','prod stop'])
   h.end()
   await tick()
-  assert.deepEqual(h.log.slice(-2),['dev stop','prod start'])
-  assert.equal(h.menus.size,1)
-  assert.equal(h.listeners.size,1)
+  assert.deepEqual(h.log,['prod start','dev start','prod stop'])
+  assert.equal(h.menus.size,0)
+  assert.equal(h.listeners.size,0)
 })
 
-test('production arriving second defers to mounted Dev, survives rollback and takes over after expiry',async()=>{
+test('production arriving second defers to mounted Dev, survives rollback and stays deferred after mic expiry',async()=>{
   const h=fixture()
   h.begin(); h.development(); h.respond(); h.production()
   await tick()
   assert.deepEqual(h.log,['dev start'])
   h.set(revision,'9')
+  assert.equal(h.requests.length,1)
+  h.set('tab-dictation.quiet.v1',{key:'a'.repeat(48),at:10000,quiet:true})
+  assert.equal(h.requests.length,2)
   h.respond('throw Error("bad reload")')
   await tick()
   assert.ok(!h.log.includes('prod start'))
   h.expire()
   await tick()
-  assert.deepEqual(h.log.slice(-2),['dev stop','prod start'])
+  assert.deepEqual(h.log,['dev start','dev stop','dev start','dev stop','dev start'])
 })
 
 test('hub claims only after mount, and a page message alone cannot claim Dev or supply code',async()=>{

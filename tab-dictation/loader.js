@@ -5,11 +5,13 @@ const setDevActive = typeof dictationEdition === 'function' ? dictationEdition('
 const base = '__TAB_DICTATION_BASE__'
 const client = base + '/tab-dictation.user.js'
 const state = 'tab-dictation.live.v1'
+const quiet = 'tab-dictation.quiet.v1'
 const changes = 'tab-dictation.hmr.v1'
 const isHub = location.origin + location.pathname === base + '/' ||
   (location.pathname === '/otoji/' && [location.origin+'/dictation',location.origin+'/dictation-dev'].includes(base)) /*__browser_home__*/
-let requested = false, current, socket, retry
-let wanted = GM_getValue(changes, '') || 'initial'
+let requested, current, socket, retry
+const stored = GM_getValue(changes, '')
+let wanted = typeof stored==='string' && /^\d{1,24}$/.test(stored) ? stored : 'initial'
 let applied = ''
 const data = {}
 
@@ -69,95 +71,122 @@ function mount(run) {
   return {run, dispose}
 }
 
-// The hub itself remains useful before the microphone starts. In ordinary
-// documents only a mounted client for a fresh Dev recording takes precedence.
-let expiry
-function refreshEdition() {
+// A successful Dev client also owns idle names and typed sessions. Keep that
+// exact instance alive until a complete replacement can safely take over.
+let expiry, staged, installing=false
+function safeToMount() {
   clearTimeout(expiry)
-  if (!isHub && current) {
-    const live = GM_getValue(state, null)
-    const age = Date.now() - live?.at
-    if (!live?.key || !(Math.abs(age) < 15000)) {
-      current.dispose()
-      current = null
-      applied = ''
-    } else if (typeof dictationEdition === 'function') {
-      expiry = setTimeout(refreshEdition, 15001 - age)
-    }
+  if (!isHub && (document.hidden || !document.hasFocus())) return false
+  if (!current) return true
+  const live = GM_getValue(state,null)
+  const now = Date.now(), age = now - live?.at
+  if (!live?.key || !(Math.abs(age)<15000)) return true
+  const marker = GM_getValue(quiet,null)
+  if (marker?.key===live.key && marker.quiet===true && Number.isSafeInteger(marker.at) &&
+      marker.at<=now && now-marker.at<5500) return true
+  // A killed microphone tab may never write a final state transition.
+  expiry = setTimeout(load,15001-age)
+  return false
+}
+
+function warn() {
+  console.warn('Tab Dictation Dev could not activate the latest client. The previous version was retained.')
+}
+
+function install() {
+  if (!staged || staged.revision!==wanted || !safeToMount()) return
+  const {run,revision} = staged
+  staged = null
+  // A newly mounted hub can synchronously publish live/quiet state.
+  // Do not start a second installer from those manager callbacks.
+  installing=true
+  try { replace(run,revision) }
+  finally {
+    installing=false
+    if (wanted!==revision) queueMicrotask(load)
   }
-  setDevActive(!!current)
+}
+function replace(run,revision) {
+  const previous = current
+  previous?.dispose()
+  const saved = {...data}
+  current = null
+  try { current = mount(run) }
+  catch {
+    for (const key of Object.keys(data)) delete data[key]
+    Object.assign(data, saved)
+    try { if (previous) current = mount(previous.run) } catch { applied = '' }
+    setDevActive(!!current)
+    return warn()
+  }
+  applied = revision
+  setDevActive(true)
 }
 
 function load() {
-  if (requested || applied === wanted) return
-  if (!isHub && (!document.hasFocus() || document.hidden)) return
-  const live = GM_getValue(state, null)
-  if (!isHub && !(live?.key && Math.abs(Date.now() - live.at) < 15000)) return
-  requested = true
+  if (installing || requested || applied===wanted) return
+  if (staged) return install()
+  if (!safeToMount()) return
   const revision = wanted
+  // Identify individual attempts, including retries of the same revision.
+  // Managers can still dispatch callbacks after an error or timeout.
+  const attempt = requested = {}
   const fail = () => {
-    requested = false
-    console.warn('Tab Dictation Dev could not activate the latest client. The previous version was retained.')
+    if (requested !== attempt) return
+    requested = null
+    warn()
     if (wanted !== revision) queueMicrotask(load)
   }
-  GM_xmlhttpRequest({
-    method:'GET', url:client, anonymous:true, nocache:true, timeout:12000,
-    onerror:fail, onabort:fail, ontimeout:fail,
-    onload(response) {
-      if (response?.status !== 200 || typeof response.responseText !== 'string' || (response.finalUrl && response.finalUrl !== client) ||
-          !response.responseText.startsWith('// ==UserScript==') ||
-          !response.responseText.includes("const HUB = '" + base + "'")) return fail()
-      if (revision !== wanted) { requested = false; return load() }
-      if (!isHub) {
-        const latest = GM_getValue(state, null)
-        if (document.hidden || !document.hasFocus() || !latest?.key || !(Math.abs(Date.now() - latest.at) < 15000)) {
-          requested = false
-          return
-        }
-      }
-      let run
-      try {
-        run = new Function('GM_getValue', 'GM_setValue', 'GM_addValueChangeListener',
-          'GM_removeValueChangeListener', 'GM_deleteValue', 'GM_xmlhttpRequest',
-          'GM_registerMenuCommand', 'GM_openInTab', '__tdHot', 'setTimeout', 'clearTimeout',
-          response.responseText)
-      } catch { return fail() }
-      const previous = current
-      previous?.dispose()
-      const saved = {...data}
-      current = null
-      try { current = mount(run) }
-      catch {
-        for (const key of Object.keys(data)) delete data[key]
-        Object.assign(data, saved)
-        try { if (previous) current = mount(previous.run) } catch { applied = '' }
-        refreshEdition()
-        return fail()
-      }
-      applied = revision
-      requested = false
-      refreshEdition()
-    }
-  })
+  const receive = response => {
+    if (requested !== attempt) return
+    if (revision !== wanted) { requested = null; return load() }
+    if (response?.status !== 200 || typeof response.responseText !== 'string' ||
+        (response.finalUrl && response.finalUrl !== client) ||
+        !response.responseText.startsWith('// ==UserScript==') ||
+        !response.responseText.includes("const HUB = '" + base + "'")) return fail()
+    let run
+    try {
+      run = new Function('GM_getValue', 'GM_setValue', 'GM_addValueChangeListener',
+        'GM_removeValueChangeListener', 'GM_deleteValue', 'GM_xmlhttpRequest',
+        'GM_registerMenuCommand', 'GM_openInTab', '__tdHot', 'setTimeout', 'clearTimeout',
+        response.responseText)
+    } catch { return fail() }
+    requested = null
+    staged = {revision,run}
+    // Speech may have resumed, the owner may have changed, or this page may
+    // now be hidden. Hold the latest validated client until the next safe edge.
+    install()
+  }
+  try {
+    GM_xmlhttpRequest({
+      method:'GET', url:client, anonymous:true, nocache:true, timeout:12000,
+      onerror:fail, onabort:fail, ontimeout:fail, onload:receive
+    })
+  } catch { fail() }
 }
 
+function newer(revision) {
+  return typeof revision==='string' && /^\d{1,24}$/.test(revision) && revision!==wanted &&
+    (!/^\d+$/.test(wanted) || BigInt(revision)>BigInt(wanted))
+}
 function revise(revision) {
-  if (typeof revision !== 'string' || !/^\d{1,24}$/.test(revision) || revision === wanted) return
-  if (/^\d+$/.test(wanted) && BigInt(revision) <= BigInt(wanted)) return
+  if (!newer(revision)) return
   wanted = revision
-  if (!isHub && (document.hidden || !document.hasFocus())) {
-    current?.dispose()
-    current = null
-    applied = ''
-    refreshEdition()
-  }
+  staged = null
   load()
 }
+function resume() {
+  // A restored page may have missed manager callbacks while frozen.
+  const revision = GM_getValue(changes,'')
+  if (newer(revision)) revise(revision)
+  else load()
+}
 GM_addValueChangeListener(changes, (_key, _old, value) => revise(value))
-GM_addValueChangeListener(state, () => { refreshEdition(); load() })
-window.addEventListener('pageshow', () => { refreshEdition(); load() })
-window.addEventListener('focus', load, true)
-document.addEventListener('visibilitychange', load, true)
+GM_addValueChangeListener(state, load)
+GM_addValueChangeListener(quiet, load)
+window.addEventListener('pageshow', resume)
+window.addEventListener('focus', resume, true)
+document.addEventListener('visibilitychange', resume, true)
 if (!isHub) GM_registerMenuCommand('打开常驻页 · Dev', () => GM_openInTab(base + '/', {active:true}))
 
 if (isHub) {
@@ -165,8 +194,8 @@ if (isHub) {
     let change
     try { change = JSON.parse(event.detail) } catch { return }
     if (!Array.isArray(change?.files) || !/^\d{1,24}$/.test(change.revision)) return
-    const relevant = ['client.user.js','reading-client.js','wake-client.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
-    if (change.files.some(name => relevant.includes(name))) {
+    const relevant = ['client.user.js','reading-client.js','wake-client.js','badge-panel.js','badge-data.js','edition.js','common-words.bloom','browser/relay.js','loader.js']
+    if (newer(String(change.revision)) && change.files.some(name => relevant.includes(name))) {
       GM_setValue(changes, String(change.revision))
       revise(String(change.revision))
     }
@@ -182,7 +211,7 @@ if (isHub) {
       if (socket !== ws || !payload || typeof payload !== 'object') return
       const {files, revision} = payload
       if (!Array.isArray(files) || !/^\d{1,24}$/.test(revision)) return
-      if (!payload.initial || (applied && revision !== '0' && revision !== wanted))
+      if (!payload.initial || (String(revision)!=='0' && newer(String(revision))))
         document.dispatchEvent(new CustomEvent('tab-dictation:update', {detail:JSON.stringify({files,revision})}))
     }
     ws.onclose = () => {
@@ -194,7 +223,7 @@ if (isHub) {
   const mark = () => {
     const data = document.documentElement.dataset
     data.tabDictationDev = '1'
-    data.tabDictationLoaderVersion = '1.4.2'
+    data.tabDictationLoaderVersion = '1.4.3'
     if (data.tabDictation === '1') document.dispatchEvent(new Event('tab-dictation:installed'))
     connect()
   }

@@ -186,7 +186,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
   // Inactive labels stay in this document. They have no session handle,
   // editor snapshot, or authority to write. Promotion requires the ordinary
   // encrypted bind and the owner's conflict and vocabulary checks.
-  const idleFields=new Map(), preferred=new WeakMap()
+  const idleFields=new Map(), preferred=hot?.data?.preferredNames || new WeakMap()
   const idleSettings=()=>!local && !disposed && !hot?.signal.aborted && !key && !session() && idleNames?.()
   function idleSafe(el){
     return safe(el) && !(el.isContentEditable && el.parentElement?.isContentEditable) &&
@@ -263,7 +263,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       if(automatic()) void Promise.resolve().then(discover)
       return
     }
-    if(local && key && !next && bindings.size && owner()===session())tone('disconnect')
+    if(local && !disposed && key && !next && bindings.size && owner()===session())tone('disconnect')
     if(!local && idleNames && !disposed){
       idleDirty=true
       // Opening the real microphone replaces a temporary typed session.
@@ -275,6 +275,22 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     }
     reset()
     key = next
+    const saved=hot?.data?.wakeSnapshot
+    if(saved && key){
+      delete hot.data.wakeSnapshot
+      if(saved.key===key && saved.page===pageId()){
+        for(const [name,dest] of saved.bindings)bindings.set(name,dest)
+        for(const [ref,dest] of saved.fields){
+          if(!unchanged(dest) || value(dest.el)!==dest.previous)continue
+          fields.set(ref,dest)
+          assigned.add(dest.el)
+        }
+        for(const [ref,item] of saved.seen)seen.set(ref,item)
+        for(const ref of saved.received)received.add(ref)
+        draw()
+        refreshNames()
+      }
+    }
     if(!local && !key && idleNames)syncIdle()
     else if(!automatic() && idleFields.size){idleFields.clear();badges?.refresh()}
     if(automatic()) void Promise.resolve().then(discover)
@@ -1457,7 +1473,17 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       status('已清除全部唤醒词')
     },true)
   }
-  hot?.dispose(()=>{ disposed = true; sync() })
+  hot?.dispose(data=>{
+    if(data){
+      data.preferredNames=preferred
+      if(key && !liveState()?.typed)data.wakeSnapshot={key,page:pageId(),bindings:new Map(bindings),
+        fields:[...fields].filter(([,dest])=>!dest.clicked && !dest.draft),
+        seen:new Map(seen),received:new Set(received)}
+      else delete data.wakeSnapshot
+    }
+    disposed=true
+    sync()
+  })
   return sync
 }
 
