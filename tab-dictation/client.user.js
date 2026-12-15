@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.41
-// @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
+// @version      1.19.42
+// @description  正式版 · 跨页听写与指名投送。最近更新: 2026-12-15 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -688,7 +688,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.41'
+      document.documentElement.dataset.tabDictationVersion = '1.19.42'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
