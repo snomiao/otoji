@@ -890,7 +890,7 @@
     return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) ? button : null
   }
 
-  // Keep Quill's paragraph and the selection in any other focused editor.
+  // Keep a single plain paragraph and the selection in any other focused editor.
   function slackInsert(el,text,caret) {
     const p = el.firstElementChild
     if (!p || p.tagName !== 'P' || el.childNodes.length !== 1 || p.querySelector(':not(br)') ||
@@ -932,6 +932,11 @@
     return !!hit && surface.contains(hit)
   }
 
+  function dotPage() {
+    return location.origin==='https://chatgpt.com' &&
+      /^\/dots\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}~[a-f\d]{32}\/?$/i.test(location.pathname)
+  }
+
   function sendControl(el,routed = false,inspect = false,namedRoute = false) {
     const fixed = routed || pinned(el)
     // Resolve again at dispatch time. Never guess from icon shape or button order.
@@ -951,8 +956,14 @@
       /^(?:add (?:files|photos)(?: and more)?|添加文件等内容)$/i.test(button.getAttribute('aria-label') || '')
     if ((!el.isContentEditable && el.form !== form) || (el.hasAttribute('form') && !form)) return null
     const buttons = 'button,[role="button"],input[type="submit"]'
+    // Dot uses a formless composer nested in a five-level editor wrapper.
+    // Never widen the ancestor search or accept sibling controls on other sites.
+    const dot = !form && dotPage() &&
+      el.isContentEditable && el.getAttribute('role')==='textbox' &&
+      /^(?:消息|訊息|message|メッセージ)$/i.test(el.getAttribute('aria-label')||'')
     let scope = form || el.parentElement
-    if (!form && scope && !scope.querySelector(buttons)) scope = scope.parentElement
+    for(let depth=1;!form && depth<(dot?5:2) && scope && !scope.querySelector(buttons);depth++)
+      scope = scope.parentElement
     if (!scope || scope === document.body || scope === document.documentElement || scope.querySelector('form')) return null
     if (form && Array.from(form.elements).some(control => !form.contains(control))) return null
 
@@ -987,7 +998,10 @@
     const marked = /^(?:(?:chat|composer)-)?send(?:-message)?-button$/i
     let result = null
     const controls = scope.querySelectorAll(buttons)
-    if (!form && controls.length !== 1) return null
+    if (!form && controls.length !== (dot?3:1)) return null
+    const add = /^(?:添加文件等内容|新增檔案等內容|add (?:files|photos)(?: and more)?|ファイルなどを追加)$/i
+    const dictate = /^(?:听写|聽寫|dictate|音声入力)$/i
+    let hasAdd=false, hasDictate=false
     for (const button of controls) {
       if (button === el || el.contains(button) || button.contains(el) ||
           (button.tagName === 'INPUT' && button.type !== 'submit') ||
@@ -1018,6 +1032,14 @@
       }
       const labels = names.map(name => name?.trim().replace(/\s+/g, ' ')).filter(Boolean)
       const marker = marked.test(button.getAttribute('data-testid') || '')
+      if(dot){
+        if(button.tagName!=='BUTTON' || button.type!=='button' || button.hasAttribute('form') ||
+           !button.getAttribute('aria-label')?.trim() || button.getAttribute('aria-expanded')==='true' ||
+           button.closest('[hidden],[inert],[aria-hidden="true"],[aria-busy="true"]'))return null
+        if(!marker && !hasAdd && labels.every(label=>add.test(label))){hasAdd=true;continue}
+        if(!marker && !hasDictate && labels.every(label=>dictate.test(label))){hasDictate=true;continue}
+        if(!labels.length || labels.some(label=>!named.test(label)))return null
+      }
       if (!marker && !labels.some(text => named.test(text))) {
         if (!form || button.type === 'submit' || labels.some(unsafe)) return null
         continue
@@ -1026,6 +1048,7 @@
           (chatgpt && (button.tagName !== 'BUTTON' || button.type !== 'submit' || !labels.length))) return null
       result = button
     }
+    if (dot && (!hasAdd || !hasDictate)) return null
     if (!result?.isConnected ||
         result.closest('[hidden],[inert],[data-private],[aria-hidden="true"],[aria-busy="true"],[data-no-dictation]')) return null
     // An empty composer may disable its button. This identity check never
@@ -1889,6 +1912,12 @@ SOFTWARE.
   }
   hot?.dispose(()=>closePanel?.())
   on(window,'pagehide',()=>closePanel?.())
+  function aboveComposer(y,h,dy,r) {
+    if(y+dy+h>r.top-12 && y+dy<r.bottom+12 && r.top-dy>=h+16)
+      return r.top-dy-h-16
+    return y
+  }
+
   function installBadgePosition(host, tag, stack, menu, pop, updateMenu) {
     // Store only fractions of the travel range. The endpoints double as dock
     // positions, so no site, editor, display dimensions or text is persisted.
@@ -1926,7 +1955,11 @@ SOFTWARE.
       const w = tag.offsetWidth, h = tag.offsetHeight
       const maxX = Math.max(0,width-w), maxY = Math.max(0,height-h)
       const x = clamp(point ? point.x-dx : position ? position.x*maxX : maxX-14,maxX)
-      const y = clamp(point ? point.y-dy : position ? position.y*maxY : maxY-14,maxY)
+      let y = clamp(point ? point.y-dy : position ? position.y*maxY : maxY-14,maxY)
+      // A bottom composer may put Send under the floating OTOJI pill.
+      // Move only the default position, never bypass the actual hit test.
+      if(!point && !position && dotPage() && active?.group?.el)
+        y=aboveComposer(y,h,dy,active.group.el.getBoundingClientRect())
       host.style.setProperty('left',x+dx+'px','important')
       host.style.setProperty('top',y+dy+'px','important')
       const left = x <= maxX/2, below = y < Math.min(150,maxY/2)
@@ -3544,6 +3577,13 @@ SOFTWARE.
   GM_addValueChangeListener(TYPED,()=>{if(!hot?.signal.aborted)syncTyped()})
   hot?.dispose(()=>{closeTyped();clearTimeout(expiryTimer)})
   const previews=new WeakMap()
+  // Appending root text outside Dot's editable paragraph creates a stray line.
+  function chatParagraph(el) {
+    if (!el.matches('[role="textbox"]') || el.childNodes.length!==1) return null
+    const line=el.firstElementChild
+    return line?.tagName==='P' && line.childNodes.length<=1 &&
+      (!line.firstChild || line.firstChild.nodeType===3 || line.firstChild.nodeName==='BR') ? line : null
+  }
   function routeDraft(el,text,sending=false){
     return previewDraft(el,id(),text,true,sending)
   }
@@ -3558,8 +3598,13 @@ SOFTWARE.
     if(final)previews.delete(el)
     if(!pending && !text)return true
     const draft=pending || {token,key:routeKey(),base:value(el),expected:value(el),parent:el.parentElement,form:el.form,page:pageId}
+    if(!pending && !draft.base && el.isContentEditable && dotPage()){
+      draft.line=chatParagraph(el)
+      if(!draft.line)return false
+    }
     const valid=()=>draft.key && draft.key===routeKey() && samePage() && draft.page===pageId &&
       draft.parent===el.parentElement && draft.form===el.form && namedEligible(el,true,true) &&
+      (!draft.line || draft.line===chatParagraph(el)) &&
       !terminalScreen(el) && value(el)===draft.expected && (!draft.node || draft.node.parentNode===el)
     if(rendering || !valid() || /[\r\n]/.test(text) || (sending && draft.base))return false
     const before=draft.base
@@ -3572,7 +3617,8 @@ SOFTWARE.
     try {
       if(next!==draft.expected){
         if(!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) || !valid())return false
-        if(slackEditor(el)){
+        if(slackEditor(el) || draft.line){
+          if(draft.line && el.querySelector('[contenteditable="false"]'))return false
           if(!slackInsert(el,next,next.length))return false
         }else if(el.isContentEditable){
           if(el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]'))return false
@@ -3690,7 +3736,10 @@ SOFTWARE.
     on(document,'tab-dictation:ready',dashboardReady)
     if(document.documentElement?.dataset.tabDictationHandoff==='1')dashboardReady()
   }
-  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
+  // Dot re-renders its editor during partial hypotheses. Use the existing
+  // final-only capability there; never retry a preview rejected as stale.
+  const finalOnly = dotPage()
+  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft:finalOnly?null:previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),
