@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
+function fixture({sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -30,6 +30,7 @@ function fixture({commonWord,nameCatalog,collisions=false,wakeSend=false,onDecis
     const context = {
       document:doc,location,clearTimeout,CustomEvent,window:win,
       setTimeout(fn,ms) {
+        if(timers && ms===12000){timers.push(fn);return}
         if (wakeSend && ms <= 180) return queueMicrotask(fn)
         const t=setTimeout(fn,ms); t.unref(); return t
       },
@@ -44,7 +45,7 @@ function fixture({commonWord,nameCatalog,collisions=false,wakeSend=false,onDecis
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,sendFeedback,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -711,4 +712,67 @@ test('automatic names skip common words, recent notes and hotwords without chang
       assert.ok((await first.sync.manage('list')).includes(seed))
     }
   }
+})
+
+test('flat feedback grammar parses revisions, submits only the confirmed literal, never repeats',async()=>{
+  const received=[]
+  const {hub,first,log}=fixture({sendFeedback:async text=>{received.push(text);return true}})
+  hub.ui['command-state']={dataset:{}}
+  const preview=text=>hub.sync.preview({text,start:1,target:'target'},true)
+  assert.equal(preview('小音小音，发送反馈'),'发送反馈 · 听取内容')
+  assert.equal(preview('小音小音发送反馈按钮颜色立即执行'),'发送反馈 · 等待定稿')
+  assert.equal(hub.ui['command-state'].dataset.phase,'confirmed')
+  assert.equal(received.length,0)
+  const list=['小音小音，發送反饋，按钮','小音小音发送草稿','需要改色，立即','執行。']
+  log(list.slice(0,3))
+  await sleep(5)
+  assert.equal(received.length,0)
+  log(list)
+  log(list)
+  await sleep(5)
+  assert.deepEqual(received,['按钮小音小音发送草稿需要改色'])
+  assert.equal(first.el.value,'draft')
+  assert.match(hub.ui.status.textContent,/送达/)
+  assert.equal(hub.ui['command-state'].dataset.phase,'idle')
+})
+test('timeout unwinds the command to idle and stale callbacks cannot cancel a later command',async()=>{
+  const received=[],timers=[],events=[]
+  const {hub,log}=fixture({timers,sendFeedback:async text=>{received.push(text);return true}})
+  hub.doc.addEventListener('tab-dictation:command-panic',e=>events.push(e.detail))
+  log(['小音小音发送反馈不要发'])
+  await sleep(5)
+  timers[0]()
+  assert.deepEqual(events,['timeout'])
+  assert.equal(hub.sync.shouldSuppress({text:'普通听写'}),false)
+  log(['小音小音发送反馈不要发','立即执行','小音小音发送反馈重新开始'])
+  await sleep(5)
+  timers[0]()
+  log(['小音小音发送反馈不要发','立即执行','小音小音发送反馈重新开始','立即执行'])
+  await sleep(5)
+  assert.deepEqual(received,['重新开始'])
+  assert.deepEqual(events,['timeout'])
+})
+test('feedback never dispatches empty, oversized, masked or unconfirmed content',async()=>{
+  const sent=[]
+  const {log}=fixture({sendFeedback:async t=>sent.push(t)})
+  log(['小音小音发送反馈立即执行'])
+  log(['小音小音发送反馈'+'a'.repeat(1001)+'立即执行'],{start:2})
+  log(['小音小音发送反馈内容立即执行'],{start:3,reason:'sensitive'})
+  log(['小音小音发送反馈内容立即执行'],{start:4,finalized:0})
+  await sleep(10)
+  assert.deepEqual(sent,[])
+})
+
+test('network timeout reaches parent once and never retries or writes the command',async()=>{
+  const events=[]
+  let count=0
+  const {hub,log,first}=fixture({sendFeedback:async()=>{count++;throw new DOMException('timeout','TimeoutError')}})
+  hub.doc.addEventListener('tab-dictation:command-panic',event=>events.push(event.detail))
+  const lines=['小音小音发送反馈桌面太大立即执行']
+  log(lines);log(lines)
+  await sleep(10)
+  assert.deepEqual(events,['feedback-timeout'])
+  assert.equal(count,1)
+  assert.equal(first.el.value,'draft')
+  assert.match(hub.ui.status.textContent,/未自动重试/)
 })

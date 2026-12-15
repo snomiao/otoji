@@ -447,9 +447,11 @@
         <label>执行口令<input id="command-end" autocomplete="off" value="立即执行" minlength="4" maxlength="32" required></label>
       </div>
       <p id="command-validation" role="status">前缀和执行口令各至少 4 个字，空格不计。</p>
-      <p class="command-examples"><strong id="command-example">小音小音发送草稿立即执行</strong><br><span id="command-target-example">小音小音 原神 启动 立即执行</span></p>
+      <p id="command-state" role="status">等待唤名</p>
+      <p class="command-examples"><strong id="command-example">小音小音发送草稿立即执行</strong><br><span id="command-feedback-example">小音小音发送反馈按钮太小立即执行</span><br><span id="command-target-example">小音小音 原神 启动 立即执行</span></p>
       <p>先叫「小音小音」，再说环境名、参数和指令，最后说执行口令确认。环境名可用标签页标题或已绑定的输入框名。省略时使用当前焦点。发送草稿、清除草稿只操作未经修改的 OTOJI 草稿。</p>
-      <p>内置指令 · 发送草稿 / 清除草稿 / 绑定 / 解绑 / 绑定选区朗读 / 列表 / 帮助</p>
+      <p><a href="https://otoji.org/feedback" target="_blank" rel="noreferrer">发送反馈</a>只会在执行口令定稿后将反馈正文投递到管理团队的私密 Slack 频道。请在 12 秒内说完，勿含隐私或密钥。</p>
+      <p>内置指令 · 发送反馈 / 发送草稿 / 清除草稿 / 绑定 / 解绑 / 绑定选区朗读 / 列表 / 帮助</p>
       <div class="line wake-chat-head">
         <h3 id="wake-chat-title">指令记录</h3>
         <button type="button" id="wake-chat-clear">清空对话</button>
@@ -583,7 +585,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.36</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.37</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

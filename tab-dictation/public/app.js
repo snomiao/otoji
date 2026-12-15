@@ -1258,6 +1258,7 @@
         note.textContent=ok ? '前缀和执行口令各至少 4 个字，空格不计。' : '指令已暂停。请各输入至少 4 个汉字、字母或数字，空格不计。'
         const [start,end]=pair
         $('command-example').textContent=ok ? [start,'发送草稿',end].join(/[a-z]/i.test(start+end)?' ':'') : ''
+        if($('command-feedback-example'))$('command-feedback-example').textContent=ok ? [start,'发送反馈','按钮太小',end].join(' ') : ''
         $('command-target-example').textContent=ok ? [start,'原神','启动',end].join(' ') : ''
         if (ok && save) {
           try { localStorage.setItem(storage,JSON.stringify(pair)) }
@@ -1555,6 +1556,13 @@
         if (current?.key) announce(current.key)
       })
     }
+    listen(document,'tab-dictation:command-panic',event=>{
+      if(!current?.key)return
+      const line=$('command-state')
+      if(line)line.textContent=event.detail==='timeout'?'指令超时 · 等待唤名':
+        event.detail==='feedback-timeout'?'反馈投送超时 · 未重试':'指令已取消 · 等待唤名'
+      if(['timeout','feedback-timeout'].includes(event.detail))cue('leave')
+    })
     listen(document,'tab-dictation:command-confirm',()=>{
       if (current?.key && commands?.checked && speakCommand?.checked) reading?.confirm?.()
     })
@@ -1924,7 +1932,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.36', latestLoader = '1.4.2'
+    const latestClient = '1.19.37', latestLoader = '1.4.2'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
