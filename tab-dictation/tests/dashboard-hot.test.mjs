@@ -301,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.56/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.57/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.56 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.57 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.56'
+  data.tabDictationVersion = '1.19.57'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.57'
+  data.tabDictationVersion = '1.19.58'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -326,7 +326,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.56'
+  data.tabDictationVersion = '1.19.57'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1842,4 +1842,21 @@ test('private BYOK uses the browser relay without a local download or server ASR
   assert.equal(h.relay(),true)
   assert.ok(events.some(e=>e.browserSession===true))
   h.emit('stop')
+})
+
+test('Metal ASR uses the local engine without downloading or opening a JR ASR socket',async()=>{
+  for(const browser of [true,false]){
+    const h=fixture({browser,privateBrowser:!browser})
+    h.document.documentElement.dataset.tabDictationBrowser='1'
+    const model=h.field('asr-model')
+    model.value='browser-native'
+    model.dispatchEvent(new Event('change'))
+    await h.start()
+    assert.equal(h.requestedModel,'native')
+    assert.equal(h.workerURL,undefined)
+    assert.equal(h.sockets[0].url,undefined)
+    assert.equal(h.field('service-local').hidden,false)
+    assert.match(h.field('model').textContent,/Whisper Small · Metal/)
+    h.emit('stop')
+  }
 })

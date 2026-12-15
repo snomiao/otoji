@@ -806,7 +806,43 @@
     } catch { return false }
   }
 
+  // A local decoder has the worker interface but no provider URL, token or fallback.
+  function nativeDecoder() {
+    const controller=new AbortController()
+    const base='http://127.0.0.1:17866'
+    let ready=false
+    return {
+      terminate(){controller.abort()},
+      async postMessage({type,id,samples}){
+        if(controller.signal.aborted)return
+        try{
+          const init={credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
+            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(type==='prepare'?8000:30000)])}
+          if(type==='prepare'){
+            const response=await fetch(base+'/health',init)
+            const data=await response.json()
+            if(!response.ok || data?.ok!==true || data.service!=='otoji-native' || data.gpu!=='Metal' ||
+              data.model!=='Whisper Small')throw Error()
+            ready=true
+            if(!controller.signal.aborted)this.onmessage?.({data:{type:'ready'}})
+          }else if(type==='decode' && ready){
+            const pcm=Int16Array.from(samples,n=>Math.max(-32768,Math.min(32767,Math.round(n*32768))))
+            samples.fill(0)
+            const response=await fetch(base+'/decode',{...init,method:'POST',
+              headers:{'Content-Type':'application/octet-stream'},body:pcm})
+            const data=await response.json()
+            if(!response.ok || typeof data?.text!=='string' || data.text.length>8192)throw Error()
+            if(!controller.signal.aborted)this.onmessage?.({data:{type:'result',id,text:data.text.trim()}})
+          }
+        }catch{
+          if(!controller.signal.aborted)this.onmessage?.({data:{type:'error',message:'本机 Metal 识别不可用，请检查 Otoji 本机服务及浏览器本地网络权限。'}})
+        }
+      }
+    }
+  }
+
   async function prepare(progress = () => {}, signal, model = 'auto') {
+    if (model === 'native') return startWorker(progress,signal,'native',nativeDecoder())
     if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base' || model === 'whisper-tiny-gpu') return startWorker(progress, signal, model)
     if (model === 'auto') {
       if (memoryConstrained()) {
@@ -1077,5 +1113,5 @@
     })
   }
 
-  globalThis.TabDictationBrowser = { prepare, prepareApi, modelStatus, deleteModel, setSpeakerLoaded }
+  globalThis.TabDictationBrowser = { prepare, prepareApi, nativeDecoder, modelStatus, deleteModel, setSpeakerLoaded }
 })()

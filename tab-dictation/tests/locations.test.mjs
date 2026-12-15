@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../public/locations.js',import.meta.url),'utf8')
-function fixture(url,browser=false) {
+function fixture(url,browser=false,fetch) {
   const ids=new Map(),rows=[],opened=[],confirmed=[]
   let choice='',allow=false
   class Element {
@@ -39,18 +39,27 @@ function fixture(url,browser=false) {
   select.value='auto'
   ids.set('speaker-model',select)
   ids.set('speaker-record',new Element())
+  if(fetch){
+    const asr=new Element()
+    asr.options=[]
+    asr.add(new Option('自动','auto'))
+    asr.value='auto'
+    ids.set('asr-model',asr)
+    ids.set('native-connect',new Element())
+    ids.set('native-status',new Element())
+  }
   const document={documentElement:{dataset:{browser:String(browser)}},
     getElementById:id=>ids.get(id),createElement:()=>new Element()}
   const window={prompt:()=>choice,confirm:text=>{confirmed.push(text);return allow},
     alert(){},open:(...args)=>opened.push(args)}
-  runInNewContext(source,{document,location:new URL(url),window,Option,URL})
+  runInNewContext(source,{AbortSignal,navigator:{},fetch,document,location:new URL(url),window,Option,URL})
   function mount(){
     const ctrl=new AbortController()
     window.TabDictationLocations.mount(ctrl.signal,()=>{})
     return ctrl
   }
   const signal=mount()
-  return {select,rows,opened,confirmed,mount,signal,option:k=>select.options.find(o=>o.value===k),
+  return {ids,select,rows,opened,confirmed,mount,signal,option:k=>select.options.find(o=>o.value===k),
     setURL:v=>choice=v,approve:()=>allow=true}
 }
 
@@ -106,4 +115,29 @@ test('remount cleans the old location controls and keeps a single navigation lis
   h.select.pick('browser')
   assert.deepEqual(h.opened,[['https://otoji.org/dictation/','_blank','noopener,noreferrer']])
   assert.equal(h.select.value,'auto')
+})
+
+test('Metal discovery requires a trusted click and verifies the loopback service',async()=>{
+  const requests=[]
+  const data={ok:true,service:'other',model:'Whisper Small',gpu:'Metal'}
+  const h=fixture('https://jr.example.org/otoji/',false,async(url,init)=>{
+    requests.push({url,init})
+    return {ok:true,json:async()=>data}
+  })
+  const click=[...h.ids.get('native-connect').listeners.click][0]
+  const options=()=>h.ids.get('asr-model').options.filter(o=>o.value==='browser-native')
+  await click({isTrusted:false})
+  assert.equal(requests.length,0)
+  await click({isTrusted:true})
+  assert.equal(options().length,0)
+  assert.match(h.ids.get('native-status').textContent,/无法连接/)
+  data.service='otoji-native'
+  await click({isTrusted:true})
+  assert.equal(requests[1].url,'http://127.0.0.1:17866/health')
+  assert.equal(requests[1].init.redirect,'error')
+  assert.equal(requests[1].init.credentials,'omit')
+  assert.equal(options().length,1)
+  assert.equal(options()[0].dataset.export,'Metal')
+  assert.equal(h.ids.get('asr-model').value,'auto')
+  h.signal.abort()
 })

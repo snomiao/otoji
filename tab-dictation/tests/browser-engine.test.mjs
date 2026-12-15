@@ -1356,3 +1356,31 @@ test('a probe decoder can take over only between utterances without replacing th
   h.socket.close()
   assert.ok(next.terminated)
 })
+
+test('native mode checks the fixed loopback service and streams PCM without credentials',async()=>{
+  const calls=[]
+  const h=harness('native',{AbortSignal,AbortController,fetch:async(url,init)=>{
+    calls.push({url,init})
+    return {ok:true,json:async()=>url.endsWith('/health')?
+      {service:'otoji-native',ok:true,gpu:'Metal',model:'Whisper Small'}:{text:' native sentence '}}
+  }})
+  const ready=await h.pending
+  assert.equal(ready.model,'native')
+  const worker=h.engine.nativeDecoder()
+  let packet
+  worker.onmessage=({data})=>{packet=data}
+  await worker.postMessage({type:'prepare'})
+  await worker.postMessage({type:'decode',id:42,samples:new Float32Array([-1,0,1])})
+  assert.equal(packet.text,'native sentence')
+  assert.equal(packet.id,42)
+  assert.deepEqual([...calls.at(-1).init.body],[-32768,0,32767])
+  assert.equal(calls.at(-1).url,'http://127.0.0.1:17866/decode')
+  assert.ok(calls.every(c=>c.init.redirect==='error' && c.init.credentials==='omit'))
+  worker.terminate()
+  ready.close()
+})
+test('native decoder never falls back to remote recognition on an unexpected identity',async()=>{
+  const h=harness('native',{AbortSignal,AbortController,fetch:async()=>({ok:true,json:async()=>({ok:true})})})
+  await assert.rejects(h.pending,/Metal/)
+  assert.equal(h.worker,undefined)
+})
