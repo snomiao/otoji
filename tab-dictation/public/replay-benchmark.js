@@ -1,7 +1,9 @@
-﻿// One explicit, consented PCM sample per run. No mic, delivery, vocabulary or notes.
+// Explicitly consented PCM only, one sample or a stream of recording segments. No mic, delivery, vocabulary or notes.
 ;(() => {
   const rate = 16000
   const tails = new Map()
+  const modes = new Set(['byok','lite','qwen','browser-lite','browser-qwen',
+    'browser-whisper-tiny','browser-whisper-base','browser-whisper-tiny-gpu'])
 
   function localURL(file) {
     const url = new URL(file, document.baseURI)
@@ -61,7 +63,7 @@
         done = true
         signal.removeEventListener('abort', cancel)
         source.onmessage = source.onerror = source.onmessageerror = source.onclose = null
-        try { dispose() } finally { error ? reject(error) : resolve(result) }
+        try { dispose(result) } finally { error ? reject(error) : resolve(result) }
       }
       const fail = () => finish(null, Error('识别测试中断'))
       const cancel = () => finish(null, signal.reason)
@@ -74,7 +76,7 @@
     })
   }
 
-  async function browser(mode, sample, signal, { cacheBrowserModel, engine, managed }) {
+  async function openBrowser(mode, signal, { cacheBrowserModel, engine, managed }) {
     const heap = performance.memory
     const gb = navigator.deviceMemory
     if ((gb > 0 && gb <= (mode === 'qwen' ? 4 : 1)) ||
@@ -96,17 +98,42 @@
       await cacheBrowserModel(signal, () => {}, mode)
       signal.throwIfAborted()
     }
-    const worker = new Worker(source, { type:'module' })
+    return new Worker(source, { type:'module' })
+  }
+
+  async function browser(mode, sample, signal, options, batch) {
+    const warm = batch?.worker
+    const worker = warm || await openBrowser(mode, signal, options)
+    if (signal.aborted) {
+      if (!warm) worker.terminate()
+      signal.throwIfAborted()
+    }
+    const id = batch ? ++batch.id : 1
+    if (batch) batch.worker = worker
+    let decoding = false
+    function decode() {
+      decoding = true
+      const samples = Float32Array.from(sample, value => value / 32768)
+      worker.postMessage({ type:'decode', id, samples, final:true }, [samples.buffer])
+    }
     const pending = session(signal, worker, (msg, finish) => {
-      if (msg.type === 'ready') {
-        const samples = Float32Array.from(sample, value => value / 32768)
-        worker.postMessage({ type:'decode', id:1, samples, final:true }, [samples.buffer])
-      } else if (msg.type === 'result' && msg.id === 1 && typeof msg.text === 'string') {
+      if (msg.type === 'ready' && !decoding) decode()
+      else if (msg.type === 'result' && decoding && msg.id === id && typeof msg.text === 'string') {
         finish({ text:msg.text.trim() })
       } else if (msg.type === 'error') finish(null, Error('浏览器模型测试失败'))
-    }, () => worker.terminate())
-    try { worker.postMessage({ type:'prepare', mode }) }
-    catch (cause) { worker.onerror?.(); await pending; throw cause }
+    }, result => {
+      if (batch) return // review owns the worker until the stream ends.
+      if (result && !signal.aborted && options.offer) {
+        // session() already detached every benchmark handler. Ownership
+        // transfers synchronously unless the recipient declines or throws.
+        try { if (options.offer(worker) !== false) return } catch {}
+      }
+      worker.terminate()
+    })
+    try {
+      if (warm) decode()
+      else worker.postMessage({ type:'prepare', mode })
+    } catch { worker.onerror?.() }
     return pending
   }
 
@@ -158,7 +185,7 @@
     })
   }
 
-  async function execute(mode, sample, parent, options) {
+  async function execute(mode, sample, parent, options, batch) {
     parent?.throwIfAborted()
     const controller = new AbortController()
     const signal = controller.signal
@@ -170,7 +197,7 @@
       let result
       if (mode === 'byok') result = await byok(sample, signal, options.api)
       else if (options.inBrowser || mode.startsWith('browser-'))
-        result = await browser(mode.replace(/^browser-/, ''), sample, signal, options)
+        result = await browser(mode.replace(/^browser-/, ''), sample, signal, options, batch)
       else result = await remote(mode, sample, signal)
       signal.throwIfAborted()
       return { ...result, elapsedMs:performance.now() - start }
@@ -180,20 +207,62 @@
     }
   }
 
-  async function run(path, sample, signal, options = {}) {
-    const mode = path?.mode
-    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen', 'browser-whisper-tiny', 'browser-whisper-base', 'browser-whisper-tiny-gpu'].includes(mode) ||
-        !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
-      throw Error('请选择识别路径和最长 15 秒的测试录音')
-    }
+  function enqueue(path, mode, options, signal, task) {
     const device = path.device || (mode === 'byok' ? 'api' : options.inBrowser || mode.startsWith('browser-') ? 'browser' : 'server')
     const tail = tails.get(device) || Promise.resolve()
-    const job = tail.then(() => execute(mode, sample, signal, options))
-    const next = job.catch(() => {}).finally(() => {
+    const job = interruptible(tail, signal).then(task)
+    // A cancelled waiter must not remove an earlier active device owner.
+    const next = Promise.allSettled([tail, job]).finally(() => {
       if (tails.get(device) === next) tails.delete(device)
     })
     tails.set(device, next)
     return job
   }
-  window.OtojiBenchmark = { run }
+  async function run(path, sample, signal, options = {}) {
+    const mode = path?.mode
+    if (!modes.has(mode) || !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
+      throw Error('请选择识别路径和最长 15 秒的测试录音')
+    }
+    return enqueue(path, mode, options, signal, () => execute(mode, sample, signal, options))
+  }
+
+  // Disk reads and output callbacks may stall. Cancellation must still free
+  // the decoder and device queue without waiting for another input segment.
+  async function interruptible(promise, signal) {
+    if (!signal) return promise
+    let cancel
+    const aborted = new Promise((_, reject) => {
+      cancel = () => reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once:true })
+      if (signal.aborted) cancel()
+    })
+    try { return await Promise.race([promise, aborted]) }
+    finally { signal.removeEventListener('abort', cancel) }
+  }
+
+  async function review(path, chunks, signal, options = {}, onChunk) {
+    const mode = path?.mode
+    if (!modes.has(mode) || typeof onChunk !== 'function') throw Error('请选择重识别路径和输出位置')
+    signal?.throwIfAborted()
+    // Bind the exact consented configuration before waiting for the device.
+    const settings = { ...options, api:options.api && { ...options.api } }
+    return enqueue(path, mode, settings, signal, async () => {
+      signal?.throwIfAborted()
+      const batch = { worker:null, id:0 }
+      async function consume() {
+        for await (const sample of chunks) {
+          signal?.throwIfAborted()
+          if (!(sample instanceof Int16Array) || !sample.length || sample.length > 14 * rate)
+            throw Error('重识别每段应为不超过 14 秒的 16 kHz 单声道录音')
+          const result = await execute(mode, sample, signal, settings, batch)
+          signal?.throwIfAborted()
+          await onChunk(result.text)
+          signal?.throwIfAborted()
+        }
+      }
+      try { await interruptible(consume(), signal) }
+      finally { batch.worker?.terminate() }
+    })
+  }
+  window.OtojiBenchmark = { run, review }
 })()

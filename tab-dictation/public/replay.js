@@ -6,6 +6,44 @@
     let start=0, length=0, expected=0, error='', live=false
     let enabled=true, pending=0, commits=Promise.resolve()
     let playback=null
+    // Automatic results stay in local IndexedDB. Never write content to preferences.
+    const autoKey='otoji.replay.review.v1'
+    const subscribers=new Set()
+    let auto=true
+    try{auto=localStorage.getItem(autoKey)!=='off'}catch{}
+    const autoReview=()=>enabled && auto
+    const onReview=listener=>{
+      subscribers.add(listener)
+      return ()=>subscribers.delete(listener)
+    }
+    function notifyReview(removed){
+      if(removed || !autoReview())reviewGeneration++
+      for(const listener of subscribers)listener({enabled:autoReview(),removed})
+    }
+    function setAutoReview(value){
+      auto=!!value
+      try{localStorage.setItem(autoKey,auto?'on':'off')}catch{}
+      notifyReview()
+    }
+
+    let renderReview,reviewGeneration=0
+    const reviewed=()=>store.reviewed()
+    const readReview=meta=>store.readReview(meta)
+    const onResult=listener=>{renderReview=listener}
+    async function review(update){
+      if(!autoReview())return
+      const current=++reviewGeneration
+      renderReview?.(update)
+      if(!update.complete && !update.updated)return
+      try{
+        await store.putReview(update)
+        if(current===reviewGeneration)renderReview?.({...update,saved:true})
+        return true
+      }catch{
+        if(current===reviewGeneration)renderReview?.({status:'自动重听结果未能保存，请检查浏览器存储。'})
+        return false
+      }
+    }
     function status(){
       return store.status().then(state=>({...state,recording:live && enabled,error:error||state.error}))
     }
@@ -59,10 +97,11 @@
     }
     function setEnabled(value){
       enabled=value
+      notifyReview()
       if(!value)finish()
       else{error='';update()}
     }
-    async function list(from,to){await flush();return store.list(from,to)}
+    async function list(from,to,save=true){if(save)await flush();return store.list(from,to)}
     async function days(from,to){await flush();return store.days(from,to)}
     function stop(){
       const p=playback
@@ -115,6 +154,57 @@
         if(playback===p && cursor>from)progress(cursor)
       }finally{if(playback===p)stop()}
     }
+    // Feed only the approved clip snapshot. Never include later recordings
+    // or fill unrecorded wall-clock gaps with synthetic silence.
+    async function* chunks(from,to,signal,snapshot) {
+      signal.throwIfAborted()
+      const clips=snapshot || await list(from,to)
+      const buffer=new Int16Array(14*rate)
+      let used=0,cursor=from
+      function boundary() {
+        // Prefer the middle of a quiet 100ms window in the last four seconds.
+        let best=buffer.length, power=1600*160**2
+        for(let end=buffer.length;end>=10*rate+1600;end-=320){
+          let sum=0
+          for(let i=end-1600;i<end;i++)sum+=buffer[i]**2
+          if(sum<power){power=sum;best=end-800}
+          if(!power)break
+        }
+        return best
+      }
+      for(const clip of clips.slice().sort((a,b)=>a.start-b.start)){
+        signal.throwIfAborted()
+        if(cursor>=to || clip.start>=to)break
+        const start=Math.max(cursor,clip.start),end=Math.min(to,clip.end)
+        if(start>=end)continue
+        if(used && start>cursor){
+          yield buffer.slice(0,used)
+          signal.throwIfAborted()
+          used=0
+        }
+        const blob=await store.read(clip.id)
+        signal.throwIfAborted()
+        const data=await codec.decode(blob)
+        signal.throwIfAborted()
+        let pos=Math.round((start-clip.start)*perMs)
+        const limit=Math.round((end-clip.start)*perMs)
+        if(limit>data.length)throw Error('录音长度与索引不一致，请检查备份。')
+        while(pos<limit){
+          if(used===buffer.length){
+            const split=boundary()
+            yield buffer.slice(0,split)
+            signal.throwIfAborted()
+            buffer.copyWithin(0,split)
+            used-=split
+          }
+          const stop=Math.min(limit,pos+buffer.length-used)
+          while(pos<stop)buffer[used++]=Math.round(data[pos++]*32768)
+        }
+        cursor=end
+      }
+      signal.throwIfAborted()
+      if(used)yield buffer.slice(0,used)
+    }
     async function* files(from,to){
       for(const clip of await list(from,to)){
         let blob=await store.read(clip.id)
@@ -149,9 +239,10 @@
       stop()
       const rows=await list(from,to)
       if(rows.some(row=>row.start<from||row.end>to))throw Error('请选择完整小时或日期。')
+      notifyReview({start:from,end:to})
       for(const row of rows)await store.remove(row.id)
     }
-    return {capture,finish,flush,setEnabled,list,days,status,play,stop,download,remove,
+    return {reviewed,readReview,review,onResult,autoReview,setAutoReview,onReview,historyEnabled:()=>enabled,capture,finish,flush,setEnabled,list,days,status,play,stop,chunks,download,remove,
       bind:store.bind,unbind:store.unbind}
   }
   function mount(signal) {

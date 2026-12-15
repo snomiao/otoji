@@ -1341,3 +1341,18 @@ test('a focused local decoder receives names in order, never page terms or manua
   assert.deepEqual(h.tasks[0].names,['Oak','Maple'])
   h.socket.close()
 })
+
+test('a probe decoder can take over only between utterances without replacing the session',async()=>{
+  const h=harness('lite')
+  await h.start()
+  const first=h.worker
+  const next=new first.constructor(new URL('https://example.test/dictation/worker.js'),{type:'module'})
+  assert.equal(h.socket.adopt('whisper-tiny',next),true)
+  assert.ok(first.terminated)
+  assert.equal(h.events.filter(e=>e.type==='ready').length,1)
+  h.audio(1000,12)
+  assert.equal(h.socket.adopt('lite',first),false)
+  assert.equal(next.terminated,false)
+  h.socket.close()
+  assert.ok(next.terminated)
+})

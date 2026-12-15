@@ -81,3 +81,23 @@
   #replay-dialog :is(#rp-summary,#rp-gap:not(:empty),.rp-actions small) { width:100%; }
   #replay-dialog #rp-date { width:124px; }
 }
+
+#replay-dialog #rp-review { border-top:1px solid var(--line); margin:10px 0; padding-top:8px; }
+#replay-dialog #rp-review .rp-line { margin-bottom:6px; }
+#replay-dialog #rp-review :is(button,input,select) { font-size:13px; max-width:100%; }
+#replay-dialog #rp-review :is(#rp-from,#rp-to) { flex:1 1 105px; }
+#replay-dialog #rp-advanced { margin:5px 0; font-size:12px; overflow-wrap:anywhere; }
+#replay-dialog #rp-review summary { cursor:pointer; color:var(--accent); }
+#replay-dialog #rp-model { width:100%; margin-top:5px; }
+#replay-dialog #rp-auto { vertical-align:middle; accent-color:var(--accent); }
+#replay-dialog #rp-review #rp-auto-state { margin-left:auto; }
+#replay-dialog #rp-run { background:var(--accent); color:white; }
+#replay-dialog #rp-disclosure { display:block; font-size:12px; overflow-wrap:anywhere; color:#80461a; }
+#replay-dialog #rp-disclosure[hidden] { display:none; }
+#replay-dialog #rp-review-state { margin-top:4px; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) { background:#f4f9f6; border-radius:8px; padding:8px; margin:8px 0; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) button { margin-left:auto; }
+#replay-dialog :is(#rp-source,#rp-auto-source) { display:block; overflow-wrap:anywhere; margin-bottom:6px; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) pre { margin:0 0 5px; max-height:22vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; user-select:text; }
+#replay-dialog #rp-entries { flex:1 1 190px; min-width:0; }
+#replay-dialog #rp-history { margin-bottom:10px; }

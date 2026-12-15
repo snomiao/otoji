@@ -126,6 +126,35 @@
     return record instanceof Blob ? record : verified(record)
   }
 
+  // Store review documents beside the local archive, never in the user's
+  // backup directory. Composite keys allow listing results without loading text.
+  const reviewKey=({start,end,model,sourceKey})=>['review',start,end,model,sourceKey]
+  const reviewKeys=until=>IDBKeyRange.bound(['review'],['review',until])
+  async function reviewed() {
+    const keys=await tx(['config'],config=>config.getAllKeys(reviewKeys(Infinity)))
+    return keys.map(([,start,end,model,sourceKey])=>({start,end,model,sourceKey}))
+  }
+  const readReview=meta=>tx(['config'],config=>config.get(reviewKey(meta)))
+  async function putReview({start,end,model='',sourceKey='',text='',summary='',method='',status=''}) {
+    if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || start>=end ||
+      ![model,sourceKey,text,summary,method,status].every(value=>typeof value==='string'))
+      throw TypeError('无效重听结果')
+    const sources=JSON.parse(sourceKey)
+    if(!Array.isArray(sources) || !sources.length || !sources.every(id=>typeof id==='string' && id))
+      throw TypeError('无效重听来源')
+    const entry={start,end,model,sourceKey,text,summary,method,status}
+    return tx(['clips','config'],(clips,config)=>{
+      const rows=clips.index('end').getAll(range(start,end))
+      rows.onsuccess=()=>{
+        // A different tab may have removed part of this recording while ASR ran.
+        // Verify every source and save the result in one transaction.
+        const ids=new Set(rows.result.filter(row=>row.start<end).map(row=>row.id))
+        if(!sources.every(id=>ids.has(id)))return rows.transaction.abort()
+        config.put(entry,reviewKey(entry))
+      }
+    },true)
+  }
+
   async function remove(id) {
     if (typeof id !== 'string') throw TypeError('无效录音编号')
     return locked(async () => {
@@ -140,10 +169,19 @@
           if (cause.name !== 'NotFoundError') throw cause
         }
       }
-      await tx(['clips', 'audio'], (clips, audio) => {
+      await tx(['clips','audio','config'],(clips,audio,config)=>{
+        const item=clips.get(id)
+        item.onsuccess=()=>{
+          if(!item.result)return
+          const {start,end}=item.result
+          const keys=config.getAllKeys(reviewKeys(end))
+          keys.onsuccess=()=>{
+            for(const key of keys.result)if(key[2]>start)config.delete(key)
+          }
+        }
         clips.delete(id)
         audio.delete(id)
-      }, true)
+      },true)
     })
   }
 
@@ -214,7 +252,7 @@
     return status()
   }
 
-  window.OtojiReplayStore = { put, list, days, read, remove, bind, unbind, status, flush }
+  window.OtojiReplayStore = { reviewed, readReview, putReview, put, list, days, read, remove, bind, unbind, status, flush }
   schedule()
 })()
 

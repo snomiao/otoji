@@ -662,7 +662,10 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #asr-benchmark .sample-row select {min-width:0;flex:1 1 110px;padding:6px;border:1px solid #bcd4ca;border-radius:8px;color:inherit;background:white}
 #asr-benchmark .sample-row button {white-space:nowrap;padding-inline:8px}
 #asr-benchmark .sample-row + p:empty {display:none}
-#asr-benchmark strong {display:block;padding:12px;background:#edf6f0;border-radius:8px;margin:10px 0}
+#asr-benchmark .smart-routing {padding:8px 10px;background:#edf6f0;border-radius:9px}
+#asr-benchmark .smart-routing strong {display:inline;padding:0 8px 0 4px}
+#asr-benchmark .smart-routing small {display:block}
+#asr-benchmark > strong {display:block;padding:12px;background:#edf6f0;border-radius:8px;margin:10px 0}
 #asr-benchmark label {line-height:1.6;overflow-wrap:anywhere}
 #asr-benchmark input {accent-color:#18614c;vertical-align:middle}
 #asr-benchmark button {margin:4px 4px 4px 0}
@@ -825,3 +828,23 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
   #replay-dialog :is(#rp-summary,#rp-gap:not(:empty),.rp-actions small) { width:100%; }
   #replay-dialog #rp-date { width:124px; }
 }
+
+#replay-dialog #rp-review { border-top:1px solid var(--line); margin:10px 0; padding-top:8px; }
+#replay-dialog #rp-review .rp-line { margin-bottom:6px; }
+#replay-dialog #rp-review :is(button,input,select) { font-size:13px; max-width:100%; }
+#replay-dialog #rp-review :is(#rp-from,#rp-to) { flex:1 1 105px; }
+#replay-dialog #rp-advanced { margin:5px 0; font-size:12px; overflow-wrap:anywhere; }
+#replay-dialog #rp-review summary { cursor:pointer; color:var(--accent); }
+#replay-dialog #rp-model { width:100%; margin-top:5px; }
+#replay-dialog #rp-auto { vertical-align:middle; accent-color:var(--accent); }
+#replay-dialog #rp-review #rp-auto-state { margin-left:auto; }
+#replay-dialog #rp-run { background:var(--accent); color:white; }
+#replay-dialog #rp-disclosure { display:block; font-size:12px; overflow-wrap:anywhere; color:#80461a; }
+#replay-dialog #rp-disclosure[hidden] { display:none; }
+#replay-dialog #rp-review-state { margin-top:4px; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) { background:#f4f9f6; border-radius:8px; padding:8px; margin:8px 0; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) button { margin-left:auto; }
+#replay-dialog :is(#rp-source,#rp-auto-source) { display:block; overflow-wrap:anywhere; margin-bottom:6px; }
+#replay-dialog :is(#rp-result,#rp-auto-result,#rp-history) pre { margin:0 0 5px; max-height:22vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; user-select:text; }
+#replay-dialog #rp-entries { flex:1 1 190px; min-width:0; }
+#replay-dialog #rp-history { margin-bottom:10px; }

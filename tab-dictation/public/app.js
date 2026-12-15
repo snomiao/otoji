@@ -185,7 +185,7 @@
 
     function sync() {
       box.hidden = !count
-      clear.disabled = !count && !history.notebook?.body.length
+      clear.disabled = !notes?.hasOriginals?.() && !count && !history.notebook?.body.length
       $('log-empty').hidden = !!count
       set($('log-count'), count + ' 句')
       if (history.pinned) box.scrollTop = box.scrollHeight
@@ -195,7 +195,7 @@
       if(!notes)return
       notes.sync(Array.from(views.values(),v=>v.note))
     }
-    if(notes)listen($('notes'),'input',()=>{clear.disabled=!count && !$('notes').value})
+    if(notes)listen($('notes'),'input',()=>{clear.disabled=!notes?.hasOriginals?.() && !count && !$('notes').value})
     function render(entry) {
       let view = views.get(entry.key)
       if (!view) {
@@ -223,7 +223,7 @@
       const times = (entry.timing || []).map((v,i)=>Number.isFinite(v)
         ? ['聚焦','失焦','开始说话','停止说话','识别完成'][i]+' '+new Date(v).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}) : '')
       view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段', ...times].filter(Boolean).join(' · ')
-      view.note={key:entry.key,start:entry.start,session:entry.session,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
+      view.note={stopped:entry.stopped,speechStart:entry.timing?.[2],speechEnd:entry.timing?.[3],done:entry.done,skipped:!!history.cleared.get(entry.key),key:entry.key,start:entry.start,session:entry.session,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
       refreshNotes()
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
@@ -368,6 +368,7 @@
     sync()
     if (!history.pinned) box.scrollTop = history.top
     return {
+      patch:notes?.patch,originals:notes?.originals,showOriginals:notes?.showOriginals,
       begin() { history.session++; history.cleared.clear(); pendingTitles.clear() },
       record,
       end() {
@@ -711,7 +712,13 @@
         for (const n of pcm) { sum += n; power += n*n }
         const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
         const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
-        if(loud)s.idleWatch?.interrupt()
+        if(loud){
+          s.idleWatch?.interrupt()
+          s.probeQuiet=0
+          latency?.interrupt?.()
+          review?.interrupt?.()
+        }else if(!s.probeQuiet)s.probeQuiet=performance.now()
+        s.probeFrame=performance.now()
         if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
@@ -1950,14 +1957,54 @@
       picker.dispatchEvent(new Event('change',{bubbles:true}))
       return true
     }
+    const review=window.OtojiReviewEngine?.create({
+      lifetime:ui.signal,interrupt:()=>latency?.interrupt?.(),
+      paths:()=>paths().map(p=>({...p,label:p.label.split(' → ')[0]})),
+      prepare:async item=>({
+        inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,
+        managed:document.documentElement.dataset.managed==='true',
+        api:item.mode==='byok'?locations.config('asr'):undefined
+      })
+    })
+    const spare=()=>{
+          const s=current
+          if(highCpu || polish?.running?.())return false
+          if(!s)return true
+          return !!(s.ready && !s.updating && !s.registering && !s.recognizing && !s.catching &&
+            !s.replaying && !s.pendingWake && !s.retry && !s.sleeping && !s.hasQueuedAudio?.() &&
+            !s.ws?.busy?.() && !s.ws?.running?.() && !s.gate?.busy?.() && s.probeQuiet &&
+            performance.now()-s.probeQuiet>5000 && performance.now()-s.probeFrame<300)
+        }
+    if(review && archive?.autoReview)review.auto({
+      archive,patch:journal.patch,cache:async()=> (await browserRuntime()).modelStatus(),
+      idle:()=>!lowMemory && !speaker?.checked && !latency?.busy?.() && spare() &&
+        !(current && (inBrowser || browserASR(current.choice)) && decoderMode(current.choice)==='qwen')
+    })
+    if(review){
+      window.OtojiReview=review
+      ui.signal.addEventListener('abort',()=>{
+        if(window.OtojiReview===review)delete window.OtojiReview
+      },{once:true})
+    }
     if ($('latency') && window.TabDictationLatency) {
       latency=window.TabDictationLatency.mount({root:$('latency'),signal:ui.signal,current:currentPath,paths,choose,
+        idle:()=>!review?.busy() && spare(),
+        adopt:(path,worker)=>{
+          const s=current
+          if(!s || s.gated || s.externalAudio || choice!=='auto' || s.actual===path.mode ||
+             !s.ws?.adopt?.(decoderMode(path.mode),worker))return false
+          s.choice=s.actual=path.mode
+          $('model').textContent=whisperNames[path.mode] || asrNames[decoderMode(path.mode)]
+          return true
+        },
+        canProbe:p=>!p.browser || !(lowMemory && (inBrowser || browserASR(current?.choice))) &&
+          !(current && (inBrowser || browserASR(current.choice)) && decoderMode(p.mode)==='qwen'),
         environment,liveTrack:()=>current?.stream?.getAudioTracks()[0],canBenchmark:()=>!current?.registering,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
-        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal)=>{
+        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal,offer)=>{
           const item=paths().find(p=>p.id===candidate.id)
           if(current?.registering || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
           return window.OtojiBenchmark.run(item,sample,signal,{
-            inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
+            offer,inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
             api:item.mode==='byok'?locations.config('asr'):undefined
           })
         })
@@ -1969,7 +2016,10 @@
       if (choice!=='auto') return choice
       const checked = paths().filter(p=>p.enabled)
       const candidates = checked.filter(p=>p.safe)
-      const best=latency?.best(candidates.map(p=>p.id))
+      const ids=candidates.map(p=>p.id)
+      const smart=latency?.recommend?.(ids)
+      if(smart)return candidates.find(p=>p.id===smart).mode
+      const best=latency?.best(ids)
       const fast=candidates.find(p=>p.id===best)?.mode
       const local=(candidates.length ? candidates : checked).filter(p=>p.mode!=='byok')
       // Let the shared server decide at allocation time. Its memory can
@@ -2114,7 +2164,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.54', latestLoader = '1.4.4'
+    const latestClient = '1.19.55', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2470,6 +2520,8 @@
     async function start(resume,restoring=false,audio) {
       micRequest=null
       cancelRestore()
+      latency?.interrupt?.()
+      review?.interrupt?.()
       if(latency?.busy?.()){
         releaseStream(resume)
         $('detail').textContent='正在测试模型，请先结束测试。'

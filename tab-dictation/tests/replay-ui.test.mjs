@@ -27,7 +27,7 @@ function fixture() {
   }
   const document={body:new Element(),createElement:()=>new Element()}
   const window={}
-  runInNewContext(code,{window,document,Option:class{},ResizeObserver:class{observe(){} disconnect(){}},
+  runInNewContext(code,{window,document,AbortController,Option:class{},ResizeObserver:class{observe(){} disconnect(){}},
     confirm:()=>!!window.confirmed})
   const controller=new AbortController(), button=new Element()
   const archive={
@@ -45,7 +45,7 @@ function fixture() {
   window.OtojiReplayUI.mount(button,archive,controller.signal)
   const panel=document.body.children[0]
   const el=id=>panel.querySelector('#rp-'+id)
-  return {events,requests,panel,window,el,controller,async open(){
+  return {archive,events,requests,panel,window,el,controller,async open(){
     button.dispatchEvent(new Event('click'))
     await tick()
   }}
@@ -115,3 +115,134 @@ test('DST calendar has 23 or 25 distinct hourly ranges with no holes',()=>{
   execFileSync(process.execPath,['-'],{input:script,env:{...process.env,TZ:'America/New_York'}})
 })
 
+
+const replaySource=readFileSync(new URL('../public/replay.js',import.meta.url),'utf8')
+function replayFixture(rows=[],data=new Map(),settings=new Map()){
+  const reads=[],window={}
+  const localStorage={getItem:key=>settings.get(key),setItem:(key,value)=>settings.set(key,value)}
+  runInNewContext(replaySource,{window,localStorage,Int16Array})
+  const store={list:async()=>rows,read:async id=>{reads.push(id);return data.get(id)},remove:async id=>data.delete(id)}
+  const archive=window.OtojiReplay.create(store,{decode:async arr=>arr},()=>{})
+  return {archive,reads,settings}
+}
+
+test('stream review PCM bounded to 14s with no lost samples, overlap duplicates or fabricated gaps',async()=>{
+  const rate=16000
+  const original=new Int16Array(27*rate).fill(1250)
+  // A quiet point spanning two physical clips should be preferred as a cut.
+  original.fill(0,12*rate-1600,12*rate+1600)
+  const float=arr=>Float32Array.from(arr,n=>n/32768)
+  const rows=[
+    {id:'b',start:11900,end:27000},
+    {id:'a',start:0,end:12000},
+    {id:'c',start:31000,end:33000}
+  ]
+  const {archive,reads}=replayFixture(rows,new Map([
+    ['a',float(original.subarray(0,12*rate))],
+    ['b',float(original.subarray(11900*16))],
+    ['c',new Float32Array(rate*2).fill(-1)]
+  ]))
+  const abort=new AbortController()
+  const stream=archive.chunks(1000,32000,abort.signal)
+  const parts=[]
+  for await(const pcm of stream){
+    assert.ok(pcm instanceof Int16Array && pcm.length<=14*rate)
+    if(parts.length===0)assert.deepEqual(reads,['a','b'])
+    parts.push(pcm)
+  }
+  assert.ok(Math.abs(parts[0].length-11*rate)<1600)
+  assert.deepEqual(parts.pop(),new Int16Array(rate).fill(-32768))
+  const result=new Int16Array(26*rate)
+  let n=0
+  for(const pcm of parts){result.set(pcm,n);n+=pcm.length}
+  assert.equal(n,result.length)
+  assert.deepEqual(result,original.subarray(rate))
+  const next=archive.chunks(0,33000,abort.signal,rows)
+  await next.next()
+  abort.abort()
+  await assert.rejects(next.next(),{name:'AbortError'})
+  assert.deepEqual(reads,['a','b','c','a','b'])
+})
+
+test('manual review defaults local, sends only after fresh scope confirmation, cancels on close',async()=>{
+  const {archive,el,open,window,panel}=fixture()
+  const runs=[],ranges=[]
+  const trusted={isTrusted:true},untrusted={isTrusted:false}
+  const remote={id:'r',label:'recognizer.test',remote:true}
+  archive.chunks=(from,to,signal,items)=>{ranges.push({from,to,signal,items});return []}
+  window.OtojiReview={
+    models:()=>[remote,{id:'l',label:'local',remote:false}],
+    async run(opts){
+      runs.push(opts)
+      opts.onText('draft')
+      return {text:'sentence',summary:'summary',method:'local'}
+    }
+  }
+  await open()
+  assert.equal(runs.length,0)
+  el('hours').children[1].onclick()
+  const start=+new Date(el('date').value+'T00:00:00')+3600000
+  await el('run').onclick(untrusted)
+  assert.equal(runs.length,0)
+  await el('run').onclick(trusted)
+  assert.equal(runs[0].id,'l')
+  assert.equal(runs[0].consent,false)
+  assert.equal(ranges[0].from,start)
+  assert.equal(ranges[0].to,start+3600000)
+  assert.equal(ranges[0].items.length,2)
+  assert.equal(el('text').textContent,'sentence')
+  assert.equal(el('abstract').textContent,'summary')
+  el('model').value='r'
+  el('model').onchange()
+  assert.match(el('recipient').textContent,/recognizer.test/)
+  const allow=()=>{el('consent').checked=true;el('consent').onchange(trusted)}
+  allow()
+  el('from').value='01:00:02'
+  el('from').oninput()
+  await el('run').onclick(trusted)
+  assert.equal(runs.length,1)
+  allow()
+  remote.label='changed.test'
+  await el('run').onclick(trusted)
+  assert.equal(runs.length,1)
+  el('model').value='r'
+  el('model').onchange()
+  allow()
+  await el('run').onclick(trusted)
+  assert.equal(runs.length,2)
+  assert.equal(runs[1].consent,true)
+  await el('run').onclick(trusted)
+  assert.equal(runs.length,2)
+  const deferred=Promise.withResolvers()
+  window.OtojiReview.run=opts=>{runs.push(opts);return deferred.promise}
+  el('model').value=''
+  el('model').onchange()
+  const done=el('run').onclick(trusted)
+  panel.close()
+  assert.equal(runs[2].signal.aborted,true)
+  runs[2].onText('stale')
+  deferred.resolve({text:'late',summary:'late'})
+  await done
+  assert.equal(el('text').textContent,'')
+  assert.equal(el('abstract').textContent,'')
+})
+
+test('automatic review respects history, pause preference and deletion notifications',async()=>{
+  const rows=[{id:'a',start:1000,end:3000}]
+  const {archive,settings}=replayFixture(rows)
+  const changes=[]
+  const unsubscribe=archive.onReview(change=>changes.push(change))
+  assert.equal(archive.autoReview(),true)
+  archive.setEnabled(false)
+  assert.equal(archive.autoReview(),false)
+  archive.setEnabled(true)
+  archive.setAutoReview(false)
+  assert.equal(replayFixture([],new Map(),settings).archive.autoReview(),false)
+  archive.setAutoReview(true)
+  await archive.remove(0,5000)
+  assert.equal(changes.at(-1).removed.start,0)
+  assert.equal(changes.at(-1).removed.end,5000)
+  unsubscribe()
+  archive.setEnabled(false)
+  assert.equal(changes.at(-1).enabled,true)
+})
