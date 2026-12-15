@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.49
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 默认用中英样音对比，保留原始字准确率。
+// @version      1.19.50
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 新增 Whisper Large V3、Turbo 和 GPT Transcribe 接口预设。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -688,7 +688,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.49'
+      document.documentElement.dataset.tabDictationVersion = '1.19.50'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'

@@ -232,9 +232,13 @@ try {
   await page.locator('#asr-model-trigger').click()
   const modelMenu=page.locator('#asr-model-menu')
   await modelMenu.getByRole('button',{name:'查看权限 ↗'}).waitFor()
-  assert.equal(await modelMenu.locator('.asr-preset small').count(),3)
-  assert.ok(await modelMenu.locator('.asr-preset small').evaluateAll(items=>items.every(el=>
+  await modelMenu.getByText('查看预设').click()
+  const presets=page.locator('.asr-online')
+  assert.equal(await presets.locator('.asr-preset small').count(),6)
+  assert.ok(await presets.locator('.asr-preset small').evaluateAll(items=>items.every(el=>
     el.getBoundingClientRect().height<24 && el.scrollWidth<=el.clientWidth+1)))
+  await presets.getByText('关闭').click()
+  await page.locator('#asr-model-trigger').click()
   assert.deepEqual(await modelMenu.locator('thead th').allTextContents(),['模型','浏览器'])
   await page.evaluate(()=>{
     window.OtojiRadio.peers=()=>[{id:'a',name:'云雀'},{id:'b',name:'小鹿'}]
@@ -318,10 +322,15 @@ try {
   const asrMenu = page.locator('#asr-model-menu')
   assert.ok(await asrMenu.isHidden())
   await page.locator('#asr-model-trigger').click()
-  assert.ok(await asrMenu.getByRole('button',{name:/SenseVoice Large.*暂无公开权重/}).isDisabled())
-  for(const id of ['Qwen/Qwen3-ASR-1.7B','FunAudioLLM/Fun-ASR-Nano-2512']){
-    await asrMenu.locator('button.asr-preset[value="'+id+'"]').click()
+
+  for(const id of ['whisper-large-v3','whisper-large-v3-turbo','gpt-transcribe','Qwen/Qwen3-ASR-1.7B','FunAudioLLM/Fun-ASR-Nano-2512']){
+    await asrMenu.getByText('查看预设').click()
+    assert.ok(await page.getByRole('button',{name:/SenseVoice Large.*暂无公开权重/}).isDisabled())
+    await page.locator('button.asr-preset[value="'+id+'"]').click()
     assert.equal(await page.locator('#provider-model').inputValue(),id)
+    assert.equal(await page.locator('#provider-url').inputValue(),id.startsWith('whisper-')
+      ?'https://api.groq.com/openai/v1/audio/transcriptions'
+      :id==='gpt-transcribe'?'https://api.openai.com/v1/audio/transcriptions':'')
     assert.equal(await page.locator('#provider-consent').isChecked(),false)
     assert.equal(await page.locator('#provider-key').inputValue(),'')
     await page.locator('#provider-cancel').click()

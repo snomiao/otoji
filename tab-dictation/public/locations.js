@@ -310,9 +310,31 @@
     }
     // API presets are shortcuts to explicit consent, never local candidates.
     function asrPresets(api){
+      connectRow('在线识别模型','查看预设','asr-online',()=>{
+        const dialog=make('dialog','asr-online')
+        dialog.setAttribute('aria-label','在线识别模型')
+        dialog.setAttribute('data-no-dictation','')
+        const close=make('button','','关闭')
+        close.type='button'
+        close.onclick=()=>dialog.close()
+        dialog.append(close,make('h2','','在线识别模型'))
+        const remove=()=>dialog.remove()
+        const cleanup=()=>{signal.removeEventListener('abort',remove);dialog.remove()}
+        signal.addEventListener('abort',remove,{once:true})
+        dialog.onclose=cleanup
+        document.body.append(dialog)
+        fillPresets(dialog,api)
+        dialog.showModal()
+      },api.disabled)
+    }
+    function fillPresets(dialog,api){
       const group=make('div','asr-presets')
       group.append(make('div','model-guide','其他模型 · 需自备兼容转写 API'))
-      for(const [name,model] of [
+      const groq='https://api.groq.com/openai/v1/audio/transcriptions'
+      for(const [name,model,endpoint] of [
+        ['Groq · Whisper Large V3','whisper-large-v3',groq],
+        ['Groq · Whisper Large V3 Turbo','whisper-large-v3-turbo',groq],
+        ['OpenAI · GPT Transcribe','gpt-transcribe','https://api.openai.com/v1/audio/transcriptions'],
         ['Qwen3-ASR 1.7B','Qwen/Qwen3-ASR-1.7B'],
         ['Fun-ASR-Nano 2512','FunAudioLLM/Fun-ASR-Nano-2512'],
         ['SenseVoice Large','']
@@ -324,14 +346,15 @@
         row.append(make('span','',name),make('small','',!model?'暂无公开权重':'配置 API'))
         row.addEventListener('click',e=>{
           if(!e.isTrusted || !model || api.disabled || select.disabled || button.disabled)return
-          panel.hidePopover()
+          dialog.close()
           configure(entry,false,()=>apply(['byok']))
+          $('provider-url').value=endpoint||''
           $('provider-model').value=model
           $('provider-warning').textContent+=' 请按服务商要求核对模型 ID，未内置此模型。'
         })
         group.append(row)
       }
-      list.append(group)
+      dialog.append(group)
     }
     // One selectable cell per real execution path. A remote dashboard's
     // native engine is never the user's localhost app.
