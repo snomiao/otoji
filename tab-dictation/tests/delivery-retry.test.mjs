@@ -399,6 +399,10 @@ test('short-loop filter suppresses final input while retaining unfiltered protoc
   off.env.filterVoice=false
   off.take('/tick').reply(200,{text,version:1,finalLength:text.length})
   assert.equal(off.input.value,'Before '+text+' after')
+  const humming=fixture()
+  const hum='嗯嗯嗯嗯。'
+  humming.take('/tick').reply(200,{text:hum,version:1,finalLength:hum.length})
+  assert.equal(humming.input.value,'Before X after')
   const noise=fixture()
   noise.take('/tick').reply(200,{text:'Yeah. Yeah. Yeah.',version:1,finalLength:17})
   assert.equal(noise.input.value,'Before X after')

@@ -88,6 +88,19 @@ export function quietNotes(items){
       const part={text}
       const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
       if(!key)return part
+      // Humming often arrives as one ASR token. Preserve short acknowledgements
+      // and never strip these syllables out of ordinary words or quoted speech.
+      const hum=/^\s*(?:[嗯唔][\s,，、…~～—-]*){3,}/u.exec(text)?.[0]
+      if(hum && /[\s,，、…~～—-]$/u.test(hum) && /[\p{L}\p{N}]/u.test(text.slice(hum.length))){
+        count++
+        part.text=text.slice(hum.length)
+        part.trimmed=true
+        return part
+      }
+      if(hum && /^[\s。！？.!?]*$/u.test(text.slice(hum.length))){
+        omit(part)
+        return part
+      }
       if(/^(?:yeah|uh|um|okay|the|嗯)(?:[\s,，]+(?:yeah|uh|um|okay|the|嗯)){3,}$/u.test(key)){
         omit(part)
         return part
@@ -135,7 +148,7 @@ export function quietNotes(items){
     })
   })
   const texts=rows.map((parts,i)=>{
-    if(!parts.some(p=>p.omit))return items[i].text
+    if(!parts.some(p=>p.omit || p.trimmed))return items[i].text
     const kept=parts.filter(p=>!p.omit).map(p=>p.text).join('')
     return parts[0].omit ? kept.trimStart() : kept
   })

@@ -38,6 +38,13 @@ test('independent CRDT edits merge without replay or a shared server',()=>{
   assert.equal(right.body.toString(),left.body.toString())
 })
 
+test('humming alone is omitted while answers and actual speech survive',()=>{
+  for(const hum of ['嗯嗯嗯嗯。','嗯，嗯 嗯～','唔嗯唔…']){
+    assert.deepEqual(quietNotes(words(hum+'继续工作。')).texts,['继续工作。'])
+  }
+  for(const text of ['嗯','嗯嗯。','嗯，我同意。','他说嗯嗯嗯嗯。'])
+    assert.deepEqual(quietNotes(words(text)).texts,[text])
+})
 test('mixed short ASR loops drop across snapshots and within a single sentence',()=>{
   const {texts,count}=quietNotes(words('Yeah.','The.','Yeah.','嗯。','Yeah.','天气点样。','Yeah. Yeah. Okay. Yeah. 柳兔灯笼。','立即发送'))
   assert.equal(texts.join(''),'天气点样。柳兔灯笼。立即发送')
