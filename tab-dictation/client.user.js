@@ -3666,7 +3666,7 @@ SOFTWARE.
     on(document,'tab-dictation:ready',dashboardReady)
     if(document.documentElement?.dataset.tabDictationHandoff==='1')dashboardReady()
   }
-  syncWake = installWake({local,idleNames,idleEligible,activateMic,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
+  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),
