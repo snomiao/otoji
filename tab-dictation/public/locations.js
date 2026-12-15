@@ -3,6 +3,10 @@
   const $=id=>document.getElementById(id)
   const browser=document.documentElement.dataset.browser==='true'
   const loopback=host=>host==='localhost'||host==='[::1]'||/^127(?:\.\d{1,3}){3}$/.test(host)
+  const nativeModels=[
+    {id:'browser-native',model:'Whisper Small',port:17866,key:'otoji.native.metal.v1',row:'native'},
+    {id:'browser-native-qwen',model:'Qwen3-ASR 0.6B',port:17869,key:'otoji.native.metal.qwen.v1',row:'qwen'}
+  ]
   const site=browser?'browser':loopback(location.hostname)?'app':'remote'
   const places={browser:'浏览器',app:'本机 Otoji App（本机服务）',remote:'远端 Otoji Server'}
   const currentPlace=site==='remote'?'远端 '+location.hostname.split('.')[0].toUpperCase():places[site]
@@ -79,7 +83,7 @@
     // The native select represents every multi-pick as "auto". Keep the subset
     // separately, with distinct local and server IDs and no cloud authorizations.
     const prefKey='otoji.matrix.v1.'+site+'.'+stage
-    const localChoices=values=>options().filter(o=>!o.disabled && !cloud(o.value) &&
+    const localChoices=values=>[...select.options].filter(o=>!o.disabled && !cloud(o.value) &&
       !link(o.value) && values.includes(o.value)).map(o=>o.value)
     let preferred=[]
     try {
@@ -122,7 +126,7 @@
     }
     function paint(){
       const values=enabled()?selected():[]
-      const names=values.map(v=>stage==='asr' && v==='byok' && entry.config ? 'API · '+entry.config.model : options().find(o=>o.value===v)?.textContent||v)
+      const names=values.map(v=>stage==='asr' && v==='byok' && entry.config ? 'API · '+entry.config.model : [...select.options].find(o=>o.value===v)?.textContent||v)
       const live=enabled() && window.TabDictationLocations.liveStage?.(stage)
       const active=live && live.id!=='auto' && (cloud(live.id) && entry.config ? 'API · '+entry.config.model :
         options().find(o=>o.value===live.id)?.textContent || live.id)
@@ -274,9 +278,9 @@
       const info=make('span','','')
       bar.append(info)
       if(cloud(id)) apiRow(id,bar,info,spinner)
-      else if(id==='browser-native'){
+      else if(nativeModels.some(m=>m.id===id)){
         info.textContent='127.0.0.1'
-        if(entry.nativeReady)icon(spinner,'ready','本机 App 已连接')
+        if(entry.nativeReady?.has(id))icon(spinner,'ready','本机 App 已连接')
       }
       else if(stage==='wake') {
         info.textContent='复用语音识别'
@@ -413,9 +417,9 @@
         add('browser-'+key,'browser',key,'Whisper '+id)
       }
       if(!polish)add('browser-whisper-tiny-gpu','browser','whisper-tiny-gpu','Whisper Tiny GPU')
-      if(!polish && items.some(o=>o.value==='browser-native')){
+      if(!polish)for(const m of nativeModels)if(items.some(o=>o.value===m.id)){
         columns.set('native','本机 App')
-        add('browser-native','native','native','Whisper Small')
+        add(m.id,'native',m.row,m.model)
       }
       if(nano)add('browser','browser','browser','Gemini Nano')
       if(site!=='browser' && (!polish || items.some(o=>/^qwen/i.test(o.value)&&!o.disabled))){
@@ -496,7 +500,7 @@
       const matrix=['asr','polish'].includes(stage) ? modelMatrix() : null
       for(const o of options()){
         if(o.value==='app'){
-          if(stage==='asr' && matrix?.has('browser-native'))
+          if(stage==='asr' && nativeModels.some(m=>matrix?.has(m.id)))
             connectRow('本机 App · Metal','检查连接','app',()=>window.TabDictationScreen?.connect('app'))
           else if(stage==='asr'||!matrix||site!=='app')connectRow('本机 Otoji App','连接','app',()=>window.TabDictationScreen?.connect('app'))
           continue
@@ -647,9 +651,12 @@
   function mount(signal,changed) {
     const on=(el,event,fn,options)=>el.addEventListener(event,fn,{...options,signal})
     const entries=new Map(), modal=$('provider-dialog')
-    const nativeKey='otoji.native.metal.v1'
-    let nativeKnown=false
-    try {nativeKnown=localStorage.getItem(nativeKey)==='1'}catch{}
+    const nativeKnown=new Set(),nativeStale=new Set()
+    for(const m of nativeModels)try{
+      const saved=localStorage.getItem(m.key)
+      if(saved==='1')nativeKnown.add(m.id)
+      else if(saved==='0')nativeStale.add(m.id)
+    }catch{}
     const info={
       wake:['唤醒检测','会将唤醒模式中每句定稿文字发给兼容 OpenAI 的 /chat/completions。模型仅判断是否放行原文，不能改写或生成指令。'],
       asr:['语音识别','会向转写接口发送已分配到普通输入框的语音片段。接口路径须以 /audio/transcriptions 结尾。无焦点、仅记录和唤醒模式不使用此接口。'],
@@ -700,10 +707,19 @@
       o.dataset.added='1'
       select.add(o)
     }
-    function addNative(select){
-      if([...select.options].some(o=>o.value==='browser-native'))return
-      option(select,'browser-native','本机 App · Whisper Small')
-      select.options[select.options.length-1].dataset.export='Metal'
+    function syncNative(select){
+      for(const {id,model} of nativeModels){
+        if(!nativeKnown.has(id) && !nativeStale.has(id))continue
+        let item=[...select.options].find(o=>o.value===id)
+        if(!item){
+          option(select,id,'本机 App · '+model)
+          item=select.options[select.options.length-1]
+          item.dataset.export='Metal'
+        }
+        // Preserve an offline selection without offering it as a new route.
+        item.hidden=!nativeKnown.has(id)
+        item.textContent='本机 App · '+model+(item.hidden?' · 离线':'')
+      }
     }
     decorate=(select,stage,togglePolish)=>{
       if(!select?.options)return
@@ -733,7 +749,7 @@
           select.options[select.options.length-1].dataset.export='WASM · INT8'
         }
         if(stage==='asr'){
-          if(nativeKnown)addNative(select)
+          syncNative(select)
           option(select,'browser-whisper-tiny-gpu','浏览器 · Whisper Tiny GPU')
           select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · FP16' : '需要 WebGPU FP16'
         }
@@ -783,32 +799,39 @@
     for(const key of ['asr','speaker','wake'])decorate($(key+'-model'),key)
     const connect=$('native-connect'),status=$('native-status')
     if(connect && status && entries.has('asr')){
-      status.textContent=nativeKnown?'上次已连接，将在使用时重新检查。':''
+      status.textContent=nativeKnown.size?'上次已连接，将在使用时重新检查。':''
       connect.disabled=false
       on(connect,'click',async event=>{
         if(!event.isTrusted || connect.disabled)return
         connect.disabled=true
         status.textContent='正在检查本机 App…'
         const entry=entries.get('asr')
-        try{
-          const res=await fetch('http://127.0.0.1:17866/health',{
+        const checks=await Promise.allSettled(nativeModels.map(async m=>{
+          const res=await fetch('http://127.0.0.1:'+m.port+'/health',{
             credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
             signal:AbortSignal.any([signal,AbortSignal.timeout(4000)])
           })
           if(!res.ok)throw Error()
           const data=await res.json()
-          if(signal.aborted)return
-          if(data.ok!==true || data.service!=='otoji-native' || data.model!=='Whisper Small' || data.gpu!=='Metal')throw Error()
-          entry.nativeReady=nativeKnown=true
-          try {localStorage.setItem(nativeKey,'1')}catch{}
-          addNative(entry.select)
-          changed?.()
-          status.textContent='已连接 · Whisper Small · Metal。可在语音识别矩阵中选择。'
-        }catch{
-          if(signal.aborted)return
-          entry.nativeReady=false
-          status.textContent='无法连接。请启动本机 Otoji Native，允许浏览器访问本地网络后重试。'
-        }finally{if(!signal.aborted)connect.disabled=false}
+          if(data.ok!==true || data.service!=='otoji-native' || data.model!==m.model || data.gpu!=='Metal')throw Error()
+        }))
+        if(signal.aborted)return
+        connect.disabled=false
+        const labels=[]
+        for(const [i,m] of nativeModels.entries()){
+          if(checks[i].status==='fulfilled'){
+            labels.push(m.model)
+            nativeKnown.add(m.id)
+            nativeStale.delete(m.id)
+          }else if(nativeKnown.delete(m.id))nativeStale.add(m.id)
+          else continue
+          try {localStorage.setItem(m.key,nativeKnown.has(m.id)?'1':'0')}catch{}
+        }
+        entry.nativeReady=nativeKnown
+        syncNative(entry.select)
+        changed?.()
+        status.textContent=labels.length ? '已连接 · '+labels.join('、')+' · Metal。可在语音识别矩阵中选择。'
+          : '无法连接。请启动本机 Otoji Native，允许浏览器访问本地网络后重试。'
       })
     }
     const config=key=>entries.get(key)?.config

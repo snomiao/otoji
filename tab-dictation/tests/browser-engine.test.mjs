@@ -1384,3 +1384,21 @@ test('native decoder never falls back to remote recognition on an unexpected ide
   await assert.rejects(h.pending,/Metal/)
   assert.equal(h.worker,undefined)
 })
+
+test('native Qwen uses its own pinned endpoint and rejects a Whisper identity',async()=>{
+  for(const model of ['Qwen3-ASR 0.6B','Whisper Small']){
+    const calls=[]
+    const h=harness('native-qwen',{AbortSignal,AbortController,fetch:async url=>{
+      calls.push(url)
+      return {ok:true,json:async()=>({service:'otoji-native',ok:true,gpu:'Metal',model})}
+    }})
+    if(model==='Whisper Small')await assert.rejects(h.pending,/Metal/)
+    else {
+      const ready=await h.pending
+      assert.equal(ready.model,'native-qwen')
+      ready.close()
+    }
+    assert.deepEqual(calls,['http://127.0.0.1:17869/health'])
+    assert.equal(h.worker,undefined)
+  }
+})

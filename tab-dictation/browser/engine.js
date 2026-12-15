@@ -807,9 +807,12 @@
   }
 
   // A local decoder has the worker interface but no provider URL, token or fallback.
-  function nativeDecoder() {
+  function nativeDecoder(mode='native') {
+    if(mode!=='native' && mode!=='native-qwen')throw Error('未知本机模型')
+    const qwen=mode==='native-qwen'
+    const model=qwen?'Qwen3-ASR 0.6B':'Whisper Small'
     const controller=new AbortController()
-    const base='http://127.0.0.1:17866'
+    const base=qwen?'http://127.0.0.1:17869':'http://127.0.0.1:17866'
     let ready=false
     return {
       terminate(){controller.abort()},
@@ -822,7 +825,7 @@
             const response=await fetch(base+'/health',init)
             const data=await response.json()
             if(!response.ok || data?.ok!==true || data.service!=='otoji-native' || data.gpu!=='Metal' ||
-              data.model!=='Whisper Small')throw Error()
+              data.model!==model)throw Error()
             ready=true
             if(!controller.signal.aborted)this.onmessage?.({data:{type:'ready'}})
           }else if(type==='decode' && ready){
@@ -842,7 +845,7 @@
   }
 
   async function prepare(progress = () => {}, signal, model = 'auto') {
-    if (model === 'native') return startWorker(progress,signal,'native',nativeDecoder())
+    if (model === 'native' || model === 'native-qwen') return startWorker(progress,signal,model,nativeDecoder(model))
     if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base' || model === 'whisper-tiny-gpu') return startWorker(progress, signal, model)
     if (model === 'auto') {
       if (memoryConstrained()) {
