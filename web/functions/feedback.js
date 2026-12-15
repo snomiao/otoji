@@ -50,7 +50,7 @@ export async function onRequest({request,env}){
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),6500)
   try{
-    const response=await fetch(hook,{method:'POST',redirect:'error',signal:controller.signal,
+    const response=await fetch(hook,{method:'POST',redirect:'manual',signal:controller.signal,
       headers:{'Content-Type':'application/json; charset=utf-8','User-Agent':'OtojiFeedback/1.0 (+https://otoji.org/feedback)'},
       body:JSON.stringify({text:'Otoji 用户反馈',unfurl_links:false,unfurl_media:false,
         blocks:[{type:'section',text:{type:'plain_text',emoji:false,text}}]})})

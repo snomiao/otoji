@@ -616,31 +616,26 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 }
 
 /* Keep horizontal scrolling local to the location table, not the page. */
-.pipeline #asr-model-menu { min-width:min(912px,calc(100vw - 12px)); }
-.asr-grid { min-width:0; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
-.asr-matrix { width:100%; min-width:666px; table-layout:fixed; border-spacing:2px; font-size:12px; text-align:left; }
-.asr-matrix[data-site=remote] { min-width:842px; }
-.asr-matrix th:is([data-place=title],[data-place=peer]) { width:76px; }
-.asr-matrix:not([data-site=app]) th[data-place=app] { width:100px; }
-.asr-matrix th[data-place=remote] { overflow:hidden; text-overflow:ellipsis; }
-.asr-matrix :is(th,td) { padding:3px; border-radius:6px; }
-.asr-matrix th { font-weight:600; background:#f0f5f1; line-height:1.35; }
-.asr-matrix th[scope=row] { min-width:72px; max-width:86px; overflow-wrap:anywhere; }
-.asr-matrix th[scope=col] { text-align:center; padding-block:6px; white-space:nowrap; }
-.asr-matrix td { text-align:center; color:#678275; background:#f8faf8; }
-.asr-matrix .model-option { min-width:172px; text-align:left; color:#224b3b; }
-.asr-matrix .model-check { flex-basis:26px; }
-.asr-matrix .model-only { padding:4px; gap:3px; }
-.asr-matrix .model-only .model-name { max-width:130px; }
-.asr-matrix .model-only .model-size { font-size:11px; }
-.asr-matrix .model-resources { padding:0 4px 4px 10px; }
-.asr-matrix .asr-unavailable { border:0; padding:4px; color:#607568; font:inherit; background:transparent; white-space:nowrap; }
-
+.pipeline :is(#asr-model-menu,#polish-model-menu) { min-width:min(var(--matrix-width,340px),calc(100vw - 12px)); }
+.asr-grid { min-width:0; max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; scrollbar-width:thin; }
+.model-matrix { width:100%; table-layout:fixed; border-spacing:2px; font-size:12px; text-align:left; }
+.model-matrix th:is([data-place=title],[data-place=peer]) { width:80px; }
+.model-matrix th:is([data-place=peer],[data-place=remote]) { overflow:hidden; text-overflow:ellipsis; }
+.model-matrix th[data-place=peer] small { display:block; font-size:10px; color:#51665a; }
+.model-matrix :is(th,td) { padding:3px; border-radius:6px; }
+.model-matrix th { font-weight:600; background:#f0f5f1; line-height:1.35; }
+.model-matrix th:first-child {position:sticky;left:0;z-index:1;box-shadow:1px 0 #d7e3dc}
+.model-matrix th[scope=row] { max-width:86px; overflow-wrap:anywhere; }
+.model-matrix th[scope=col] { text-align:center; padding-block:6px; white-space:nowrap; }
+.model-matrix td { text-align:center; color:#607568; background:#f8faf8; }
+.model-matrix .model-option { text-align:left; color:#224b3b; }
+.model-matrix .model-check { flex-basis:26px; }
+.model-matrix .model-only { padding:4px 3px; gap:3px; }
+.model-matrix .model-icon:empty { display:none; }
+.model-matrix .model-only .model-size { font-size:11px; }
+.model-matrix .model-resources { padding:0 4px 4px 10px; }
+.model-menu p.model-guide { margin-block:5px; }
 #asr-model-menu > .model-guide {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;}
-#asr-model-menu .asr-grid th:first-child {position:sticky;left:0;z-index:1;box-shadow:1px 0 #d7e3dc}
-#asr-model-menu .asr-grid {scrollbar-width:thin}
-#asr-model-menu .asr-matrix .model-only {padding-inline:3px;gap:3px}
-#asr-model-menu .asr-matrix .model-icon:empty {display:none}
 #asr-benchmark {width:min(810px,96vw);max-width:none;max-height:92dvh;padding:18px;border:1px solid #d0dfd7;border-radius:16px;box-shadow:0 20px 60px #103c3730;color:#173e32;font:14px/1.55 system-ui;}
 #asr-benchmark::backdrop {background:#102d2766}
 #asr-benchmark strong {display:block;padding:12px;background:#edf6f0;border-radius:8px;margin:10px 0}
@@ -656,7 +651,7 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 @media(max-width:600px){
   #asr-benchmark {padding:12px}
   #asr-benchmark tr > :first-child {position:sticky;left:0;background:#f6faf8;max-width:98px}
-  #asr-model-menu > .model-guide::after {content:"左右滑动查看其他位置"}
+  .model-menu:has(.model-matrix th[scope=col]:nth-child(3)) > .model-guide::after {content:" · 左右滑动查看其他位置"}
 }
 
 .model-trigger > .model-icon {display:inline-flex;width:15px;height:15px;vertical-align:-2px;margin-right:5px;color:#16754c}

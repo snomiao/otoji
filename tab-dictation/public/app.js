@@ -727,7 +727,7 @@
       window.TabDictationLocations.configurePolish=id=>polish?.configure?.(id)
       window.TabDictationLocations.liveStage=stage=>{
         const s=current
-        if(stage==='polish')return polish?.running?.() ? {id:polish.activeModel().split(':')[0],state:'running'} : null
+        if(stage==='polish')return polish?.running?.() ? {id:polish.activeModel().replace(/^byok:.*/, 'byok'),state:'running'} : null
         if(!s || s.sleeping || s.noASR)return null
         const gate=stage==='speaker'
         if(gate && !s.gated)return null
@@ -1013,6 +1013,7 @@
         const s = current
         if (!s?.key || s.ws?.readyState !== WebSocket.OPEN || signal.aborted)
           return reject(new Error('Microphone unavailable'))
+        if(inBrowser || browserASR(s.choice) || s.choice==='byok')return resolve({error:'no-native-connection'})
         const id = ++nextSuggestion
         const {origin,page,includeContext=true,...payload}=body
         const rows=includeContext && origin ? (recent.get(origin)||[]).filter(row=>
@@ -1823,7 +1824,7 @@
       }
       if (enabled && wake?.checked && !standalone() && locations?.apiOnly('wake')) stages.byok.push('唤醒词')
       if (enabled && polish?.isEnabled?.()) {
-        const localModel = inBrowser || offlineJR ? 'local' : service
+        const localModel = inBrowser || offlineJR || polish.activeModel?.()==='browser' ? 'local' : service
         stages[polish.isLocal?.()?localModel:'byok'].push('润稿')
       }
       const mixed = stages.lan.length || stages.official.length || stages.byok.length
@@ -1932,7 +1933,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.37', latestLoader = '1.4.2'
+    const latestClient = '1.19.38', latestLoader = '1.4.2'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []

@@ -202,12 +202,14 @@
       try {
         let result
         if (offline) {
-          // Use only the already authorized microphone connection. Never
+          // Use only the selected browser or self-hosted provider. Never
           // forward local failures, context or credentials to a cloud provider.
           const local = {...JSON.parse(body),model,includeContext,origin:job.trace.origin}
           if (scope === 'page') local.page = job.page
           result = await localRequest(local, controller.signal)
           if (result?.error) {
+            if (result.error==='no-native-connection') return finish({note:'此润稿模型需要同一服务的语音识别连接，已保留原句'})
+            if (model==='browser') return finish({note:'浏览器润稿未完成，已保留原句'})
             finish({note:result.error === 'memory' ? '内存不足，已跳过本机润稿并保留原句' :
               result.error === 'busy' ? '本机润稿繁忙，已保留原句' : '本机润稿不可用，请检查 Ollama 和已安装的 Qwen 模型'})
             return
@@ -236,7 +238,7 @@
             /<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(edit) ||
             (token && edit.includes(token))) throw new Error('Unexpected suggestion')
         if (offline && typeof result.model === 'string' && /^[\p{L}\p{N}._:/ +()-]{1,96}$/u.test(result.model))
-          job.trace.provider = '本机 · ' + result.model
+          job.trace.provider = model==='browser' ? '浏览器 · Gemini Nano' : '本机 · ' + result.model
         const cacheInfo = offline || byok ? '' : recordUsage(page,plan,history.length,result.usage)
         if (includeContext) history.push({user:text, assistant:edit})
         if (history.length > 6) history.shift()
@@ -262,7 +264,7 @@
       // A page-scoped queue gets its own random cloud affinity and history.
       const name = scope === 'page' ? [origin,tab,pageId].join('|') : origin || tab + '/' + pageId
       const item = index => ({target,tab,page:pageId,start,field,index,raw:msg.sentences[index],
-        trace:{origin,queued:Date.now(),provider:offline ? '本机 Qwen' : byok ? '自带密钥 · ' + model : 'DeepSeek',offline,byok}})
+        trace:{origin,queued:Date.now(),provider:offline ? model==='browser' ? '浏览器 · Gemini Nano' : '本机 Qwen' : byok ? '自带密钥 · ' + model : 'DeepSeek',offline,byok}})
       let page = pages.get(name)
       if (!page) {
         if (pages.size >= 32) {
@@ -342,25 +344,42 @@
     let scope = Object.hasOwn(ranges,state.range) ? state.range : state.includeContext === false ? 'sentence' : 'auto'
     let selected = 'auto', installed = new Map(), inventory = ''
     const byok = () => selected === 'byok'
-    const useApi = () => byok() || selected === 'api' || !available
+    let browserReady = false, starting = false, generation = 0
+    const inBrowser = () => selected === 'browser'
+    const useApi = () => byok() || selected === 'api' || (!available && !inBrowser())
     function describeModels() {
       if (!modelInfo) return
-      if (byok()) modelInfo.textContent = '自带密钥 · OpenAI 兼容接口，仅提供建议。'
+      if (inBrowser()) modelInfo.textContent = starting ? '正在准备浏览器模型…' : 'Gemini Nano · 支持英、日、西、德、法语，中文保留原句。'
+      else if (byok()) modelInfo.textContent = '自带密钥 · OpenAI 兼容接口，仅提供建议。'
       else if (useApi()) modelInfo.textContent = 'DeepSeek · 确认发送范围并填写私有 Worker 配置后才会启用。'
       else if (inventory) modelInfo.textContent = inventory
       else if (selected === 'auto') modelInfo.textContent = '按可用内存选择本机 Qwen，不会自动转到云端。'
       else modelInfo.textContent = installed.has(selected) ? '使用所选本机模型。' : '所选模型不可用，请重新选择。'
     }
+    // Matrix picks are trusted clicks, but the enabled checkbox is updated
+    // programmatically. Notify the route and location badges on settlement.
+    function notifyGate() {
+      if(enabledCheck?.dispatchEvent && !lifetime.signal.aborted)
+        enabledCheck.dispatchEvent(new Event('change',{bubbles:true}))
+    }
     function options() {
       model.replaceChildren()
       build('option',model,'',available ? '自动 · 本机 Qwen' : '自动 · 需配置 API').value = 'auto'
       for (const [name,label] of installed) build('option',model,'',label).value = name
-      if (!useApi() && selected !== 'auto' && !installed.has(selected))
-        build('option',model,'',selected + ' · 不可用').value = selected
+      if (browserReady) build('option',model,'','浏览器 · Gemini Nano').value = 'browser'
+      if (!useApi() && !inBrowser() && selected !== 'auto' && !installed.has(selected)) {
+        const missing=build('option',model,'',selected + ' · 不可用')
+        missing.value=selected
+        missing.disabled=true
+      }
       build('option',model,'','API · DeepSeek V4.1 Flash').value = 'api'
       build('option',model,'','自带密钥 · OpenAI 兼容接口').value = 'byok'
       model.value = selected
-      window.TabDictationLocations?.decorate(model,'polish')
+      window.TabDictationLocations?.decorate(model,'polish',event=>{
+        if (!event?.isTrusted) return
+        if (agent || starting) { disable(); notifyGate() }
+        else toggleLocal(event)
+      })
       describeModels()
     }
     let checkingModels=false
@@ -406,12 +425,20 @@
     if (picker) picker.hidden = false
     if (model) {
       options()
+      // Availability never creates a session or starts downloading weights.
+      if (window.OtojiBrowserPolish) Promise.resolve().then(()=>window.OtojiBrowserPolish.available()).then(ok=>{
+        if (ok === true && !lifetime.signal.aborted) {
+          browserReady=true
+          options()
+        }
+      }).catch(()=>{})
       model.addEventListener('change',() => {
         const value = model.value
-        if (value === selected || !['auto','api','byok'].includes(value) && !installed.has(value)) {
+        if (value === selected || !['auto','api','byok'].includes(value) && !installed.has(value) && !(value==='browser' && browserReady)) {
           model.value = selected
           return
         }
+        const switchBrowser = inBrowser() !== (value==='browser')
         selected = value
         if (byok()) {
           state.range = scope = 'sentence'
@@ -420,7 +447,7 @@
         }
         secret.value = chatKey.value = ''
         revoke()
-        if (agent && (!offline || useApi())) disable()
+        if (starting || agent && (!offline || useApi() || switchBrowser)) disable()
         else if (offline) restartLocal()
         else reflect()
         if (selected === 'api' || byok()) disclose()
@@ -576,9 +603,9 @@
     function route(modelName) {
       const path = field('polish-path')
       if (!path) return
-      const device = field('asr-location')?.textContent.trim() || '本机'
+      const device = inBrowser() ? '浏览器' : (globalThis.location?.hostname || '本机')
       path.textContent = offline
-        ? device + ' 润稿 · ' + (modelName || (selected === 'auto' ? 'Qwen 自动' : selected)) + '（仅建议）'
+        ? device + ' 润稿 · ' + (inBrowser() ? 'Gemini Nano' : modelName || (selected === 'auto' ? 'Qwen 自动' : selected)) + '（仅建议）'
         : agent && byok() ? '自带密钥 · ' + requestedModel + '（仅建议）'
         : agent ? '云端 Worker 润稿 · DeepSeek V4.1 Flash' : '未开启润稿'
     }
@@ -596,7 +623,7 @@
       route()
       const active = !!agent
       if (enabledCheck) {
-        enabledCheck.checked = active
+        enabledCheck.checked = active || starting
         enabledCheck.disabled = false
       }
       if (model) model.value = selected
@@ -614,7 +641,7 @@
         active && byok() ? '自带密钥 · 仅建议' : active ? '云端 · DeepSeek 已开启' : useApi() ? '未开启 · 需确认云端配置' : '未开启 · 只提供建议，不发送'
       if (cloudCheck) {
         cloudCheck.checked = active && !offline
-        cloudCheck.disabled = offline
+        cloudCheck.disabled = offline || starting
       }
       marker.hidden = !active
       marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
@@ -625,8 +652,8 @@
         offlineToggle.setAttribute('aria-pressed',String(offline))
       }
       url.disabled = secret.disabled = active
-      toggle.disabled = offline
-      rewrite.disabled = offline || byok()
+      toggle.disabled = offline || starting
+      rewrite.disabled = offline || starting || byok()
       toggle.textContent = active && !offline ? '关闭云端润稿' : '开启云端润稿'
       toggle.setAttribute('aria-pressed',String(active && !offline))
       notice.textContent = offline ? '本机润稿已开启，云端服务已停用。' :
@@ -637,7 +664,10 @@
 
     function disable() {
       provider=undefined
+      generation++
+      starting=false
       clearPending()
+      window.OtojiBrowserPolish?.close?.()
       offline = false
       rewrite.checked = false
       endpoint = token = secret.value = chatKey.value = requestedModel = ''
@@ -647,7 +677,9 @@
     }
 
     const createAgent = () => offline
-      ? conversations('', '', report, undefined, localRequest,{model:selected,scope,onOutput})
+      ? conversations('', '', report, undefined, inBrowser()
+          ? (body,signal)=>window.OtojiBrowserPolish.request(body,signal)
+          : localRequest,{model:selected,scope,onOutput})
       : byok() ? conversations(endpoint, token, report, undefined, undefined,{scope,model:requestedModel,byok:true,onOutput})
         : conversations(endpoint, token, report, onPolish, undefined,{scope,onOutput})
 
@@ -657,15 +689,35 @@
       reflect()
     }
 
-    function toggleLocal(event) {
+    async function toggleLocal(event) {
       if (!event.isTrusted || useApi() || (agent && !offline)) return
-      if (offline) return disable()
+      if (offline || starting) return disable()
+      if (inBrowser()) {
+        // Called directly from the trusted checkbox or cell click, while
+        // user activation is available to create the local browser session.
+        const token=++generation
+        starting=true
+        reflect()
+        try {
+          await window.OtojiBrowserPolish.prepare()
+        } catch {
+          if (generation===token) {
+            disable()
+            notifyGate()
+            if (modelInfo) modelInfo.textContent='浏览器模型未就绪，请检查可用空间后重试。'
+          }
+          return
+        }
+        if (generation!==token || lifetime.signal.aborted || !inBrowser()) return
+        starting=false
+      }
       rewrite.checked = false
       endpoint = token = secret.value = ''
       offline = true
       agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
       reflect()
+      notifyGate()
     }
     offlineToggle?.addEventListener('click',toggleLocal,{signal:lifetime.signal})
     function disclose() {
@@ -702,8 +754,8 @@
       disclose()
     },{signal:lifetime.signal})
     enabledCheck?.addEventListener('change',event=>{
-      if (!event.isTrusted || enabledCheck.checked === !!agent) return reflect()
-      if (agent) return disable()
+      if (!event.isTrusted || enabledCheck.checked === (!!agent || starting)) return reflect()
+      if (agent || starting) return disable()
       if (!useApi()) return toggleLocal(event)
       reflect()
       disclose()
@@ -723,7 +775,7 @@
     },{signal:lifetime.signal})
 
     toggle.addEventListener('click',event => {
-      if (!event.isTrusted || offline) return
+      if (!event.isTrusted || offline || starting) return
       if (agent) return disable()
       if (byok()) {
         const checked = chatEndpoint(chatUrl.value)
@@ -764,7 +816,7 @@
         token = secret.value
         secret.value = ''
       }
-      provider={endpoint,id:byok()?'byok':'api'}
+      provider={endpoint,id:byok()?'byok':'api',model:byok()?requestedModel:'DeepSeek V4.1 Flash'}
       agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
       reflect()
