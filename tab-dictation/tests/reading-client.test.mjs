@@ -12,6 +12,7 @@ const site = 'https://news.example'
 const rule = {id:'rule-1',origin:site,selector:'#feed',initial:true,enabled:true}
 function element(...items) {
   const el = {id:'', nodeType:1, isConnected:true, closest(){return this.private},
+    contains(node){for(let p=node;p;p=p.parentElement)if(p===this)return true;return false},
     getAttribute(){return null}, matches(){return !!this.broad}, childNodes:[]}
   el.childNodes = items.map(item => Object.assign(typeof item === 'string'
     ? {nodeType:3,data:item,length:item.length} : item,{parentElement:el}))
@@ -33,7 +34,7 @@ function fixture() {
   function tab(local, origin = site, owner = '') {
     const document = new EventTarget(), window = new EventTarget()
     window.top = window
-    const page = {document,owner,menus:[],messages:[],scans:[],queries:0}
+    const page = {document,owner,menus:[],messages:[],scans:[],queries:0,location:{origin,href:origin+'/chat/1',pathname:'/chat/1'}}
     document.getSelection = ()=>null
     document.documentElement = {appendChild(el){page.picker=el}}
     document.createElement = tag=>{
@@ -50,7 +51,7 @@ function fixture() {
     document.querySelector = css => { page.queries++; return css === '#feed' ? page.feed : null }
     document.addEventListener('tab-dictation:read',e=>page.messages.push(JSON.parse(e.detail)))
     const api = runInNewContext(cryptoHelpers + '\n' + src + '\n;({installReading,seal,keyFor,openBox})',{
-      document,window,URL,AbortController,location:{origin},crypto:webcrypto,btoa,atob,TextDecoder,
+      document,window,URL,AbortController,location:page.location,crypto:webcrypto,btoa,atob,TextDecoder,
       encoder:new TextEncoder(),CustomEvent,clearTimeout:()=>{},
       setTimeout(fn,ms){ if(ms===450) page.scans.push(fn); return 1 },
       GM_setValue:set, GM_getValue:k=>cache.get(k), GM_deleteValue:k=>set(k,null),
@@ -299,4 +300,104 @@ test('a reply inserted before the send receipt is read once, without reading the
   page.mutate()
   page.scans.shift()()
   assert.deepEqual(hub.messages.map(m=>m.text),['Fast assistant reply'])
+})
+
+function conversation(page, dot=false) {
+  const feed=Object.assign(element(),{localName:'section',querySelector:()=>null})
+  function append(text,who='你') {
+    const heading=element(who)
+    heading.textContent=who
+    const el=Object.assign(element(text),{localName:'div',textContent:text,childElementCount:0,querySelector:()=>null})
+    const item=Object.assign(dot?element(heading,el):element(el),{querySelector:()=>dot?heading:null,
+      textContent:who+text,localName:'div',parentElement:feed})
+    if(feed.childNodes.length)feed.childNodes.at(-1).nextElementSibling=item
+    feed.childNodes.push(item)
+    return el
+  }
+  function send(text) {
+    const confirm=page.sync.beforeSend(text)
+    const el=append(text)
+    page.mutate([{addedNodes:[el]}])
+    confirm()
+    return el
+  }
+  return {feed,append,send}
+}
+
+test('inferred feeds require distinct confirmed text and stop if a composer appears',async()=>{
+  const {key,tab}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const {feed,send,append}=conversation(page)
+  hub.configure([],true,true)
+  await until(()=>page.sync.beforeSend('Setup'))
+  send('First message')
+  send('FIRST, message!')
+  assert.equal(page.sync.monitoring(),false)
+  append('Prior reply','Assistant')
+  send('Second message')
+  assert.equal(page.sync.monitoring(),true)
+  feed.querySelector=()=>element('composer')
+  append('Must stay silent','Assistant')
+  page.mutate()
+  page.scans.shift()()
+  assert.equal(page.sync.monitoring(),false)
+  assert.equal(hub.messages.length,0)
+})
+
+test('a bubble changed before the receipt cannot count as a discovery anchor',async()=>{
+  const {tab,key}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const {send,append}=conversation(page)
+  hub.configure([],true,true)
+  let confirm
+  await until(()=>{confirm=page.sync.beforeSend('First');return !!confirm})
+  const changed=append('First')
+  page.mutate([{addedNodes:[changed]}])
+  changed.textContent='Different text'
+  confirm()
+  send('Second')
+  assert.equal(page.sync.monitoring(),false)
+  send('Third')
+  assert.equal(page.sync.monitoring(),true)
+})
+
+test('Dot expands from two nested outgoing bubbles and excludes author headings and other user rows',async()=>{
+  const {tab,key}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false,'https://chatgpt.com')
+  page.location.pathname='/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
+  page.location.href=page.location.origin+page.location.pathname
+  const {send,append}=conversation(page,true)
+  hub.configure([],true,true)
+  await until(()=>page.sync.beforeSend('Setup'))
+  send('First')
+  append('Prior reply','Assistant')
+  send('Next')
+  assert.equal(page.sync.monitoring(),true)
+  append('Same account, from phone')
+  append('Here is the reply','Assistant')
+  page.mutate()
+  page.scans.shift()()
+  await until(()=>hub.messages.length===1)
+  assert.deepEqual(hub.messages.map(m=>m.text),['Here is the reply'])
+})
+
+test('unsafe common ancestors and explicit manual rules cannot be auto-expanded',async()=>{
+  for(const guard of ['broad','composer','manual']){
+    const {tab,key}=fixture()
+    const hub=tab(true,'https://hub.example',key),page=tab(false)
+    const {feed,send}=conversation(page)
+    hub.configure([],true,true)
+    await until(()=>page.sync.beforeSend('Setup'))
+    send('One')
+    if(guard==='manual'){
+      hub.configure([{...rule,initial:false}],true,true)
+      await until(()=>page.sync.monitoring())
+      assert.equal(page.sync.beforeSend('Two'),undefined)
+    }else{
+      if(guard==='broad')feed.broad=true
+      else feed.querySelector=()=>element('composer')
+      send('Two')
+      assert.equal(page.sync.monitoring(),false)
+    }
+  }
 })

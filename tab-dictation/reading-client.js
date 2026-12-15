@@ -113,13 +113,13 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
   }
   // Inspect text nodes, never innerHTML or form values. Skip protected subtrees
   // entirely and cap traversal even when a site streams an unbounded feed.
-  function snapshot(el, range) {
+  function snapshot(el, range, heading) {
     if (!safe(el)) return ''
     const stack = [el], parts = []
     let visited = 0, count = 0
     while (stack.length && visited++ < 900 && count < 12000) {
       const n = stack.pop()
-      if (range && !range.intersectsNode(n)) continue
+      if (n===heading || (range && !range.intersectsNode(n))) continue
       if (n.nodeType === 3) {
         const start = n === range?.startContainer ? range.startOffset : 0
         const end = n === range?.endContainer ? range.endOffset : n.length
@@ -283,11 +283,33 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     const canDiscover = () => automatic && !paused && available() && !manual && !watches.length
     // A send receipt and a newly rendered, matching bubble are both required.
     // Keep DOM references in this document only, never save inferred selectors.
+    const dot=()=>origin==='https://chatgpt.com' &&
+      /^\/dots\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}~[a-f\d]{32}\/?$/i.test(location.pathname)
+    const author='h4,[role="heading"][aria-level="4"]'
+    const selfName=/^(?:你|您|you|あなた)$/i
+    // Dot exposes an author heading for each message. Avoid matching the
+    // identical text in a transient live announcement instead of our row.
+    function ownRow(el) {
+      if(!dot())return el
+      for(let row=el,depth=0;row && depth<12;row=row.parentElement,depth++){
+        if(row.matches('html,body,main,[role="main"],nav,aside,form'))break
+        const heading=row.querySelector(author)
+        if(heading)return selfName.test(heading.textContent.trim()) && !heading.contains(el) ? row : null
+      }
+      return null
+    }
+    function rowIn(feed,bubble) {
+      let row=bubble
+      while(row && row.parentElement!==feed)row=row.parentElement
+      return row
+    }
+    function safeFeed(feed) {
+      return safe(feed) && !feed.matches('html,body,main,[role="main"],nav,aside,form,dialog,[role="dialog"]') &&
+        !feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable]:not([contenteditable="false"]),[role="textbox"]')
+    }
     function follow(feed, bubble, added) {
-      if (!canDiscover() || !safe(feed) || feed.matches('html,body,main,[role="main"],nav,aside,form') ||
-          feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')) return
-      let row = bubble
-      while (row && row.parentElement !== feed) row = row.parentElement
+      if (!canDiscover() || !safeFeed(feed)) return
+      const row=rowIn(feed,bubble)
       if (!row) return
       resetDiscovery()
       const url = location.href
@@ -299,7 +321,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         active.timer=setTimeout(()=>{
           active.timer=null
           if (active!==history) return
-          if (!canDiscover() || url!==location.href || !safe(feed) || row.parentElement!==feed) return resetDiscovery()
+          if (!canDiscover() || url!==location.href || !safeFeed(feed) || row.parentElement!==feed) return resetDiscovery()
           collect(true)
         },450)
       })}
@@ -307,7 +329,9 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         let item=row, steps=0
         while ((item=item.nextElementSibling) && ++steps<=100) {
           if (!smallRegion(item,true)) continue
-          const text=snapshot(item)
+          const heading=dot() && item.querySelector(author)
+          if(dot() && (!heading?.textContent?.trim() || selfName.test(heading.textContent.trim()))) continue
+          const text=snapshot(item,null,heading)
           if (!text) continue
           const last=prior.get(item)
           if (last===text) continue
@@ -328,16 +352,26 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       collect(false)
       if (history===active) active.observer.observe(feed,{subtree:true,childList:true,characterData:true})
     }
-    function matchBubble(el, added) {
+    function matchesBubble(el,key) {
+      return el.childElementCount<=12 && smallRegion(el) &&
+        normalize(el.textContent||'')===key && !!ownRow(el)
+    }
+    function matchBubble(el, added, key) {
       const previous=anchor
-      anchor={el,href:location.href,at:now()}
+      anchor={el,key,href:location.href,at:now()}
       const known=el.closest('[role="log"],[data-message-list],.c-virtual_list__scroll_container,[data-qa="message_list"],[data-testid="conversation-turns"]')
-      if (known && known!==el) return follow(known,el,added)
+      if (!dot() && known && known!==el) return follow(known,el,added)
       if (!previous || previous.href!==location.href || now()-previous.at>300000 ||
-          !safe(previous.el) || previous.el===el || previous.el.contains(el)) return
+          previous.key===key || !matchesBubble(previous.el,previous.key) ||
+          previous.el===el || previous.el.contains(el) || el.contains(previous.el)) return
       let feed=el.parentElement
       while (feed && !feed.contains(previous.el)) feed=feed.parentElement
-      if (feed && feed!==previous.el) follow(feed,el)
+      if (!feed) return
+      const first=rowIn(feed,previous.el),second=rowIn(feed,el)
+      if (!first || !second || first===second) return
+      // On Dot an author heading outside a row cannot identify its sender.
+      if (dot() && (!first.contains(ownRow(previous.el)) || !second.contains(ownRow(el)))) return
+      follow(feed,el,added)
     }
     sync.beforeSend = text => {
       remember(text)
@@ -368,7 +402,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
           while (stack.length && --budget>0) {
             const el=stack.pop()
             if (!safe(el)) continue
-            if (el.childElementCount<=12 && normalize(el.textContent||'')===key && smallRegion(el)) {
+            if (matchesBubble(el,key)) {
               bubble=el
               if (confirmed) finish()
               return
@@ -385,8 +419,9 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       }
       function finish(){
         if (discovery!==cancel || !bubble) return
+        if (!matchesBubble(bubble,key)) {bubble=null;return}
         cancel()
-        if (canDiscover() && location.href===href && safe(bubble)) matchBubble(bubble,added)
+        if (canDiscover() && location.href===href) matchBubble(bubble,added,key)
       }
       discovery=cancel
       probe.observe(document,{subtree:true,childList:true,characterData:true})
