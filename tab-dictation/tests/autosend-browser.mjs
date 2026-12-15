@@ -318,6 +318,17 @@ try {
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Start'])
   assert.ok(await page.evaluate(()=>Number(window.fixture.lastFocus['X-TD-Start']))>=after)
+  await page.evaluate(()=>{window.fixture.typingRoot=window.fixture.rootFor('#td-pill')})
+  for(const letter of 'hello'){
+    await page.keyboard.type(letter)
+    assert.ok(await page.evaluate(()=>window.fixture.typingRoot?.host.isConnected))
+  }
+  await page.waitForTimeout(500)
+  assert.ok(await page.evaluate(()=>window.fixture.typingRoot===window.fixture.rootFor('#td-pill')))
+  assert.equal(await field.inputValue(),'hello')
+  await field.fill('')
+  await page.waitForTimeout(500)
+  console.log('Stable pill throughout manual input and recovery')
   console.log('Floating preview stays out of unfocused inputs and only ongoing speech bridges into focus')
   await field.fill('')
   await field.blur()

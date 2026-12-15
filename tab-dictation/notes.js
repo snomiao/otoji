@@ -72,6 +72,8 @@ function diff(before,after,caret=after.length){
 // Work only on the notebook projection. Keep source IDs even for empty
 // passages so a later ASR correction or disabling filtering restores order.
 const filler=/^(?:yeah|yea|yep|uh|um|umm|hmm|mm|oh|ah|the|okay|ok|and|嗯+|唔+|呃+|啊+|哦+|えー|あの)$/u
+const affirmative=/^(?:yes|yeah|yep|yea)$/u
+const fragment=/^(?:maybe|no|[a-z]|[mh]+|我|你|他|她|它)$/u
 const protectedWord=/^(?:no|yes|stop|help|send|over|cancel|otoji|好|是|不|对|對|停|发送|發送|完毕|完畢)$/u
 export function quietNotes(items){
   const window=[]
@@ -92,6 +94,20 @@ export function quietNotes(items){
       }
       part.key=key
       part.filler=filler.test(key)
+      // A repeated affirmative interleaved with fillers is a common
+      // hallucination. Only extend a confirmed run over adjacent fragments.
+      part.short=part.filler || affirmative.test(key) || fragment.test(key)
+      if(part.short){
+        const run=[part]
+        for(let i=window.length-1;i>=0 && run.length<6 && window[i].short;i--)run.unshift(window[i])
+        if(run.filter(w=>affirmative.test(w.key)).length>=4 && run.some(w=>w.filler && !affirmative.test(w.key))){
+          for(const w of run)omit(w)
+          part.tail=8
+        }else if(window.at(-1)?.tail){
+          omit(part)
+          part.tail=window.at(-1).tail-1
+        }
+      }
       window.push(part)
       if(window.length>10)window.shift()
       // Three fillers in a tight burst, or an alternating loop among
