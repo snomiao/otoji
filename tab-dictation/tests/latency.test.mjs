@@ -244,3 +244,14 @@ test('cancelling a recording releases the mic and never calls a recognizer',asyn
   assert.equal(h.calls.length,0)
   assert.equal(h.api.busy(),false)
 })
+
+test('equivalent time, reference numbers and amounts match without losing real errors',async()=>{
+  const h=bench()
+  h.results[0].text='明天上午9点林小雨在上海测试 OTOJI 语音识别'
+  h.results[1].text=h.results[0].text.replace('9点','8点')
+  h.consent()
+  await h.record()
+  assert.match(h.root.text,/100% 900 ms/)
+  assert.match(h.root.text,/原始/)
+  assert.equal(h.api.best(['local','server']),'local')
+})

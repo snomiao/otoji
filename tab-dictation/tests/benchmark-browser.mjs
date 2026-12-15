@@ -71,6 +71,9 @@ try {
   await fork.getByText('取消',{exact:true}).click()
   await fork.getByText('已取消测试。').waitFor()
   assert.equal(await p.evaluate(()=>original.readyState),'live')
+  assert.equal(await fork.locator('select').inputValue(),'common')
+  assert.deepEqual(await p.evaluate(async()=> (await otojiDemoAudio('common')).map(c=>c.label)),
+    ['中文','英语','中文 · 数字','英语 · 人名'])
   await fork.locator('select').selectOption('8')
   await fork.getByText('▶ 试听').click()
   await fork.getByText('■ 停止').click()
