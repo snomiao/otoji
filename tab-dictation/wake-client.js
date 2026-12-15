@@ -1494,6 +1494,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     }
     disposed = true
     sync()
+    badges?.dispose?.()
   })
   return sync
 }
@@ -1501,7 +1502,34 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
 // Closed shadow UI outside the editor, with one badge for all its aliases.
 function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
   const overlays=new Map()
-  let raf=0, nextCheck=0
+  let raf=0, nextCheck=0, settled=0, disposed=false
+  // Scroll events are captured for nested chat panes as well as the page.
+  // Do not interrupt a rename, a scrolling textarea or the fixed live toast.
+  function scrolling(event){
+    if(!overlays.size || overlays.has(event.target) || event.target?.isContentEditable)return
+    if(!settled){
+      if(raf)cancelAnimationFrame(raf)
+      raf=0
+      for(const item of overlays.values())item.suspend()
+    }
+    clearTimeout(settled)
+    settled=setTimeout(()=>{
+      settled=0
+      nextCheck=0
+      if(!disposed && overlays.size && !raf)raf=requestAnimationFrame(update)
+    },120)
+  }
+  window.addEventListener('scroll',scrolling,{capture:true,passive:true})
+  window.visualViewport?.addEventListener('scroll',scrolling,{passive:true})
+  function dispose(){
+    disposed=true
+    window.removeEventListener('scroll',scrolling,true)
+    window.visualViewport?.removeEventListener('scroll',scrolling)
+    clearTimeout(settled)
+    if(raf)cancelAnimationFrame(raf)
+    for(const item of overlays.values())item.remove()
+    overlays.clear()
+  }
   // A visible editor can fill the entire viewport. Prefer the outside edges,
   // then move along the viewport edge instead of hiding the name.
   function position(r,width,view,occupied,editors) {
@@ -1628,7 +1656,12 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
       clipped=!entry.isIntersecting
     }):null
     visible?.observe(el)
-    return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(r,view,occupied,editors){
+    return {items,suspend(){
+      if(root.activeElement)return
+      show(false)
+      prior=''
+      host.style.setProperty('visibility','hidden','important')
+    },remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(r,view,occupied,editors){
       if(!host.isConnected)document.documentElement.append(host)
       const hide=clipped||!r.width||!r.height||r.right<=view.left||r.left>=view.right||
         r.bottom<=view.top||r.top>=view.bottom
@@ -1649,6 +1682,7 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
     }}
   }
   function refresh(){
+    if(disposed)return
     const groups=new Map()
     for(const [ref,dest] of fields){
       if(!dest.name||!unchanged(dest))continue
@@ -1665,7 +1699,7 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
       overlays.delete(el)
     }
     for(const [el,items] of groups)if(!overlays.has(el))overlays.set(el,overlay(el,items))
-    if(!raf&&overlays.size)raf=requestAnimationFrame(update)
+    if(!settled&&!raf&&overlays.size)raf=requestAnimationFrame(update)
   }
   function update(time){
     if(time>=nextCheck){nextCheck=time+400;refresh()}
@@ -1678,5 +1712,5 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
     for(const item of overlays.values())item.place(editors[index++],view,occupied,editors)
     raf=overlays.size?requestAnimationFrame(update):0
   }
-  return {refresh}
+  return {refresh,dispose}
 }
