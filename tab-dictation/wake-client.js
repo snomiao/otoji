@@ -65,6 +65,21 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     const boundary=second || words.length>1 ? '(?![a-z0-9])' : ''
     return new RegExp('^'+pattern+boundary,'u').exec(folded(line))?.[0].length || 0
   }
+  function namedPrefix(line) {
+    const names=[...bindings.keys()].sort((a,b)=>b.length-a.length)
+    for (const name of names) {
+      const length=nameLength(line,name)
+      if (length) return {name,length,approximate:false}
+    }
+    // ASR can spell an uncommon Han alias with homophones. Require a full
+    // isolated alias (or a spoken pause rendered as punctuation), not just
+    // the beginning of an ordinary phrase. Never send on this fallback.
+    if (!soundsAlike) return null
+    const spoken=/^([\p{Script=Han}]{4,24})(?=$|[，、,:：。！？!?；;])/u.exec(line)?.[1]
+    if (!spoken) return null
+    const candidates=names.filter(name=>/^\p{Script=Han}{4,24}$/u.test(name) && soundsAlike(spoken,name))
+    return candidates.length===1 ? {name:candidates[0],length:spoken.length,approximate:true} : null
+  }
   const sameName=(a,b)=>folded(a)===folded(b) || !!soundsAlike?.(a,b)
   const conflict=(name,except)=>[...bindings.keys()].some(w=>w!==except && sameName(w,name))
   function reserved(name) {
@@ -847,8 +862,8 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   function prefix(line,msg,draft) {
     const nickname=node('name')?.value?.trim() || ''
     const word=/^[a-z]{2,16}$/i.test(nickname)?nickname:'Otoji'
-    const name=!draft && [...bindings.keys()].sort((a,b)=>b.length-a.length)
-      .find(w=>nameLength(line,w))
+    const match=!draft && namedPrefix(line)
+    const name=match?.name
     // A pause can finalize the first half of a double wake word alone.
     const previous = firstCall && now()-firstCall.at<=12000 ? firstCall : null
     const words = commandWords()
@@ -856,7 +871,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     const single = !head && !frame && !draft && !name &&
       (words?.start.toLowerCase().startsWith(line.toLowerCase()) && [...line].length>=2 ||
        words?.defaults && (/^otoji$/i.test(line) || line.toLowerCase()===word.toLowerCase()))
-    return {word,name,head,single}
+    return {word,name,head,single,match}
   }
   // Only the mic owner has the complete set of bindings and open commands.
   // Never release a failed/stale command or a cancelled draft to the editor.
@@ -875,13 +890,13 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   }
   function namedPart(task,raw,line,fresh,preview){
     let body=raw.trim()
-    if(fresh)body=body.slice(body.indexOf(line)+nameLength(line,task.name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+    if(fresh)body=body.slice(body.indexOf(line)+(task.match?.length || nameLength(line,task.name))).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     if(task.first && trim(body)){
       const second=nameLength(body,task.name,true)
       if(preview && !second && compactName(task.name).startsWith(compactName(body)))return ''
       task.first=false
       if(second){
-        task.send=true
+        task.send=!task.match?.approximate
         body=body.slice(second).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
       }
     }
@@ -956,8 +971,8 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
            ['sensitive','paused','edited','cancelled'].includes(msg.reason))return retract(n)
         const draft=composing && now()-composing.at<=30000 ? composing : null
         if(draft && !sameInput(draft,msg))return retract(n)
-        const {name,head,single}=prefix(line,msg,draft)
-        if(head || single || (!draft && !name))return retract(n)
+        const {name,head,single,match}=prefix(line,msg,draft)
+        if(head || single || match?.approximate || (!draft && !name))return retract(n)
         if(!draft){
           const full=compactName(line)
           if([...bindings.keys()].some(other=>other!==name && compactName(other).startsWith(full)))return retract(n)
@@ -1003,7 +1018,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     const end = trim(node('end')?.value || '') || '完毕'
     if (end.length > 24) return status('结束词过长，请使用 24 个字符以内的词')
     if (composing && now()-composing.at > 30000) composing = null
-    const {name,head,word,single}=prefix(line,msg,composing)
+    const {name,head,word,single,match}=prefix(line,msg,composing)
     if (single) {
       firstCall = {at:now(),last:line,target:msg.target,start:msg.start}
       return
@@ -1181,7 +1196,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
       if (!name) return
       acknowledge(name,msg)
       cue=null
-      composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:maySend(),first:true}
+      composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:!match.approximate && maySend(),match,first:true}
     }
     const task = composing
     task.at=now()
@@ -1209,7 +1224,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
       if(valid(n))status('正在听取 ' + task.name + '，说「立即发送」或「' + task.end + '」结束')
       return
     }
-    if (msg.typed) task.send=!!finish && /^立/u.test(finish[0])
+    if (msg.typed) task.send=!task.match?.approximate && !!finish && /^立/u.test(finish[0])
     else if (finish) task.send=task.armed && maySend() && option('named-send')!==false && node('send')?.checked
     composing = null
     const text = quietVoice(normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim())

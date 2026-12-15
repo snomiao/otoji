@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
+function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,matchSound=soundsAlike}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -45,7 +45,7 @@ function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collis
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,previewDraft,sendFeedback,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -641,6 +641,42 @@ test('a homophone cannot steal a name across pages, including polyphonic Han and
   log(['小音小音绑定晓琳立即执行'])
   await sleep(8)
   assert.equal(hub.ui.bindings.textContent,'小林')
+})
+
+test('a uniquely matching Han transcription variation writes a draft, never clicks Send',async()=>{
+  const {hub,first,second,log}=fixture({wakeSend:true})
+  first.el.value=''
+  hub.ui.end={value:'完毕完毕'}
+  let clicks=0
+  first.ui.button={click(){clicks++}}
+  hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+  await first.sync.manage('bind','青杉白云',first.el)
+  await second.sync.manage('bind','远海灯塔',second.el)
+  log(['青山白云，测试指名投送。','完毕。','完毕。'],{target:'gap',tab:'',field:'',reason:'no-target'})
+  await sleep(15)
+  assert.equal(first.el.value,'测试指名投送。')
+  assert.equal(second.el.value,'draft')
+  assert.equal(clicks,0)
+  assert.equal(hub.ui.status.textContent,'已写入 青杉白云，未发送')
+})
+
+test('a similar Han prefix in ordinary speech does not select a named target',async()=>{
+  const {first,log}=fixture()
+  await first.sync.manage('bind','青杉白云',first.el)
+  log(['青山白云是读音测试，不是指令。','完毕。'])
+  await sleep(10)
+  assert.equal(first.el.value,'draft')
+})
+
+test('an ambiguous transcription does not select either bound target',async()=>{
+  const matchSound=(a,b)=>a==='青山白云' && ['青杉白云','清汕白云'].includes(b) || a===b
+  const {first,second,log}=fixture({matchSound})
+  await first.sync.manage('bind','青杉白云',first.el)
+  await second.sync.manage('bind','清汕白云',second.el)
+  log(['青山白云，测试投送，完毕完毕'])
+  await sleep(10)
+  assert.equal(first.el.value,'draft')
+  assert.equal(second.el.value,'draft')
 })
 
 test('telegram cues once during preview and sends across final boundaries',async()=>{
