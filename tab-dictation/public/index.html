@@ -218,9 +218,9 @@
           <button type="button" id="notes-filter" popovertarget="notes-options" aria-label="重复短句过滤设置">笔记与语音输入</button>
         </div>
         <div class="step guide connect-row" id="capabilities">
-          <label for="capability-trigger"><small>3</small>收发能力</label>
+          <label for="capability-trigger"><small>3</small><span id="installed" role="status" data-ready="false" title="等待安装">等待安装</span>收发能力</label>
           <button type="button" id="capability-trigger" class="model-trigger" aria-expanded="false" aria-controls="capability-list">Userscript</button>
-          <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="连接网页与脚本安装"><span id="installed" data-ready="false">等待安装</span></button>
+          <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="配置收发能力" aria-haspopup="dialog" aria-controls="connect-popup">配置</button>
           <div id="capability-list" role="group" aria-label="收发能力，可多选" hidden>
             <div class="capability-entry">
               <label><input type="checkbox" id="capability-app" value="app" autocomplete="off" disabled><strong>Otoji App</strong><span>通过 UIA 无障碍树输入与朗读</span><small>即将推出</small></label>
@@ -574,6 +574,18 @@
           <h2 id="guide-title">连接网页</h2>
           <button type="button" popovertarget="connect-popup" popovertargetaction="hide">关闭</button>
         </div>
+        <div id="typed-test" role="group" aria-labelledby="typed-label">
+          <label id="typed-label" for="typed-command">手动测试 · 无需开麦</label>
+          <p id="typed-guide"></p>
+          <div id="typed-targets" aria-label="可投送的输入框"></div>
+          <div class="typed-row">
+            <input id="typed-command" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+              maxlength="2048" enterkeyhint="send" aria-describedby="typed-guide typed-warning typed-status" disabled>
+            <button id="typed-submit" type="button" disabled>执行</button>
+          </div>
+          <p id="typed-warning">按 Enter 或点执行会真正触发指令或投送，可能发送消息。请勿输入密钥。</p>
+          <p role="status" id="typed-status"></p>
+        </div>
         <div class="script-versions" aria-live="polite">
           <div id="script-version"></div>
           <div id="loader-version" hidden></div>
@@ -585,7 +597,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.38</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.39</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

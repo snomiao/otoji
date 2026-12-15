@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.38
+// @version      1.19.39
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -677,7 +677,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.38'
+      document.documentElement.dataset.tabDictationVersion = '1.19.39'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -895,9 +895,9 @@
     return !!l && !l.focusOnly && l.el === el && l.key === session && samePage() && currentLock()?.nonce === l.nonce
   }
 
-  function eligible(el, routed = false, late = false, visualOnly = false) {
+  function eligible(el, routed = false, late = false, visualOnly = false, named = false) {
     if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
-      || suspended || blocked || !session || validUntil < now()
+      || suspended || blocked || (named ? !routeKey() : !session || validUntil < now())
       || (!visualOnly && (composing || (el === editing && now() < resumeAt)))) return false
     if (el.tagName === 'INPUT') {
       if (!['text', 'search', 'url', 'email', 'tel'].includes(el.type)) return false
@@ -3418,35 +3418,126 @@ SOFTWARE.
       return true
     }finally{rendering=false;queueMicrotask(reconcile)}
   }
-  function routeDraft(el,text,sending=false) {
-    if (!inputAllowed() || !wakeMode || !eligible(el,true,true) || terminalScreen(el) || rendering || /[\r\n]/.test(text)) return false
-    const before = value(el)
-    if (!sending) text = transformDraft(el,text) || text
-    if (!eligible(el,true,true) || value(el) !== before) return false
-    const addition = space(before,text) + text
-    const next = before + addition
-    if (!el.isContentEditable && el.maxLength >= 0 && next.length > el.maxLength) return false
-    const props = {inputType:'insertText',data:addition,bubbles:true,composed:true}
-    rendering = true
-    try {
-      if (!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) ||
-          !inputAllowed() || !wakeMode || !eligible(el,true,true) || value(el) !== before) return false
-      if (slackEditor(el)) {
-        if (!slackInsert(el,next,next.length)) return false
-      } else if (el.isContentEditable) {
-        if (el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return false
-        el.appendChild(document.createTextNode(addition))
-      } else {
-        const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
-        Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
+  // A text-only capability never starts the microphone or enables ordinary dictation.
+  const TYPED='tab-dictation.typed.v1'
+  let typedOwner='', typedTimer, expiryTimer
+  const fresh=live=>live?.key && Math.abs(now()-live.at)<15000
+  function liveState(){
+    const live=GM_getValue(STATE,null)
+    if(fresh(live))return live
+    const typed=GM_getValue(TYPED,null)
+    return fresh(typed) && (!local || typed.key===typedOwner) ? typed : null
+  }
+  function routeKey(){
+    const live=liveState()
+    if(!live?.wake)return ''
+    if(live.typed)return live.key
+    return wakeMode && inputAllowed(live) ? session : ''
+  }
+  const routeOwner=()=>liveState()?.typed ? typedOwner : micOwner
+  const namedEligible=(el,routed,late,visual)=>eligible(el,routed,late,visual,true)
+  function syncTyped(){
+    clearTimeout(expiryTimer)
+    const snapshot=GM_getValue(TYPED,null)
+    if(fresh(snapshot))expiryTimer=setTimeout(syncTyped,Math.max(100,snapshot.at+15010-now()))
+    syncWake?.()
+  }
+  function closeTyped(){
+    clearTimeout(typedTimer)
+    if(typedOwner && GM_getValue(TYPED,null)?.key===typedOwner)GM_deleteValue(TYPED)
+    typedOwner=''
+    syncWake?.()
+  }
+  if(local){
+    const control=name=>document.getElementById(name)
+    const opened=()=>control('connect-popup')?.matches(':popover-open') && control('capability-script')?.checked
+    function renew(){
+      clearTimeout(typedTimer)
+      if(!opened())return closeTyped()
+      const other=GM_getValue(TYPED,null)
+      if(fresh(GM_getValue(STATE,null)) || (fresh(other) && other.key!==typedOwner))closeTyped()
+      else {
+        typedOwner ||= id()+id().slice(0,16)
+        const named=control('named-input')?.checked
+        GM_setValue(TYPED,{key:typedOwner,typed:true,at:now(),wake:true,autoNames:!!named,
+          nameStyle:control('name-style')?.value || 'zh',
+          wakeSend:!!(named && control('named-send')?.checked && control('wake-send')?.checked)})
+        syncWake?.()
       }
-      el.dispatchEvent(new InputEvent('input',props))
-      if (active?.group.el === el) active.group.expected = next
-      if (value(el) !== next) return false
-      if (!sending) rememberOwned(el,before,next)
-      recordDelivery(id(),text)
+      typedTimer=setTimeout(renew,4000)
+    }
+    on(document,'tab-dictation:typed-session',e=>e.detail==='open'?renew():closeTyped())
+    on(window,'pagehide',closeTyped)
+    let gesture=false
+    function allow(e){
+      if(e.isTrusted && (e.type==='click' ? e.target.closest?.('#typed-submit') :
+          e.target===control('typed-command') && e.key==='Enter' && !e.isComposing)){
+        gesture=control("typed-command")?.value.trim()
+        setTimeout(()=>{gesture=false},0)
+      }
+    }
+    on(document,'click',allow,true)
+    on(document,'keydown',allow,true)
+    on(document,'tab-dictation:typed-command',e=>{
+      if(!gesture || !opened() || typeof e.detail!=='string' || e.detail!==gesture)return
+      gesture=false
+      renew()
+      if(!routeKey() || routeKey()!==routeOwner()){
+        document.dispatchEvent(new CustomEvent('tab-dictation:typed-status',{detail:'请在当前占用投送的常驻页测试。'}))
+        return
+      }
+      void syncWake.typed(e.detail)
+    })
+  }
+  GM_addValueChangeListener(TYPED,()=>{if(!hot?.signal.aborted)syncTyped()})
+  hot?.dispose(()=>{closeTyped();clearTimeout(expiryTimer)})
+  const previews=new WeakMap()
+  function routeDraft(el,text,sending=false){
+    return previewDraft(el,id(),text,true,sending)
+  }
+  function previewDraft(el,token,text,final,sending=false){
+    const pending=previews.get(el)
+    if(pending && pending.token!==token)return false
+    if(final)previews.delete(el)
+    if(!pending && !text)return true
+    const draft=pending || {token,key:routeKey(),base:value(el),expected:value(el),parent:el.parentElement,form:el.form,page:pageId}
+    const valid=()=>draft.key && draft.key===routeKey() && samePage() && draft.page===pageId &&
+      draft.parent===el.parentElement && draft.form===el.form && namedEligible(el,true,true) &&
+      !terminalScreen(el) && value(el)===draft.expected && (!draft.node || draft.node.parentNode===el)
+    if(rendering || !valid() || /[\r\n]/.test(text) || (sending && draft.base))return false
+    const before=draft.base
+    if(final && text && !sending)text=transformDraft(el,text) || text
+    const addition=text ? space(before,text)+text : ''
+    const next=before+addition
+    if(!el.isContentEditable && el.maxLength>=0 && next.length>el.maxLength)return false
+    const props={inputType:text?'insertText':'deleteContentBackward',data:addition,bubbles:true,composed:true}
+    rendering=true
+    try {
+      if(next!==draft.expected){
+        if(!el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})) || !valid())return false
+        if(slackEditor(el)){
+          if(!slackInsert(el,next,next.length))return false
+        }else if(el.isContentEditable){
+          if(el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]'))return false
+          if(!addition)draft.node?.remove()
+          else if(draft.node)draft.node.data=addition
+          else draft.node=el.appendChild(document.createTextNode(addition))
+        }else{
+          const proto=el.tagName==='INPUT'?HTMLInputElement.prototype:HTMLTextAreaElement.prototype
+          Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
+        }
+        draft.expected=next
+        if(active?.group.el===el)active.group.expected=next
+        el.dispatchEvent(new InputEvent('input',props))
+        if(!valid())return false
+      }
+      if(!final)previews.set(el,draft)
+      else if(text){
+        if(!sending && session===draft.key)rememberOwned(el,before,next)
+        recordDelivery(id(),text)
+      }
       return true
-    } finally { rendering = false }
+    }finally{rendering=false}
   }
   panelSession = pageData({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
@@ -3454,7 +3545,7 @@ SOFTWARE.
   // Only the microphone owner can dispatch a confirmed feedback command.
   // Send just its literal argument, with no browsing, routing or audio context.
   async function sendFeedback(text) {
-    if(!local || !session || micOwner!==session || !inputAllowed() || !text || text.length>1000)return false
+    if(!local || !routeKey() || routeOwner()!==routeKey() || !text || text.length>1000)return false
     const url='https://otoji.org/feedback'
     const body=JSON.stringify({text})
     if(location.origin==='https://otoji.org'){
@@ -3471,7 +3562,7 @@ SOFTWARE.
         ontimeout:()=>reject(new DOMException('Feedback timed out','TimeoutError'))})
     })
   }
-  syncWake = installWake({local,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+  syncWake = installWake({local,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),
@@ -3481,11 +3572,12 @@ SOFTWARE.
       })}))
     },
     quietVoice, onDecision:publishDecision, onNames:()=>debug?.refreshCaption(),
-    session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
-    sendButton:el=>inputAllowed() ? sendControl(el,true) : null,
+    session:routeKey,owner:routeOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
+    sendButton:el=>routeKey() ? sendControl(el,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
     beforeSend:text=>syncReading?.beforeSend?.(text),
     bindSelection:()=>syncReading?.bindSelection?.()})
+  if(fresh(GM_getValue(TYPED,null)))syncTyped()
   /*__reading-client__*/
   // Remember manually submitted chat text only for the current local reader.
   // Ignore arbitrary Enter presses and protected editors.

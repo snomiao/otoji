@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
+function fixture({previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft}={}) {
   let i = 0, live = {wake:true,wakeSend,key:'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -45,7 +45,7 @@ function fixture({sendFeedback,timers,commonWord,nameCatalog,collisions=false,wa
     const sync = runInNewContext(source+'\ninstallWake',context)({
       sendButton:()=>ui.button,
       bindSelection:()=>{ui.read=true;return true},
-      local,tabId,id,sendFeedback,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
+      local,tabId,id,previewDraft,sendFeedback,soundsAlike,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -793,4 +793,140 @@ test('only feedback may cross distinct unfocused ASR segments',async()=>{
   await sleep(10)
   assert.match(hub.ui.status.textContent,/目标已变更/)
   assert.equal(sent.length,1)
+})
+
+function streamingFixture(options={}){
+  const receipts=[], drafts=new WeakMap()
+  const h=fixture({...options,previewDraft(el,token,text,final,sending){
+    const prior=drafts.get(el)
+    if(prior && (prior.token!==token || prior.expected!==el.value))return false
+    const before=prior?.before??el.value
+    receipts.push({token,text,final,sending})
+    el.value=before+text
+    if(final)drafts.delete(el)
+    else drafts.set(el,{token,before,expected:el.value})
+    return true
+  }})
+  const preview=async(text,index=0,extra={})=>{
+    h.hub.sync.preview({text,index,target:'target',start:1,...extra},true)
+    await sleep(6)
+  }
+  return {...h,receipts,preview}
+}
+
+test('live named speech replaces revisions and never inserts the prefix, repeated name or ending',async()=>{
+  const {first,hub,receipts,preview,log,sent}=streamingFixture({wakeSend:true})
+  first.el.value=''
+  hub.ui.end.value='完毕完毕'
+  await first.sync.manage('bind','小林',first.el)
+  const clicks=[]
+  first.ui.button={click(){clicks.push(first.el.value);first.el.value=''}}
+  hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+  await preview('小林，小')
+  await preview('小林，小林，明天')
+  assert.equal(first.el.value,'明天')
+  await preview('小林，小林，后天')
+  assert.equal(first.el.value,'后天')
+  log(['小林，小林，后天。'])
+  await sleep(6)
+  await preview('一起走立即发',1)
+  assert.equal(first.el.value,'后天。一起走')
+  await preview('一起走立即发送',1)
+  assert.deepEqual(clicks,[])
+  log(['小林，小林，后天。','一起走立即发送'])
+  log(['小林，小林，后天。','一起走立即发送'])
+  await sleep(12)
+  assert.deepEqual(clicks,['后天。一起走'])
+  assert.equal(receipts.at(-1).final,true)
+  assert.equal(new Set(receipts.map(r=>r.token)).size,1)
+  assert.doesNotMatch(JSON.stringify(receipts),/小林|立即/)
+  assert.doesNotMatch(sent.join(''),/小林|后天|一起走/)
+})
+
+test('named live edits retract on ASR correction, changed focus, command interruption and radio claims',async()=>{
+  for(const next of ['ordinary','focus','command','radio','sensitive']){
+    const {first,preview,log}=streamingFixture()
+    await first.sync.manage('bind','青山',first.el)
+    await preview('青山，小路')
+    assert.equal(first.el.value,'draft小路')
+    if(next==='ordinary')await preview('另一条普通消息')
+    if(next==='focus')await preview('不同的目标',0,{start:2})
+    if(next==='command')await preview('青山，小路。小音小音清除草稿')
+    if(next==='sensitive'){
+      log(['青山，小路完毕'],{reason:'sensitive'})
+      log(['青山，小路完毕'])
+    }
+    if(next==='radio')log(['青山，小路完毕'],{radioIndices:[0]})
+    await sleep(8)
+    assert.equal(first.el.value,'draft',next)
+  }
+})
+
+test('named live edits cannot overwrite manual edits or transition into a private editor',async()=>{
+  for(const protect of [false,true]){
+    const {first,preview,log}=streamingFixture()
+    await first.sync.manage('bind','青山',first.el)
+    await preview('青山，小路')
+    if(protect)first.el.private=true
+    else first.el.value='manual'
+    await preview('青山，风景')
+    log(['青山，风景完毕'])
+    await sleep(8)
+    assert.equal(first.el.value,protect?'draft小路':'manual')
+  }
+})
+
+test('late partial after a final cannot append a second draft, split ending stays out of the field',async()=>{
+  const {first,hub,preview,log}=streamingFixture()
+  hub.ui.end.value='完毕完毕'
+  await first.sync.manage('bind','青山',first.el)
+  log(['青山，灯塔。','完毕。'])
+  await sleep(12)
+  assert.equal(first.el.value,'draft灯塔。')
+  await preview('完畢。',2)
+  log(['青山，灯塔。','完毕。','完畢。'])
+  await sleep(8)
+  await preview('青山，灯塔。',0)
+  assert.equal(first.el.value,'draft灯塔。')
+})
+
+test('manual commands require full framing and cannot complete an ongoing spoken route',async()=>{
+  const {hub,first,log}=fixture()
+  hub.ui['typed-targets']={}
+  const replies=[]
+  hub.doc.addEventListener('tab-dictation:typed-status',e=>replies.push(e.detail))
+  await first.sync.manage('bind','青山',first.el)
+  assert.equal(hub.ui['typed-targets'].textContent,'青山')
+  await hub.sync.typed('小音小音解绑青山')
+  assert.equal(hub.ui.bindings.textContent,'青山')
+  assert.match(replies.at(-1),/执行口令/)
+  await hub.sync.typed('小音小音列表立即执行')
+  assert.equal(replies.at(-1),'已绑定：青山')
+  await hub.sync.typed('青山，缺少结束词')
+  assert.equal(first.el.value,'draft')
+  await hub.sync.typed('青山，写下完毕')
+  assert.equal(first.el.value,'draft写下')
+  log(['青山，未说完'])
+  await sleep(8)
+  await hub.sync.typed('青山，另一段完毕')
+  assert.match(replies.at(-1),/先完成/)
+  assert.equal(first.el.value,'draft写下')
+})
+
+test('typed delivery sends only with an explicit send phrase, live authorization and enabled controls',async()=>{
+  for(const end of ['完毕完毕','over over','立即发送']){
+    const {first,hub}=fixture({wakeSend:true})
+    const clicks=[]
+    first.el.value=''
+    first.ui.button={click(){clicks.push(first.el.value);first.el.value=''}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    await first.sync.manage('bind','青山',first.el)
+    hub.ui['named-input']={checked:false}
+    await hub.sync.typed('青山，不能发送立即发送')
+    assert.equal(first.el.value,'')
+    hub.ui['named-input'].checked=true
+    await hub.sync.typed('青山，青山，电报'+end)
+    assert.deepEqual(clicks,end==='立即发送'?['电报']:[])
+    assert.equal(first.el.value,end==='立即发送'?'':'电报')
+  }
 })

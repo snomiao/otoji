@@ -1572,11 +1572,14 @@
       syncRoutes()
       if (current?.key) announce(current.key)
     })
+    let typedSession=false
     if (wakeSend) {
       wakeSend.checked = !!namedSend?.checked
       listen(wakeSend,'change',()=>{ syncRoutes(); if(namedSend)saveRoute(namedSend); if (current?.key) announce(current.key) })
       listen(document,'tab-dictation:check-wake-send',event=>{
-        if (current?.key && wake?.checked && named?.checked && !suggestionsOnly() && wakeSend.checked && localPolish(event.detail))
+        const typed=typedSession && $('connect-popup')?.matches?.(':popover-open') && useScript() &&
+          scriptReady() && !current?.externalAudio && !current?.ownerBusy && namedSend?.checked
+        if ((current?.key || typed) && wake?.checked && named?.checked && !suggestionsOnly() && wakeSend.checked && localPolish(event.detail))
           event.preventDefault()
       })
     }
@@ -1933,7 +1936,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.38', latestLoader = '1.4.2'
+    const latestClient = '1.19.39', latestLoader = '1.4.2'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -1972,6 +1975,72 @@
       if(!s.sleeping)setMode('waiting','正在等待输入框','切换到目标网页并点入输入框。')
       return true
     }
+    function typedControls() {
+      const popup=$('connect-popup'), field=$('typed-command'), run=$('typed-submit')
+      const targets=$('typed-targets'), status=$('typed-status'), guide=$('typed-guide')
+      if (!popup || !field || !run || !targets || !status || !guide) return ()=>{}
+      let composing=false
+      const open=()=>popup.matches?.(':popover-open')
+      function sessionState(active) {
+        if (active===typedSession) return
+        typedSession=active
+        targets.textContent=''
+        document.dispatchEvent(new CustomEvent('tab-dictation:typed-session',{detail:active?'open':'close'}))
+      }
+      function sync() {
+        const canCommand=commands?.checked && !commands.disabled && $('command-validation')?.dataset.invalid!=='true'
+        const canName=named?.checked && !named.disabled
+        const reason=!useScript() ? '请先在收发能力中勾选 Userscript。' :
+          !scriptReady() ? '请安装或更新用户脚本，再打开目标网页。' :
+          current?.externalAudio ? '当前识别连接不支持跨页指令。' :
+          current?.ownerBusy ? '请在正在听写的常驻页测试。' :
+          !wake?.checked || !(canCommand || canName) ? '请启用 4a 语音指令或 4b 指名投送，并检查口令。' : ''
+        const command=canCommand ? [$('command-prefix')?.value,'指令',$('command-end')?.value].join(' ') : ''
+        const route=canName ? ['输入框名','正文',$('wake-end')?.value||'完毕完毕'].join(' ') : ''
+        guide.textContent=[command,route].filter(Boolean).join('　或　')
+        field.placeholder=command || route || '输入完整指令'
+        field.disabled=!!reason
+        run.disabled=!!reason || !field.value.trim() || composing
+        if(reason || status.dataset.blocked==='true') status.textContent=reason
+        status.dataset.blocked=String(!!reason)
+        sessionState(!reason && !!open())
+      }
+      function close() {
+        sessionState(false)
+        field.value=targets.textContent=status.textContent=''
+        composing=false
+      }
+      function submit(event) {
+        if(!event.isTrusted || composing || !open())return
+        sync()
+        const text=field.value.trim()
+        if(!typedSession || run.disabled || !text || text.length>2048)return
+        field.value=''
+        run.disabled=true
+        status.textContent='已交给脚本。若无响应，请更新脚本并重新打开目标网页。'
+        document.dispatchEvent(new CustomEvent('tab-dictation:typed-command',{detail:text}))
+      }
+      listen(popup,'toggle',()=>{
+        if(!open())return close()
+        sync()
+        if(!field.disabled)field.focus({preventScroll:true})
+      })
+      listen(field,'compositionstart',()=>{composing=true;sync()})
+      listen(field,'compositionend',()=>{composing=false;sync()})
+      listen(field,'input',sync)
+      listen(field,'keydown',event=>{
+        if(event.key!=='Enter'||event.isComposing||event.keyCode===229||composing||event.repeat)return
+        event.preventDefault()
+        submit(event)
+      })
+      listen(run,'click',submit)
+      listen(document,'tab-dictation:typed-status',event=>{
+        if(typedSession && open() && typeof event.detail==='string')status.textContent=event.detail.slice(0,256)
+      })
+      ui.signal.addEventListener('abort',close,{once:true})
+      return sync
+    }
+    const refreshTyped=typedControls()
     function reflectInstallation() {
       const ready = scriptReady()
       const oldClient = ready && document.documentElement.dataset.tabDictationAuto !== '1'
@@ -2002,7 +2071,10 @@
       $('installed').dataset.status = update ? 'outdated' : ''
       $('installed').textContent = update ? '有更新' : ready ? '脚本已连接' : '等待安装'
       $('dev').textContent = loaderUpdate ? '更新开发版加载器' : '开发版加载器'
-      $('installed').dataset.ready = String(ready)
+      $('installed').dataset.ready = String(ready && useScript())
+      if(!useScript())$('installed').textContent='收发已关闭'
+      $('installed').title=$('installed').textContent
+      refreshTyped()
       const fewerWords = ready && document.documentElement.dataset.tabDictationWords !== '128'
       $('install').textContent = fewerWords ? '更新脚本以启用 128 个热词' :
         clientUpdate ? '更新用户脚本' : ready ? '重新安装脚本' : legacy ? '更新到支持日志的脚本' : '安装用户脚本'
@@ -2695,7 +2767,7 @@
                   document.addEventListener('tab-dictation:prefix-result',accept)
                   try {
                     document.dispatchEvent(new CustomEvent('tab-dictation:prefix',{detail:JSON.stringify({
-                      text:draft.slice(0,2048),start:msg.start,target:msg.target
+                      text:draft.slice(0,2048),start:msg.start,target:msg.target,index:msg.sentences.length-1
                     })}))
                   } finally {document.removeEventListener('tab-dictation:prefix-result',accept)}
                 }

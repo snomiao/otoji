@@ -1,5 +1,5 @@
-function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
+function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',null),sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
+    eligible,value,privateEditor,insert,previewDraft,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const maxBindings=128
@@ -8,7 +8,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   const fields = new Map(), bindings = new Map(), seen = new Map(), received = new Set()
   const node = name => document.getElementById?.('wake-' + name)
   let key = '', epoch = 0, pending, composing, writing, disposed = false
-  let sequence = Promise.resolve(), queued = 0
+  let sequence = Promise.resolve(), queued = 0, streaming, previewVersion=0
   let cue, frame, firstCall, answer, managing, reporting = false
   const option = name => document.getElementById?.(name)?.checked
   const commandsOn = () => option('command-input') !== false
@@ -36,6 +36,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       const log = node('chat')
       if (log) log.scrollTop = log.scrollHeight
     }
+    if(local)document.dispatchEvent(new CustomEvent('tab-dictation:typed-status',{detail:message}))
     if (local && node('status')) node('status').textContent = message
     // Only complete commands call chat(). Never speak the command, its
     // arguments, a script's output or the destination name.
@@ -47,7 +48,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   }
   function current() {
     if (disposed || hot?.signal.aborted || !session() || (local && owner() !== session())) return ''
-    const live = GM_getValue('tab-dictation.live.v1',null)
+    const live = liveState()
     return live?.wake === true && live.key === session() && Math.abs(now()-live.at) < 15000 ? live.key : ''
   }
   const normalizedName = value => value.trim().replace(/\s+/g,' ')
@@ -96,6 +97,8 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   function draw() {
     if (!local) return
     updateWordSources()
+    const targets=document.getElementById?.('typed-targets')
+    if(targets)targets.textContent=bindings.size ? [...bindings.keys()].join('、') : '暂无绑定'
     if (!node('bindings')) return
     const list=node('bindings')
     list.textContent = bindings.size ? [...bindings.keys()].join('、') : '暂无绑定'
@@ -182,7 +185,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     return deleted
   }
   let assigned = new WeakSet(), scanning = false
-  const automatic = () => !local && key && GM_getValue('tab-dictation.live.v1',null)?.autoNames === true
+  const automatic = () => !local && key && liveState()?.autoNames === true
   function remember(msg,dest) {
     assigned.add(dest.el)
     fields.set(msg.ref,{...dest,name:msg.name})
@@ -203,6 +206,10 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     sequence = Promise.resolve()
     queued = 0
     composing = null
+    clearTimeout(streaming?.timer)
+    streaming=null
+    previewVersion++
+    if(!local)for(const dest of fields.values())discardPreview(dest)
     assigned = new WeakSet()
     fields.clear()
     refreshNames()
@@ -346,7 +353,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
   const animals='tiger cat dog panda whale fish duck bear frog horse fox mouse wolf zebra sheep rabbit'.split(' ')
   const things='bell book drum chair boat bridge lamp clock kite wheel cup key ring brush spoon shoe'.split(' ')
   function randomName(bits=parseInt(id().slice(-4),16)) {
-    const mode=GM_getValue('tab-dictation.live.v1',null)?.nameStyle
+    const mode=liveState()?.nameStyle
     const a=bits&15, b=(bits>>4)&15, c=(bits>>8)&15
     if(mode==='kana')return kanaFirst[a]+kanaAnimal[b]+kanaLast[c]
     if(mode==='en')return [firstEn[a],animals[b],things[c]].join(' ')
@@ -409,7 +416,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     // from the editor's placeholder, accessible name, or other page content.
     sync.focusName = (el,hint) => {
       if (!fields.size || !valid(epoch) || deepFocus()!==el || !foreground()) return ''
-      const live=GM_getValue('tab-dictation.live.v1',null)
+      const live=liveState()
       if (!live?.autoNames && !live?.wakeSend) return ''
       for (const dest of fields.values()) {
         if (dest.el!==el || !dest.name || !unchanged(dest) || value(el)!==dest.previous) continue
@@ -506,10 +513,17 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       }).catch(()=>reply(stale)).catch(()=>{})
     })
   }
-  const maySend = () => !!current() && GM_getValue('tab-dictation.live.v1',null)?.wakeSend === true
+  const maySend = () => !!current() && liveState()?.wakeSend === true
   const wait = ms => new Promise(resolve=>setTimeout(resolve,ms))
+  function discardPreview(dest){
+    if(!dest?.draft || !unchanged(dest) || value(dest.el)!==dest.previous)return
+    writing=dest.el
+    try{
+      previewDraft?.(dest.el,dest.draft.token,'',true,false)
+    }finally{writing=null;dest.draft=null}
+  }
   async function apply(msg,n) {
-    if (msg.action === 'forget') return dropField(msg.ref)
+    if (msg.action === 'forget') {discardPreview(fields.get(msg.ref));return dropField(msg.ref)}
     if (msg.page !== pageId()) return false
     if (msg.action === 'change-name') {
       const dest=fields.get(msg.source)
@@ -556,17 +570,24 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       return true
     }
     const dest = fields.get(msg.ref)
-    const sending = msg.action === 'send'
-    if (!dest || (!sending && msg.action !== 'write') || typeof msg.text !== 'string' || !msg.text.trim() ||
-        msg.text.length > 2048) return false
+    const sending = msg.action === 'send', preview=msg.action==='preview'
+    if (!dest || (!sending && !preview && msg.action !== 'write') || typeof msg.text !== 'string' ||
+        msg.text.length > 2048 || (!msg.text.trim() && !(msg.token && msg.action==='write'))) return false
     const {el} = dest
     const same = () => valid(n) && fields.get(msg.ref) === dest && msg.page === pageId() &&
       unchanged(dest)
-    if (!same() || value(el) !== dest.previous || (sending &&
-        (!maySend() || dest.previous || msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
+    const prior=dest.draft
+    if (!same() || value(el) !== dest.previous || prior && prior.token!==msg.token ||
+        (sending && (!maySend() || (prior ? !prior.empty : dest.previous) ||
+          msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
+    if(preview && !previewDraft)return 'unsupported'
     writing = el
     try {
-      if (!insert(el,msg.text,sending)) return false
+      if(preview || msg.token){
+        if(!previewDraft || !msg.token || (!preview && !prior) ||
+           !previewDraft(el,msg.token,msg.text,!preview,sending))return false
+        dest.draft=preview ? prior || {token:msg.token,empty:!dest.previous} : null
+      }else if (!insert(el,msg.text,sending)) return false
       for (const item of fields.values()) if (item.el === el) item.previous = value(el)
     } finally { writing = null }
     if (!sending) return true
@@ -707,6 +728,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     on(document,'input',event => {
       for (const [ref,dest] of fields) {
         if (dest.el !== writing && event.composedPath().includes(dest.el)) {
+          if(dest.draft){detach([ref]);continue}
           if (ownInput?.(dest.el)) dest.previous=value(dest.el)
           else if (dest.clicked && !value(dest.el)) dest.previous = ''
           // Keep an automatic label while typing. A changed draft still fails
@@ -723,7 +745,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       lost([...bindings].filter(([,dest])=>notice.refs.includes(dest.ref)).map(([name])=>name))
     })
     listen(ack,msg => {
-      if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (['off','sent','draft','uncertain'].includes(msg.ok) ? msg.ok : msg.ok === true))
+      if (pending && pending.ticket === msg.ticket) pending.finish(msg.site || (['off','sent','draft','uncertain','unsupported'].includes(msg.ok) ? msg.ok : msg.ok === true))
     })
   }
   function call(msg,n) {
@@ -851,8 +873,109 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     cue={name,start:msg.start,target:msg.target}
     tone('route')
   }
+  function namedPart(task,raw,line,fresh,preview){
+    let body=raw.trim()
+    if(fresh)body=body.slice(body.indexOf(line)+nameLength(line,task.name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+    if(task.first && trim(body)){
+      const second=nameLength(body,task.name,true)
+      if(preview && !second && compactName(task.name).startsWith(compactName(body)))return ''
+      task.first=false
+      if(second){
+        task.send=true
+        body=body.slice(second).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
+      }
+    }
+    return task.text+(/[a-z0-9]$/i.test(task.text) && /^[a-z0-9]/i.test(body)?' ':'')+body
+  }
+  // Hold incomplete control words across revisions and sentence breaks. This
+  // matcher is deliberately display-only. Only route() can authorize a send.
+  function liveText(task){
+    const text=trim(task.text)
+    const markers=['立即发送','完毕完毕','overover',task.end,commandWords()?.start,'OtojiOtoji']
+    const nick=node('name')?.value?.trim()
+    if(nick)markers.push(nick+nick)
+    const compact=s=>compactName(s).replaceAll('發','发').replaceAll('畢','毕')
+    const words=markers.filter(Boolean).map(compact)
+    for(let i=Math.max(0,text.length-96);i<text.length;i++){
+      if(!/[\p{L}\p{N}]/u.test(text[i]) ||
+        (/[a-z0-9]/i.test(text[i]) && i && /[a-z0-9]/i.test(text[i-1])))continue
+      const tail=compact(text.slice(i))
+      if(tail && words.some(word=>word.startsWith(tail)))
+        return quietVoice(text.slice(0,i).replace(/[\s，,、]+$/u,''))
+    }
+    return quietVoice(text)
+  }
+  const sameInput=(a,b)=>a.target===b.target && a.start===b.start ||
+    /^no-target-\d+$/.test(a.target) && /^no-target-\d+$/.test(b.target) &&
+    b.start>=a.start && b.start-a.start<=30000
+  function releaseStream(){
+    const item=streaming
+    streaming=null
+    clearTimeout(item?.timer)
+    return item
+  }
+  async function retract(n){
+    const item=releaseStream()
+    if(item?.written && valid(n))
+      await call({...item.dest,action:'write',token:item.token,text:''},n)
+  }
+  async function streamPart(task,msg,n){
+    if(!previewDraft || !valid(n) || bindings.get(task.name)!==task.dest || !task.dest)return
+    if(streaming && (streaming.dest!==task.dest || !sameInput(streaming,msg)))await retract(n)
+    if(!valid(n))return
+    const text=task.text.length<=2048 ? liveText(task) : ''
+    if(!text)return retract(n)
+    const item=streaming??={dest:task.dest,target:msg.target,start:msg.start,token:id(),armed:task.armed}
+    if(item.failed || item.unsupported || item.text===text)return
+    clearTimeout(item.timer)
+    item.timer=setTimeout(()=>{
+      sequence=sequence.then(async()=>{
+        if(valid(n) && streaming===item){
+          composing=null
+          await retract(n)
+        }
+      }).catch(()=>{})
+    },30000)
+    item.text=text
+    const ok=await call({...task.dest,action:'preview',token:item.token,text},n)
+    if(ok===true)item.written=true
+    else if(ok==='unsupported')item.unsupported=true
+    else item.failed=true
+  }
+  function queueDraft(msg){
+    const version=++previewVersion, n=epoch
+    // The dashboard publishes a pending hypothesis just before the preceding
+    // final(s) in the same snapshot. Serialize on the existing encrypted bus.
+    Promise.resolve().then(()=>{
+      if(!valid(n) || version!==previewVersion)return
+      sequence=sequence.then(async()=>{
+        if(!valid(n) || version!==previewVersion)return
+        if(Number.isSafeInteger(msg.index) && msg.index!==(seen.get(msg.target+'/'+msg.start)||0))return
+        const line=trim(msg.text)
+        if(!line || frame || !namedOn() || legacyCommand.test(line) ||
+           ['sensitive','paused','edited','cancelled'].includes(msg.reason))return retract(n)
+        const draft=composing && now()-composing.at<=30000 ? composing : null
+        if(draft && !sameInput(draft,msg))return retract(n)
+        const {name,head,single}=prefix(line,msg,draft)
+        if(head || single || (!draft && !name))return retract(n)
+        if(!draft){
+          const full=compactName(line)
+          if([...bindings.keys()].some(other=>other!==name && compactName(other).startsWith(full)))return retract(n)
+          // A Latin name must be a complete word before insertion.
+          const len=nameLength(line,name)
+          if(/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(line.slice(len)))return retract(n)
+        }
+        const task=draft ? {...draft} : {name,dest:bindings.get(name),first:true,text:'',
+          end:trim(node('end')?.value||'')||'完毕',armed:maySend()}
+        task.text=namedPart(task,msg.text,line,!draft,true)
+        await streamPart(task,msg,n)
+      }).catch(()=>{if(valid(n))status('无法预览，请检查输入框')})
+    })
+  }
   sync.preview=(msg,audible=false)=>{
     if(!local||!valid(epoch)||typeof msg?.text!=='string')return ''
+    if(audible && previewDraft && typeof msg.target==='string' && Number.isFinite(msg.start))
+      queueDraft({index:seen.get(msg.target+'/'+msg.start)||0,...msg})
     const line=trim(msg.text)
     if(!line)return ''
     const draft=composing && now()-composing.at<=30000 ? composing : null
@@ -973,6 +1096,7 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       if (/^(?:发送|發送|send)$/i.test(body)) return status('请说完整的「发送草稿」')
       if (/^(?:清除草稿|clear draft|发送草稿|發送草稿|send draft)$/i.test(body)) {
         const sending = /^(?:发送草稿|發送草稿|send draft)$/i.test(body)
+        if(msg.typed && sending)return status('手动发送请使用输入框名、正文和「立即发送」')
         const dest = env?.dest || {tab:msg.tab,page:msg.page,target:msg.target}
         if (!dest.tab || !dest.page || (!dest.ref && !dest.target)) return status('请先聚焦输入框或指定绑定名称')
         const ok = await call({...dest,...scope,action:sending?'send-draft':'clear-draft'},n)
@@ -1052,30 +1176,22 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     }
     // 5b can receive only text not claimed by a command above.
     if (!namedOn()) { composing = null; return }
-    let body = raw.trim()
+    const fresh=!composing
     if (!composing) {
       if (!name) return
       acknowledge(name,msg)
       cue=null
       composing = {name,dest:bindings.get(name),at:now(),text:'',end,armed:maySend(),first:true}
-      body = body.slice(body.indexOf(line)+nameLength(line,name)).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     }
     const task = composing
     task.at=now()
     task.last = line
     task.target = msg.target
     task.start = msg.start
-    if (task.first && trim(body)) {
-      task.first = false
-      const second = nameLength(body,task.name,true)
-      if (second) {
-        task.send = true
-        body = body.slice(second).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
-      }
-    }
-    task.text += (/[a-z0-9]$/i.test(task.text) && /^[a-z0-9]/i.test(body) ? ' ' : '') + body
+    task.text=namedPart(task,raw,line,fresh,false)
     if (task.text.length > 2048) {
       composing = null
+      await retract(n)
       return status('内容过长，已取消写入')
     }
     const normalized = trim(task.text)
@@ -1084,19 +1200,36 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     const legacy=task.end==='完毕'
     const suffix=finish?.[0] || (legacy && /(?:^|[^a-z0-9])over$/i.test(normalized) ? normalized.slice(-4) :
       legacy && normalized.endsWith('完畢') ? '完畢' : task.end)
-    if (!normalized.endsWith(suffix)) return status('正在听取 ' + task.name + '，说「立即发送」或「' + task.end + '」结束')
-    if (finish) task.send=task.armed && maySend() && option('named-send')!==false && node('send')?.checked
+    if (!normalized.endsWith(suffix)) {
+      if(msg.typed){
+        composing=null
+        return status('请用「'+task.end+'」结束写入，或用「立即发送」确认发送')
+      }
+      await streamPart(task,msg,n)
+      if(valid(n))status('正在听取 ' + task.name + '，说「立即发送」或「' + task.end + '」结束')
+      return
+    }
+    if (msg.typed) task.send=!!finish && /^立/u.test(finish[0])
+    else if (finish) task.send=task.armed && maySend() && option('named-send')!==false && node('send')?.checked
     composing = null
     const text = quietVoice(normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim())
     const dest = bindings.get(task.name)
-    if (dest!==task.dest) return status('目标已改变，已取消投送')
-    if (!dest || !text) return status('没有需要写入的内容')
+    if(streaming && streaming.dest!==dest)await retract(n)
+    if(!valid(n))return
+    if(dest!==task.dest || !dest || !text || streaming?.failed){
+      await retract(n)
+      return status(!text?'没有需要写入的内容':'目标已改变，已取消投送')
+    }
     if (task.send) {
       const check = new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail:text})
-      if (!task.armed || !maySend() || option('named-send') === false || !node('send')?.checked || document.dispatchEvent(check))
+      if (!task.armed || streaming?.armed===false || !maySend() || option('named-send') === false || !node('send')?.checked || document.dispatchEvent(check)){
+        await retract(n)
         return status('指名发送未开启或内容需要核对，未写入或发送')
+      }
     }
-    const ok = await call({...dest,action:task.send ? 'send' : 'write',text},n)
+    const item=releaseStream()
+    const ok = await call({...dest,action:task.send ? 'send' : 'write',text,
+      ...(item?.written?{token:item.token}:{})},n)
     if (!valid(n)) return
     // A named write is confirmed separately from the site's send receipt.
     if (ok === true || ok === 'draft' || ok === 'sent') tone('named')
@@ -1113,7 +1246,37 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     if (task.send) return status('未确认发送，不会重试。请核对目标后重新绑定')
     status(ok ? '已写入 ' + task.name + '，未发送' : '未确认写入，不会重试。请核对目标后重新绑定')
   }
+  // Text input is a complete transaction. It must never finish an unfinished
+  // spoken command, bind to the dashboard, or leave a partial frame behind.
+  if(local)sync.typed=text=>{
+    const n=epoch
+    if(!valid(n))return status('连接已失效，请重新打开测试面板')
+    if(typeof text!=='string' || !trim(text) || text.length>2048 || /[\r\n]/.test(text))
+      return status('请输入一条完整指令或指名投送')
+    const line=trim(text)
+    const msg={typed:true,target:'typed-'+id(),start:now()}
+    sequence=sequence.then(async()=>{
+      if(!valid(n))return
+      if(frame || streaming || (composing && now()-composing.at<=30000) ||
+        (firstCall && now()-firstCall.at<=12000))return status('请先完成正在听取的指令或指名投送')
+      const {name,head,word}=prefix(line,msg,null)
+      if(head){
+        if(!commandsOn())return status('请启用语音指令')
+        const direct=commandHead(word,line,false,msg,null,commandWords())
+        if(!direct || parseCommand(trim(direct.body),direct.end).state!=='confirmed')
+          return status('请输入完整的指令前缀、命令和执行口令')
+      }else{
+        if(!namedOn())return status('请启用指名投送')
+        if(!name || legacyCommand.test(line))return status('请输入已绑定的输入框名或完整指令')
+        if(/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(line.slice(nameLength(line,name))))
+          return status('请在输入框名和正文之间留空格')
+      }
+      await route(text,msg,n)
+    }).catch(()=>{if(valid(n))status('未确认执行，请检查目标。不会重试。')})
+    return sequence
+  }
   if (local) {
+    on(document,'tab-dictation:typed-session',e=>{if(e.detail==='open')draw()})
     on(document,'tab-dictation:ready',() => { sync(); draw() })
     on(document,'input',event=>{
       if (['command-prefix','command-end'].includes(event.target?.id)) {
@@ -1123,9 +1286,15 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
     })
     on(document,'change',event=>{
       if (event.target?.id === 'command-input' && !commandsOn()) dropFrame()
-      if (event.target?.id === 'named-input' && !namedOn()) composing = null
-      if (event.target?.id === 'named-send' && option('named-send') === false && composing)
-        composing.armed = false
+      if (event.target?.id === 'named-input' && !namedOn()){
+        composing=null
+        const n=epoch
+        sequence=sequence.then(()=>valid(n)&&retract(n)).catch(()=>{})
+      }
+      if (event.target?.id === 'named-send' && option('named-send') === false){
+        if(composing)composing.armed=false
+        if(streaming)streaming.armed=false
+      }
     })
     on(document,'tab-dictation:wake-log',event => {
       const n = epoch
@@ -1134,8 +1303,20 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
       try { msg = JSON.parse(event.detail) } catch { return }
       if (typeof msg?.target !== 'string' || !msg.target || !Number.isFinite(msg.start) ||
           !Array.isArray(msg.sentences) || !Number.isSafeInteger(msg.finalized) ||
-          msg.finalized > msg.sentences.length || ['sensitive','paused','edited','cancelled'].includes(msg.reason)) return
+          msg.finalized < 0 || msg.finalized > msg.sentences.length) return
       const token = msg.target + '/' + msg.start
+      if(['sensitive','paused','edited','cancelled'].includes(msg.reason)){
+        // A delayed normal receipt must never resurrect this protected slice.
+        previewVersion++
+        seen.set(token,Infinity)
+        if(seen.size>1024)seen.delete(seen.keys().next().value)
+        sequence=sequence.then(async()=>{
+          if(!valid(n))return
+          if(composing && sameInput(composing,msg))composing=null
+          if(streaming && sameInput(streaming,msg))await retract(n)
+        }).catch(()=>{})
+        return
+      }
       const from = seen.get(token) || 0
       if (msg.finalized <= from) return
       seen.set(token,msg.finalized)
@@ -1147,7 +1328,20 @@ function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,ses
         // Earlier sentences may still be awaiting a cross-tab bind. Decide
         // here, in finalization order, before route mutates the open frame.
         sequence = sequence.then(async()=>{
-          if (!valid(n)) return
+          if (!valid(n) || seen.get(token)===Infinity) return
+          const line=trim(raw)
+          const draft=composing && now()-composing.at<=30000 ? composing : null
+          const {head,name}=prefix(line,msg,draft)
+          const interrupted=draft && !sameInput(draft,msg) && !head
+          if(streaming && (frame || head || interrupted || msg.radioIndices?.includes(index) ||
+             legacyCommand.test(line) || !namedOn() || !sameInput(streaming,msg) ||
+             streaming.dest!==bindings.get(draft?.name||name)))await retract(n)
+          if(!valid(n))return
+          if(interrupted){
+            composing=null
+            onDecision?.(msg,index,true)
+            return status('输入目标已变更，已取消投送')
+          }
           // Preserve receipt indices without executing local radio content.
           if (msg.radioIndices?.includes(index)) {
             onDecision?.(msg,index,true)
