@@ -142,6 +142,13 @@ test("production emits only the static allowlist, with no development grants or 
   assert.doesNotMatch(assets["dictation/index.html"], /data-dev=|@vite\/client|dictation\.hot\.js/);
   assert.doesNotMatch(assets["dictation-sw.js"], /__OTOJI_/);
   assert.doesNotMatch(assets["dictation/worker.js"], /cdn\.jsdelivr\.net\/npm\/onnxruntime|ort-wasm-simd-threaded\.jsep/);
+  for (const path of ["silero/silero_vad.onnx", "libfvad/libfvad.wasm"]) {
+    const vad = readFileSync(file("../tab-dictation/browser/" + path)).toString("base64");
+    assert.ok(assets["dictation/worker.js"].includes(vad));
+    assert.ok(!assets["dictation/speaker-worker.js"].includes(vad));
+  }
+  assert.ok(assets["dictation/worker.js"].includes("The WebRTC project authors"));
+  assert.ok(assets["dictation/worker.js"].includes("Silero Team"));
   assert.ok(assets["dictation/qwen-runtime.bin"].length < 25*1024*1024);
   const page = assets["dictation/index.html"];
   assert.ok(assets["index.html"].includes('<base href="/dictation/">'));
@@ -349,6 +356,10 @@ test("Vite exposes only watched file revisions without injecting a reload client
     ["../tab-dictation/browser/relay.js", "browser/relay.js"],
     ["../tab-dictation/public/polish.js", "public/polish.js"],
     ["../tab-dictation/browser/qwen.js", "browser/worker.js"],
+    ["../tab-dictation/browser/vad.ts", "browser/worker.js"],
+    ["../tab-dictation/browser/vad-webrtc.ts", "browser/worker.js"],
+    ["../tab-dictation/browser/libfvad/libfvad.wasm", "browser/worker.js"],
+    ["../tab-dictation/browser/silero/silero_vad.onnx", "browser/worker.js"],
     ["./src/providers/stt/sensevoice.ts", "browser/worker.js"],
     ["../tab-dictation/public/index.html", "public/index.html"],
     ["./dictation.hot.js", "dictation.hot.js"],

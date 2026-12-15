@@ -18,7 +18,14 @@ function progress({ stage, received, total }) {
 }
 
 let qwen, lastProgress
-self.onmessage = async ({ data }) => {
+// A separate instance shares the ASR worker URL and local WASM runtime.
+// Do not decode the bundled weights or initialize ORT on the ASR path.
+const query = self.location?.search
+if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
+  const worker = query === '?mode=vad' ? import('./vad.ts') : import('./vad-webrtc.ts')
+  worker.then(({startVad}) => startVad()).catch(() =>
+    self.postMessage({type:'error',message:'本地语音检测模型加载失败。'}))
+} else self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'prepare') {
       if (data.mode === 'qwen') {

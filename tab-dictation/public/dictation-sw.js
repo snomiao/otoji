@@ -106,7 +106,8 @@ self.addEventListener('message',event=>{
 function fallback(request) {
   if (request.method!=='GET') return
   const url = new URL(request.url)
-  if (url.origin!==scope.origin || url.search || url.hash) return
+  const detector=url.pathname===assets+'worker.js' && ['?mode=vad','?mode=vad-webrtc'].includes(url.search)
+  if (url.origin!==scope.origin || (url.search && !detector) || url.hash) return
   for (const key of request.headers.keys()) {
     if (key.startsWith('x-td-') || key==='authorization' || key==='range') return
   }
@@ -131,6 +132,9 @@ async function serve(request,path) {
   } catch { /* Offline, including a disconnected private network. */ }
   try {
     const stored = await caches.match(address(path),{cacheName})
+    // A cached response carries the original worker URL without its mode.
+    // Give the offline worker its requested URL so self.location.search survives.
+    if (stored && new URL(request.url).search) return new Response(stored.body,{headers:stored.headers})
     if (stored) return stored
   } catch { /* Storage may have been evicted or disabled. */ }
   return response || Response.error()
