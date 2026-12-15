@@ -343,6 +343,38 @@
     const ranges = {auto:'同源历史与提示词', sentence:'仅当前句', page:'本页历史与提示词'}
     let scope = Object.hasOwn(ranges,state.range) ? state.range : state.includeContext === false ? 'sentence' : 'auto'
     let selected = 'auto', installed = new Map(), inventory = ''
+    // Persist only this origin's local model preference. The inventory check below
+    // binds saved Qwen names to the current host. Never restore an API provider,
+    // its credentials, authorization or write-back permissions.
+    const prefKey='otoji.polish.v1'
+    let pending, resumeLocal=false
+    try {
+      const saved=JSON.parse(localStorage.getItem(prefKey))
+      if (typeof saved?.range==='string' && Object.hasOwn(ranges,saved.range) &&
+          state.range===undefined && state.includeContext===undefined) scope=saved.range
+      if (typeof saved?.model==='string' && typeof saved.enabled==='boolean' &&
+          (['auto','browser'].includes(saved.model) || /^qwen[\w.:-]{1,90}$/i.test(saved.model))) pending=saved
+    } catch { /* Storage can be unavailable or corrupt. */ }
+    function remember() {
+      pending=undefined
+      resumeLocal=false
+      const local=!useApi()
+      try {
+        localStorage.setItem(prefKey,JSON.stringify({
+          model:local?selected:'auto',range:scope,enabled:local && offline
+        }))
+      } catch { /* Private browsing can limit storage. */ }
+    }
+    function restoreLocal() {
+      if (!pending || agent || starting || lifetime.signal.aborted) return
+      const {model:name,enabled}=pending
+      if (name==='browser' ? !browserReady :
+          !available || (name==='auto' ? !installed.size : !installed.has(name))) return
+      pending=undefined
+      selected=name
+      if (enabled) activateLocal()
+      else { reflect(); notifyGate() }
+    }
     const byok = () => selected === 'byok'
     let browserReady = false, starting = false, generation = 0
     const inBrowser = () => selected === 'browser'
@@ -377,7 +409,7 @@
       model.value = selected
       window.TabDictationLocations?.decorate(model,'polish',event=>{
         if (!event?.isTrusted) return
-        if (agent || starting) { disable(); notifyGate() }
+        if (agent || starting) { disable(); remember(); notifyGate() }
         else toggleLocal(event)
       })
       describeModels()
@@ -401,6 +433,7 @@
         }
         inventory = installed.size ? '' : '本机模型不可用，请先安装 Qwen。'
         options()
+        restoreLocal()
       } catch {
         if (!lifetime.signal.aborted) {
           inventory = '未能获取本机模型，请稍后刷新。'
@@ -415,6 +448,7 @@
       state.range = scope = value
       revoke()
       state.includeContext = scope !== 'sentence'
+      remember()
       if (offline) restartLocal()
       else if (agent) {
         // Never silently broaden a previous cloud consent.
@@ -430,6 +464,7 @@
         if (ok === true && !lifetime.signal.aborted) {
           browserReady=true
           options()
+          restoreLocal()
         }
       }).catch(()=>{})
       model.addEventListener('change',() => {
@@ -450,6 +485,7 @@
         if (starting || agent && (!offline || useApi() || switchBrowser)) disable()
         else if (offline) restartLocal()
         else reflect()
+        remember()
         if (selected === 'api' || byok()) disclose()
       },{signal:lifetime.signal})
       range?.addEventListener('change',() => applyScope(range.value),{signal:lifetime.signal})
@@ -676,9 +712,18 @@
       reflect()
     }
 
+    async function requestBrowser(body,signal) {
+      // An installed Gemini session is created on demand after restoration,
+      // never as a side effect of page load or a model availability check.
+      signal.throwIfAborted()
+      await window.OtojiBrowserPolish.prepare()
+      signal.throwIfAborted()
+      return window.OtojiBrowserPolish.request(body,signal)
+    }
+
     const createAgent = () => offline
       ? conversations('', '', report, undefined, inBrowser()
-          ? (body,signal)=>window.OtojiBrowserPolish.request(body,signal)
+          ? requestBrowser
           : localRequest,{model:selected,scope,onOutput})
       : byok() ? conversations(endpoint, token, report, undefined, undefined,{scope,model:requestedModel,byok:true,onOutput})
         : conversations(endpoint, token, report, onPolish, undefined,{scope,onOutput})
@@ -691,7 +736,8 @@
 
     async function toggleLocal(event) {
       if (!event.isTrusted || useApi() || (agent && !offline)) return
-      if (offline || starting) return disable()
+      pending=undefined
+      if (offline || starting) { disable(); remember(); return }
       if (inBrowser()) {
         // Called directly from the trusted checkbox or cell click, while
         // user activation is available to create the local browser session.
@@ -711,6 +757,10 @@
         if (generation!==token || lifetime.signal.aborted || !inBrowser()) return
         starting=false
       }
+      activateLocal()
+      remember()
+    }
+    function activateLocal() {
       rewrite.checked = false
       endpoint = token = secret.value = ''
       offline = true
@@ -755,7 +805,7 @@
     },{signal:lifetime.signal})
     enabledCheck?.addEventListener('change',event=>{
       if (!event.isTrusted || enabledCheck.checked === (!!agent || starting)) return reflect()
-      if (agent || starting) return disable()
+      if (agent || starting) { disable(); remember(); return }
       if (!useApi()) return toggleLocal(event)
       reflect()
       disclose()
@@ -765,6 +815,7 @@
         if (agent && !cloudCheck.checked) return disable()
         if (!agent && cloudCheck.checked) {
           selected = 'api'
+          remember()
           chatKey.value = ''
           revoke()
           reflect()
@@ -816,6 +867,7 @@
         token = secret.value
         secret.value = ''
       }
+      remember()
       provider={endpoint,id:byok()?'byok':'api',model:byok()?requestedModel:'DeepSeek V4.1 Flash'}
       agent = createAgent()
       if (ready) send({type:'polish',enabled:true})
@@ -847,6 +899,10 @@
       isLocal() { return offline },
       suggestionsOnly() { return offline || (!!agent && byok()) },
       ready() {
+        if (resumeLocal && !agent && !starting && !useApi()) {
+          resumeLocal=false
+          activateLocal()
+        }
         ready = true
         if (agent) send({type:'polish',enabled:true})
       },
@@ -866,7 +922,7 @@
         slots.clear()
         if (enabled) agent = createAgent()
       },
-      stop() { ready = false; disable() },
+      stop() { ready = false; resumeLocal=offline; disable() },
       dispose() {
         ready = false
         disable()

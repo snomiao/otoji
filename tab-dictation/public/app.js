@@ -824,6 +824,31 @@
       }
     }
     const wordWeights = Array.from('320210110', Number)
+    // Only manually entered terms and rules belong to this browser profile.
+    // Never save extracted page text, generated names or recognition context.
+    const wordKey='otoji.wordSettings.v1'
+    try {
+      const saved=JSON.parse(localStorage.getItem(wordKey))
+      if(saved){
+        if(typeof saved.manual==='string')$('words').value=saved.manual.slice(0,1024)
+        if(typeof saved.context==='boolean')$('context').checked=saved.context
+        if(['site','page','viewport'].includes(saved.scope))$('scope').value=saved.scope
+        if(Number.isInteger(saved.top)&&saved.top>0&&saved.top<=128)$('top').value=String(saved.top)
+        if(typeof saved.weights==='string' && /^[0-3]{9}$/.test(saved.weights))
+          wordWeights.splice(0,9,...Array.from(saved.weights,Number))
+      }
+    } catch {}
+    function saveWords(){
+      try {localStorage.setItem(wordKey,JSON.stringify({
+        manual:$('words').value.slice(0,1024),context:$('context').checked,
+        scope:$('scope').value,top:limit(),weights:wordWeights.join('')
+      }))}catch{}
+    }
+    const ending=$('wake-end')
+    if(ending){
+      try {const v=localStorage.getItem('otoji.wakeEnd');if(v)ending.value=v.slice(0,12)}catch{}
+      listen(ending,'input',()=>{try{localStorage.setItem('otoji.wakeEnd',ending.value.trim())}catch{}})
+    }
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
     const hintOnLoad = !revision && !carry && /^#otoji-mic-[a-f0-9]{32}$/.test(location.hash)
@@ -1750,8 +1775,13 @@
     }
     if (level) {
       level.value = local?.checked ? '2' : '1'
+      try{
+        const saved=localStorage.getItem('otoji.lockLevel')
+        if(/^[0-4]$/.test(saved))level.value=saved
+      }catch{}
       reflectRule()
       listen(level,'change',() => {
+        try{localStorage.setItem('otoji.lockLevel',level.value)}catch{}
         reflectRule()
         if(local && !local.disabled)saveRoute(local)
         if (current?.key) announce(current.key)
@@ -1810,6 +1840,7 @@
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
     if (local) listen(local,'change',() => {
       reflectRule(true)
+      if(level && !local.disabled)try{localStorage.setItem('otoji.lockLevel',level.value)}catch{}
       if(!local.disabled)saveRoute(local)
       if (current?.key) announce(current.key)
     })
@@ -2012,6 +2043,7 @@
     if (matrix) wordWeights.forEach((_,i)=>{
       listen($('word-weight-'+i),'click',()=>{
         wordWeights[i] = (wordWeights[i]+1)%4
+        saveWords()
         renderWeights()
         if (current?.key) announce(current.key)
       })
@@ -2071,6 +2103,8 @@
       }
     }
 
+    for(const field of [$('context'),$('scope'),$('top'),wordsRule])if(field)listen(field,'change',saveWords)
+    listen($('words'),'input',saveWords)
     listen($('words'), 'input', preferences)
     listen($('context'), 'change', preferences)
     listen($('scope'), 'change', preferences)
@@ -2080,7 +2114,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.53', latestLoader = '1.4.4'
+    const latestClient = '1.19.54', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2301,7 +2335,6 @@
       if (!s) return
       s.idleWatch?.close()
       current = null
-      for (const i of [2,5,8]) wordWeights[i] = 0
       renderWeights()
       showActivePage()
       if ($('resume-audio')) $('resume-audio').hidden=true

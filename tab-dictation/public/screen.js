@@ -494,7 +494,7 @@ window.mountSleep = function mountSleep(document,onChange) {
   try {
     const stored=JSON.parse(localStorage.getItem(key))
     if (stored) for (const id of Object.keys(defaults)) {
-      if (id!=='words') values[id]=validate(id,stored[id])
+      if (id!=='words' || typeof stored.words==='string') values[id]=validate(id,stored[id])
     }
   } catch { /* Session settings remain available when storage is blocked. */ }
   function render() {
@@ -539,8 +539,7 @@ window.mountSleep = function mountSleep(document,onChange) {
   }
   function apply() {
     render()
-    // Never persist the user's private wake phrases.
-    const {words,...settings}=values
+    const settings=values
     try {
       localStorage.setItem(key,JSON.stringify(settings))
       field('save').textContent='更改立即生效'

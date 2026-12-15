@@ -76,6 +76,29 @@
     const cloud=value=>value==='byok'||value==='api'
     const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)&&
       (stage!=='asr'||!o.value.startsWith('browser-')) && (stage!=='polish'||o.value!=='browser')).map(o=>o.value)
+    // The native select represents every multi-pick as "auto". Keep the subset
+    // separately, with distinct local and server IDs and no cloud authorizations.
+    const prefKey='otoji.matrix.v1.'+site+'.'+stage
+    const localChoices=values=>options().filter(o=>!o.disabled && !cloud(o.value) &&
+      !link(o.value) && values.includes(o.value)).map(o=>o.value)
+    let preferred=[]
+    try {
+      const saved=JSON.parse(localStorage.getItem(prefKey))
+      if(Array.isArray(saved))preferred=saved.filter(v=>typeof v==='string')
+    } catch {}
+    function restorePicks(){
+      const choices=localChoices(preferred)
+      if(choices.length && select.value==='auto'){
+        if(stage==='wake' && choices.length===1)select.value=choices[0]
+        else picked=choices
+      }
+    }
+    restorePicks()
+    function storePicks(values){
+      if(!['asr','wake','polish'].includes(stage))return
+      preferred=localChoices(values)
+      try {localStorage.setItem(prefKey,JSON.stringify(preferred))}catch{}
+    }
     const selected=()=>select.value==='auto'?picked||defaults():[select.value]
     const enabled=()=>gate.checked
     const open=()=>panel.matches(':popover-open')
@@ -130,6 +153,7 @@
         if(entry.config)forget()
         picked=undefined
       }else picked=values
+      storePicks(values)
       const mode=values.length===1?values[0]:'auto'
       if(!values.includes('byok')&&entry.config)forget()
       applying=true
@@ -560,9 +584,15 @@
       target?.focus({preventScroll:true})
     }
     entry.allowed=()=>select.value==='auto'?picked:undefined
-    entry.sync=paint
+    entry.sync=()=>{if(!picked && !applying && preferred.length)restorePicks();paint()}
     entry.resetMenu=()=>{picked=undefined;paint()}
-    on(select,'change',()=>{if(!applying)picked=undefined;paint()})
+    on(select,'change',e=>{
+      if(!applying){
+        picked=undefined
+        if(e.isTrusted)storePicks(select.value==='auto'?[]:[select.value])
+      }
+      paint()
+    })
     on(document,'change',e=>{
       if(e.target===gate||e.target===select)queueMicrotask(paint)
     })

@@ -104,7 +104,7 @@
         <label><input id="sleep-click" type="checkbox" autocomplete="off">点击徽标</label>
       </div>
       <label id="sleep-words-row">唤醒词<input id="sleep-words" type="text" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="sleep-words-hint"></label>
-      <p id="sleep-words-hint" class="hint">多个词用逗号分隔。仅保留在本页，刷新后恢复默认。</p>
+      <p id="sleep-words-hint" class="hint">多个词用逗号分隔。保存在当前浏览器的本站存储中。</p>
     </fieldset>
     <div class="pipeline">
         <div class="step">
@@ -408,7 +408,7 @@
             </tbody>
           </table>
           <p>点击切换强度（关 ×0、弱 ×1、中 ×2、强 ×4）。按加权词频总和取前 K 个词。</p>
-          <p id="word-privacy">跨域可能引入其他网站的私密词语，关麦或刷新后重置为关。</p>
+          <p id="word-privacy">自定义词和权重保存在当前浏览器。跨域可能引入其他网站的私密词语，开启后持续生效。</p>
           <p>跨 App（含其他浏览器配置）需安装并连接 Otoji App。跨端（如手机）还需开启设备同步，暂未开放。</p>
         </div>
       </div>
@@ -600,7 +600,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.53</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.54</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>
