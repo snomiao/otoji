@@ -819,7 +819,7 @@
           return {...rows,...whisperInventory(rows)}
         }
         const s=current
-        const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && lowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
+        const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && serverLowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
         let cached
         try { cached=await (await browserRuntime()).modelStatus() } catch {}
@@ -928,6 +928,7 @@
       if (!inBrowser) place.title = host
     }
     let latency, lowMemory = false, highCpu=false, ambient, lastMic
+    let serverLowMemory=false, pressureRevision=0
     function environment(){
       return {mic:lastMic,noise:ambient,workload:lowMemory?'memory':highCpu?'cpu':'normal'}
     }
@@ -1040,6 +1041,51 @@
         const saved = localStorage.getItem(pref)
         if (isMetal(saved) || ['auto','qwen','lite'].includes(saved) || isWhisper(saved) || (!inBrowser && browserASR(saved))) choice = saved
       } catch { /* private browsing */ }
+    }
+    // Server eligibility must not inherit a browser worker's memory warning.
+    function serverPressure(state) {
+      if(typeof state?.lowMemory!=='boolean')return
+      pressureRevision++
+      if(serverLowMemory===state.lowMemory)return
+      serverLowMemory=state.lowMemory
+      if($('asr-benchmark')?.open && !latency?.busy?.())latency?.refresh()
+    }
+    function watchBenchmarkPressure(panel) {
+      if(inBrowser || offlineJR || !panel || typeof MutationObserver==='undefined')return
+      let timer,request
+      const visible=()=>panel.open && !document.hidden && !ui.signal.aborted
+      function cancel(){
+        clearTimeout(timer)
+        request?.abort()
+        request=null
+      }
+      async function check(){
+        if(!visible())return
+        if(!latency.busy?.()){
+          const pending=request=new AbortController()
+          const revision=pressureRevision
+          const timeout=setTimeout(()=>pending.abort(),3000)
+          try{
+            const response=await fetch(asset('health'),{cache:'no-store',redirect:'error',signal:pending.signal})
+            const state=response.ok && (await response.json()).resources
+            if(visible() && !pending.signal.aborted && request===pending && revision===pressureRevision &&
+               !latency.busy?.() && typeof state?.lowMemory==='boolean'){
+              serverPressure(state)
+              if(!current)showPressure(state)
+            }
+          }catch{ /* Keep the last server decision on timeout or disconnect. */ }
+          finally{clearTimeout(timeout)}
+          if(request!==pending)return
+          request=null
+        }
+        if(visible())timer=setTimeout(check,5000)
+      }
+      function sync(){cancel();if(visible())void check()}
+      const observer=new MutationObserver(sync)
+      observer.observe(panel,{attributes:true,attributeFilter:['open']})
+      listen(document,'visibilitychange',sync)
+      ui.signal.addEventListener('abort',()=>{observer.disconnect();cancel()},{once:true})
+      sync()
     }
     function showPressure(state) {
       const line = $('resource-note')
@@ -1949,10 +1995,19 @@
       const allowed=locations?.allowed?.('asr')
       const enabled=recognize?.checked!==false && (choice!=='auto' ? choice===mode :
         allowed ? allowed.includes(mode) : !browserASR(mode) && mode!=='byok')
-      const safe = mode===whisperGPU ? !!navigator.gpu && typeof Float16Array!=='undefined' : provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
-        (browser ? !!navigator.gpu && typeof Float16Array!=='undefined' &&
-          !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
-      return {id,label,mode,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
+      let unavailableReason=''
+      const qwen=decoderMode(mode)==='qwen'
+      if(provider && (!writing() || wake?.checked))
+        unavailableReason='转写 API 仅支持聚焦输入。请开启自动输入并关闭唤醒模式。'
+      else if(qwen && !browser && serverLowMemory)
+        unavailableReason=host+' 服务器可用内存不足，暂缓 Qwen 测试。可先测试 SenseVoice。'
+      else if(mode===whisperGPU || (qwen && browser)){
+        if(!navigator.gpu)unavailableReason='当前浏览器未提供 WebGPU。'
+        else if(typeof Float16Array==='undefined')unavailableReason='当前浏览器不支持 Float16Array，无法运行 WebGPU FP16 模型。'
+        else if(qwen && navigator.deviceMemory>0 && navigator.deviceMemory<=4)
+          unavailableReason='浏览器报告设备内存不超过 4 GiB，已跳过 Qwen 测试。'
+      }
+      return {id,label,mode,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe:!unavailableReason,unavailableReason,browser,remote:!browser}
     }
     const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...Object.keys(metalNames).filter(id=>locations?.nativeKnown?.has(id) || choice===id || locations?.allowed?.('asr')?.includes(id)),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
@@ -2016,6 +2071,7 @@
         })
       })
       if(window.TabDictationLocations)window.TabDictationLocations.speed=id=>latency?.speed(id)
+      watchBenchmarkPressure($('asr-benchmark'))
       listen(document,'change',()=>{latency.refresh(); speakerStatus(current?.key?'逐句验证':'待登记')})
     }
     function resolveChoice() {
@@ -2171,7 +2227,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.61', latestLoader = '1.4.4'
+    const latestClient = '1.19.62', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3079,7 +3135,10 @@
               if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
               if (s.registering && ['log','status'].includes(msg.type)) return
             }
-            if (msg.type === 'resources') return showPressure(msg)
+            if (msg.type === 'resources') {
+              if(!useBrowser)serverPressure(msg)
+              return showPressure(msg)
+            }
             if (!useBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
             if (!useBrowser && msg.type === 'loading' && !s.key) {
               clearTimeout(s.timeout)
@@ -3182,7 +3241,10 @@
             s.key = msg.key
             s.catching = count>0
             sendEndpoint()
-            if (msg.resources) showPressure(msg.resources)
+            if (msg.resources) {
+              if(!useBrowser)serverPressure(msg.resources)
+              showPressure(msg.resources)
+            }
             journal?.begin()
             polish?.ready?.()
             const heartbeat = () => {
@@ -3313,12 +3375,16 @@
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}
+      const initialPressure=pressureRevision
       fetch(asset('health'), options).then(r => r.json()).then(async health => {
         const devReady = health.loader ?? await fetch(asset('tab-dictation.dev.user.js'), options)
           .then(r => r.ok).catch(() => false)
         if (ui.signal.aborted) return
+        if (initialPressure===pressureRevision) {
+          serverPressure(health.resources)
+          if(!current)showPressure(health.resources)
+        }
         if (!current) {
-          showPressure(health.resources)
           $('model').textContent = health.model
           $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
         }
