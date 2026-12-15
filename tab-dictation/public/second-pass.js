@@ -30,6 +30,10 @@
         check.checked=!!prefs.on && select.value!=='byok'
       }
     }catch{}
+    function caption(){
+      const option=select.querySelector?.('option[value="byok"]')
+      if(option)option.textContent=(api||dedicated)?'API · '+(api||dedicated).model:'云端 · Whisper API'
+    }
     function reset(){
       session.abort()
       session=new AbortController()
@@ -39,6 +43,7 @@
       status.textContent=''
       if(select.value==='byok')check.checked=false
       api=null
+      caption()
       pending=0
       delete root.dataset.busy
     }
@@ -52,7 +57,7 @@
         if(!c || !confirm('将精听片段直接发给 '+new URL(c.endpoint).host+' · '+c.model+'，可能留存音频并收费。仅本次开麦有效。')){
           check.checked=false
           status.textContent=c?'未授权云端精听。':'请先配置语音识别 API。'
-        }else api=c
+        }else {api=c;caption()}
       }
       try{localStorage.setItem(store,JSON.stringify({on:check.checked,mode:select.value,rule:rule.value,threshold:Number(threshold.value)}))}catch{}
       announce()
@@ -65,7 +70,7 @@
         dedicated=api=c
         select.value='byok'
         check.checked=true
-        select.dispatchEvent(new Event('input',{bubbles:true}))
+        caption()
         status.textContent='二次精听 · '+c.model
         announce()
       })
