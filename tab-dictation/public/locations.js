@@ -191,7 +191,7 @@
         size.textContent=model.mb+' MB'
         size.title='预计下载大小'
         controls.model=model
-        info.textContent=model.loaded?'':model.shared?'服务端管理':disk+' · '+ram
+        info.textContent=model.loaded?'':model.shared?(model.limited?'服务器内存偏低 · 自动模式优先轻量模型':'服务端共享'):disk+' · '+ram
         if(info.parentElement)info.parentElement.hidden=!!(model.shared && model.loaded)
         action.hidden=!!model.shared || (!model.loaded && !model.downloaded && !model.partial)
         action.disabled=!!model.loading

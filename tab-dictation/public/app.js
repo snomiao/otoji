@@ -594,7 +594,7 @@
       window.TabDictationLocations.inventory = async () => {
         if (inBrowser) return engine?.modelStatus?.()
         const s=current
-        const row=(id,mb)=>({mb,shared:true, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
+        const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && lowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
         let lite={mb:228,downloaded:false}
         try { lite=(await (await browserRuntime()).modelStatus()).lite } catch {}
@@ -794,7 +794,9 @@
         else notes.push('可用内存偏低，自动模式优先选择轻量模型。')
       }
       if (state?.highCpu) notes.push('CPU 繁忙，识别可能稍慢，模型保持不变。')
-      line.textContent = notes.join(' ')
+      const onBrowser=inBrowser || current?.choice==='browser-lite'
+      const source=onBrowser?'当前浏览器':'识别服务器 '+location.hostname
+      line.textContent = notes.length ? source+' · '+notes.join(' ') : ''
       line.hidden = !notes.length
     }
     function updatePicker() {
@@ -816,7 +818,8 @@
       $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
         $('model').textContent = ['lite','browser-lite'].includes(choice) ? 'SenseVoice Small'
-          : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : '自动 · 优先 Qwen3-ASR'
+          : choice === 'qwen' ? 'Qwen3-ASR 0.6B' : lowMemory && (!locations?.allowed?.('asr') || locations.allowed('asr').includes('lite'))
+            ? '自动 · 优先 SenseVoice' : '自动 · 优先 Qwen3-ASR'
         $('vocabulary').hidden = !inBrowser && choice === 'lite'
       }
     }
@@ -1571,6 +1574,9 @@
       const best=latency?.best(candidates.map(p=>p.id))
       const fast=candidates.find(p=>p.id===best)?.mode
       const local=candidates.filter(p=>p.mode!=='byok')
+      // Let the shared server decide at allocation time. Its memory can
+      // change between a latency measurement and a second profile connecting.
+      if (!inBrowser && fast==='qwen' && local.some(p=>p.mode==='lite')) return 'auto'
       if (fast==='qwen' && lowMemory && local.some(p=>p.mode==='lite')) return 'lite'
       if(!fast && allowed?.includes('browser-lite') && !allowed.includes('lite'))
         return lowMemory || !allowed.includes('qwen') ? 'browser-lite' : 'qwen'
@@ -1701,7 +1707,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.32', latestLoader = '1.4.2'
+    const latestClient = '1.19.33', latestLoader = '1.4.2'
     function showVersion(row, name, version, latest, installed) {
       if (!row) return false // A live update may still have the previous HTML.
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
@@ -2376,7 +2382,8 @@
               return
             }
             if (!useBrowser && msg.type === 'model-error') {
-              if (msg.lowMemory && buffered) return reconnect('识别服务器（'+location.hostname+'）内存不足，10 秒后重试',10000)
+              const requested=s.choice==='qwen'?'Qwen3-ASR':s.choice==='lite'?'SenseVoice':'自动识别'
+              if (msg.lowMemory && buffered) return reconnect('识别服务器（'+location.hostname+'）内存不足 · '+requested+'，10 秒后重试',10000)
               if (msg.lowMemory) return fail('识别服务器（'+location.hostname+'）可用内存不足，已暂停加载。请选自动或轻量模型，或释放服务器内存。')
               if (buffered) return reconnect('服务器模型准备失败，15 秒后重试',15000)
               return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
