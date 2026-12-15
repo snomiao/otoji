@@ -455,6 +455,7 @@ test('model status checks exact cache keys and never reads weights or fetches as
   })
   const {modelStatus, deleteModel, setSpeakerLoaded} = h.engine
   let info=await modelStatus()
+  assert.deepEqual(['whisper-tiny','whisper-base'].map(id=>info[id].mb),[41,76])
   assert.equal(info.lite.loading,true)
   assert.equal(info.lite.loaded,false)
   assert.equal(info.lite.downloaded,true)

@@ -17,7 +17,7 @@ function progress({ stage, received, total }) {
   lastProgress = message
 }
 
-let qwen, lastProgress
+let recognize, lastProgress
 // A separate instance shares the ASR worker URL and local WASM runtime.
 // Do not decode the bundled weights or initialize ORT on the ASR path.
 const query = self.location?.search
@@ -29,7 +29,10 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
   try {
     if (data.type === 'prepare') {
       if (data.mode === 'qwen') {
-        qwen = await prepareQwen(message => self.postMessage({type:'progress', message}))
+        recognize = await prepareQwen(message => self.postMessage({type:'progress', message}))
+      } else if (data.mode === 'whisper-tiny' || data.mode === 'whisper-base') {
+        const { prepareWhisper } = await import('./whisper.js')
+        recognize = await prepareWhisper(data.mode,message => self.postMessage({type:'progress', message}))
       } else await warmSenseVoice(undefined, progress)
       self.postMessage({ type:'ready' })
     } else if (data.type === 'decode') {
@@ -38,7 +41,7 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
       const pad = data.final ? 2560 : 0
       const samples = new Float32Array(data.samples.length + 2 * pad)
       samples.set(data.samples, pad)
-      const { text, event } = qwen ? {text:await qwen(samples,data.names)} : await sttRecognize(samples)
+      const { text, event } = recognize ? {text:await recognize(samples,data.names)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
       self.postMessage({ type:'result', id:data.id, text:speech ? text.trim() : '' })
     }

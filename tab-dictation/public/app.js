@@ -681,13 +681,15 @@
       if(!engine?.prepare)throw Error('Browser recognition unavailable')
       return engine
     }
-    const browserASR = mode => mode==='browser-lite' || mode==='browser-qwen'
+    const whisperNames={'browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
+    const isWhisper=mode=>Object.hasOwn(whisperNames,mode)
+    const browserASR = mode => isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
     function cacheBrowserModel(signal,progress,mode) {
       return new Promise((resolve,reject)=>{
         const source=asset('offline-model.js',document.documentElement.dataset.managed==='true'?'mirror':'')
-        if (mode==='qwen') source.searchParams.set('model',mode)
-        const name=mode==='qwen' ? 'Qwen3-ASR' : 'SenseVoice'
+        if (mode!=='lite') source.searchParams.set('model',mode)
+        const name=whisperNames['browser-'+mode] || (mode==='qwen' ? 'Qwen3-ASR' : 'SenseVoice')
         const worker=new Worker(source)
         const finish=ok=>{
           worker.terminate()
@@ -743,13 +745,17 @@
         return !!(s.ws.running?.() || s.recognizing || (id==='campp' && s.registering))
       }
       window.TabDictationLocations.inventory = async () => {
-        if (inBrowser) return engine?.modelStatus?.()
+        const whisperInventory=rows=>Object.fromEntries(Object.keys(whisperNames).map(id=>[id,rows?.[decoderMode(id)]]))
+        if (inBrowser) {
+          const rows=await engine?.modelStatus?.()
+          return {...rows,...whisperInventory(rows)}
+        }
         const s=current
         const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && lowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
         let cached
         try { cached=await (await browserRuntime()).modelStatus() } catch {}
-        return {'browser-lite':cached?.lite || {mb:228}, 'browser-qwen':cached?.qwen || {mb:624},
+        return {...whisperInventory(cached),'browser-lite':cached?.lite || {mb:228}, 'browser-qwen':cached?.qwen || {mb:624},
           lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
       }
       window.TabDictationLocations.unload = async id => {
@@ -939,7 +945,7 @@
     if (!history.asrChoice) {
       try {
         const saved = localStorage.getItem(pref)
-        if (['auto','qwen','lite'].includes(saved) || (!inBrowser && browserASR(saved))) choice = saved
+        if (['auto','qwen','lite'].includes(saved) || isWhisper(saved) || (!inBrowser && browserASR(saved))) choice = saved
       } catch { /* private browsing */ }
     }
     function showPressure(state) {
@@ -979,7 +985,7 @@
       }
       $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
-        $('model').textContent = decoderMode(choice)==='lite' ? 'SenseVoice Small'
+        $('model').textContent = isWhisper(choice) ? whisperNames[choice] : decoderMode(choice)==='lite' ? 'SenseVoice Small'
           : decoderMode(choice)==='qwen' ? 'Qwen3-ASR 0.6B' : lowMemory && (!locations?.allowed?.('asr') || locations.allowed('asr').includes('lite'))
             ? '自动 · 优先 SenseVoice' : '自动 · 优先 Qwen3-ASR'
         $('vocabulary').hidden = !inBrowser && choice === 'lite'
@@ -991,7 +997,7 @@
         updatePicker()
         return
       }
-      if (!['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
+      if (!isWhisper(picker.value) && !['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
       history.asrChoice = choice = picker.value
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
@@ -1834,7 +1840,7 @@
       const browser = !provider && (inBrowser || browserASR(mode))
       const host = provider ? new URL(provider.endpoint).host : location.host
       const name = provider ? 'API · '+host+' · '+provider.model :
-        (browser ? '浏览器' : host)+' · '+asrNames[decoderMode(mode)]
+        (browser ? '浏览器' : host)+' · '+(whisperNames[mode] || asrNames[decoderMode(mode)])
       const label=[name,gate,p].filter(Boolean).join(' → ')
       const id=JSON.stringify([mode,provider?.endpoint,provider?.model,gate,p,$('polish-range')?.value,history.endpointMs,wake?.checked])
       const allowed=locations?.allowed?.('asr')
@@ -1845,7 +1851,7 @@
           !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
       return {id,label,mode,device:browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
     }
-    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...(locations?.config('asr') ? ['byok'] : [])].map(path)
+    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
     function choose(id) {
       const selected=paths().find(p=>p.id===id)
@@ -1883,7 +1889,7 @@
       const native=local.filter(p=>!browserASR(p.mode))
       if (native.length) return native.length===1 ? native[0].mode : 'auto'
       if (local.length===1) return local[0].mode
-      if (local.length) return navigator.gpu ? 'browser-qwen' : 'browser-lite'
+      if (local.length) return local.find(p=>p.mode===(navigator.gpu?'browser-qwen':'browser-lite'))?.mode || local[0].mode
       return 'auto'
     }
 
@@ -2015,7 +2021,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.50', latestLoader = '1.4.4'
+    const latestClient = '1.19.51', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2696,7 +2702,7 @@
             if (buffered) notice(detail)
             else $('action').textContent = '取消准备'
           }
-          progress(s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(isWhisper(s.choice)?'正在准备 '+whisperNames[s.choice]+'…':s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
@@ -2711,7 +2717,11 @@
                 if (!adapter?.features.has('shader-f16') || typeof Float16Array==='undefined')
                   return fail('浏览器 Qwen3-ASR 需要支持 FP16 的 WebGPU。请选浏览器 SenseVoice 或设备识别。')
               }
-              if(onDevice)await cacheBrowserModel(s.abort.signal,progress,decoderMode(s.choice))
+              if(onDevice) {
+                const mode=decoderMode(s.choice)
+                const cached=isWhisper(s.choice) && (await engine.modelStatus?.())?.[mode]?.downloaded
+                if(!cached)await cacheBrowserModel(s.abort.signal,progress,mode)
+              }
               if(s!==current)return
             }
             if (!onDevice && s.choice!=='byok' && (offlineJR || navigator.onLine===false) && engine.modelStatus) {
@@ -2742,10 +2752,11 @@
             s.engine = prepared
             s.actual = onDevice ? s.choice : s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
-            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : prepared.model === 'qwen'
+            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+' · WebAssembly' : prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
             if (s.choice==='byok') return fail('请检查转写 API 地址、密钥与模型。')
+            if(isWhisper(s.choice))return fail(whisperNames[s.choice]+' 加载失败，请检查网络、缓存空间和内存。')
             if(s.choice==='browser-lite')return fail('浏览器 SenseVoice 准备失败，请检查网络、缓存空间及内存。')
             return fail(decoderMode(s.choice) === 'qwen'
               ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'

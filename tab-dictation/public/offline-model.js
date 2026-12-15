@@ -1,9 +1,30 @@
 // Explicit download only. No microphone, session, or user data enters this worker.
 const params=new URL(self.location.href).searchParams
 const qwen=params.get('model')==='qwen'
-const base=qwen ? 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
+const variants = {
+  'whisper-tiny': {
+    revision:'5332fcc35e32a33b86612b9a57a89be7906102b1',
+    encoder:'fd9d995b9dcb0520f0dbf6cf68651af639fc385f594d9d876e69ca2802dc438e',
+    decoder:'6c0c125986b007d2e3734bec84c18bda0152071b90b87fadac6d7764499927a0'
+  },
+  'whisper-base': {
+    revision:'64da57285918e20ea79ea5c88eed7197933abaa8',
+    encoder:'3e345e977b55620a37c0c2b2af0644e019afdfad562dcf71eb929bb7274285f9',
+    decoder:'a6beb6baabb66f00b6a686d828c95ffca6146d51900cbad0266cad38f64cf861'
+  }
+}
+const tokenizer='27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566'
+
+const mode=params.get('model')
+const whisper=Object.hasOwn(variants,mode)?variants[mode]:null
+const base=whisper?'https://huggingface.co/Xenova/'+mode+'/resolve/'+whisper.revision+'/':qwen ? 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
   : 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
-const files=qwen ? [
+const tiny=mode==='whisper-tiny'
+const files=whisper ? [
+  ['tokenizer.json',2480466,tokenizer],
+  ['onnx/encoder_model_quantized.onnx',tiny?10124910:23200850,whisper.encoder],
+  ['onnx/decoder_model_merged_quantized.onnx',tiny?30727765:53707539,whisper.decoder]
+] : qwen ? [
   ['decoder_weights.q4f16.data',344670208,'898d0c82aad4cae494a4241639c73f9c8e79486fea3b4bac918883397b8f0bcc'],
   ['embed_scales.f32.bin',607744,'acce138a5f06f1233faa4a8a359903b3c303efc0ce37818ad8cf0f9be11fc9b3'],
   ['embed_tokens.int8.bin',155582464,'9ec07c97a15cb9defb675656edeed0370bc3e7b2c478d1eefe6f948fc6516513'],
@@ -15,13 +36,13 @@ const files=qwen ? [
 ] : [['tokens.txt',315894,'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc'],
   ['model.int8.onnx',239233841,'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51']]
 async function prepare(){
-  const store=await caches.open(qwen?'otoji-qwen3-asr-v1':'otoji-models-v1')
+  const store=await caches.open(whisper?'otoji-'+mode+'-v1':qwen?'otoji-qwen3-asr-v1':'otoji-models-v1')
   const total=files.reduce((n,file)=>n+file[1],0)
   let complete=0
   for(const [name,size,hash] of files){
     const url=base+name
     if(await store.match(url)){complete+=size;continue}
-    const mirror=params.get('v')==='mirror'
+    const mirror=!whisper && params.get('v')==='mirror'
     const response=mirror ? new Response(new ReadableStream({
       async pull(controller){
         try{

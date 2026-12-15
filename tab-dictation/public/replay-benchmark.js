@@ -182,7 +182,7 @@
 
   async function run(path, sample, signal, options = {}) {
     const mode = path?.mode
-    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen'].includes(mode) ||
+    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen', 'browser-whisper-tiny', 'browser-whisper-base'].includes(mode) ||
         !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
       throw Error('请选择识别路径和最长 15 秒的测试录音')
     }
