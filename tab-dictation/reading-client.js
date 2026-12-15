@@ -283,7 +283,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     const canDiscover = () => automatic && !paused && available() && !manual && !watches.length
     // A send receipt and a newly rendered, matching bubble are both required.
     // Keep DOM references in this document only, never save inferred selectors.
-    function follow(feed, bubble) {
+    function follow(feed, bubble, added) {
       if (!canDiscover() || !safe(feed) || feed.matches('html,body,main,[role="main"],nav,aside,form') ||
           feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')) return
       let row = bubble
@@ -313,7 +313,11 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
           if (last===text) continue
           prior.set(item,text)
           const key=normalize(text)
-          if (speak && !seen.has(key) && !own.has(key)) {
+          // A fast reply can appear before the send receipt arms this observer.
+          // Only replay a row the send probe saw inserted, not existing history
+          // or a whole re-rendered container that also contains our own bubble.
+          const fresh = added?.has(item)
+          if ((speak || fresh) && !seen.has(key) && !own.has(key)) {
             if (!last) say(rule,text)
             else if (text.startsWith(last)) say(rule,text.slice(last.length))
           }
@@ -324,11 +328,11 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       collect(false)
       if (history===active) active.observer.observe(feed,{subtree:true,childList:true,characterData:true})
     }
-    function matchBubble(el) {
+    function matchBubble(el, added) {
       const previous=anchor
       anchor={el,href:location.href,at:now()}
       const known=el.closest('[role="log"],[data-message-list],.c-virtual_list__scroll_container,[data-qa="message_list"],[data-testid="conversation-turns"]')
-      if (known && known!==el) return follow(known,el)
+      if (known && known!==el) return follow(known,el,added)
       if (!previous || previous.href!==location.href || now()-previous.at>300000 ||
           !safe(previous.el) || previous.el===el || previous.el.contains(el)) return
       let feed=el.parentElement
@@ -345,8 +349,17 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       discovery?.()
       const href=location.href
       let confirmed=false, bubble, expiry
+      const added=new Set()
       const probe=new MutationObserver(records=>{
         if (discovery!==cancel || href!==location.href || !canDiscover()) return cancel()
+        for (const record of records) {
+          for (const node of record.addedNodes || []) {
+            if (added.size >= 160) break
+            if (node.nodeType===1) added.add(node)
+          }
+          if (added.size >= 160) break
+        }
+        if (bubble) return
         let budget=160
         for (const record of records) for (const node of record.type==='characterData'?[record.target]:record.addedNodes) {
           const first=node.nodeType===3?node.parentElement:node
@@ -373,7 +386,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       function finish(){
         if (discovery!==cancel || !bubble) return
         cancel()
-        if (canDiscover() && location.href===href && safe(bubble)) matchBubble(bubble)
+        if (canDiscover() && location.href===href && safe(bubble)) matchBubble(bubble,added)
       }
       discovery=cancel
       probe.observe(document,{subtree:true,childList:true,characterData:true})
