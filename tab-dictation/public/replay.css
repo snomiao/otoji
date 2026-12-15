@@ -1,0 +1,83 @@
+#replay-dialog {
+  --ink:#163e34;
+  --muted:#58716a;
+  --line:#d7e5db;
+  --accent:#157452;
+  width:min(608px,96vw);
+  max-width:none;
+  max-height:92dvh;
+  overflow:auto;
+  padding:16px 20px;
+  background:#fff;
+  color:var(--ink);
+  border:1px solid var(--line);
+  border-radius:18px;
+  box-shadow:0 15px 55px #082f2426;
+  font:14px/1.45 system-ui,"Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+#replay-dialog::backdrop { background:#102d276b; }
+#replay-dialog [hidden] { display:none; }
+#replay-dialog h2 { margin:0; font-size:18px; }
+#replay-dialog fieldset { border:0; padding:0; margin:0; min-inline-size:0; }
+#replay-dialog .rp-line { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#replay-dialog > .rp-line { margin-bottom:12px; }
+#replay-dialog :is(button,input,select) {
+  padding:5px 9px; min-width:0; border:1px solid var(--line); border-radius:8px;
+  background:#fff; color:inherit; font:inherit; line-height:1.4; cursor:pointer;
+}
+#replay-dialog :is(button,select):hover:enabled { border-color:#538d76; background:#edf7f1; }
+#replay-dialog :is(button,input,select):disabled { opacity:.5; cursor:default; }
+#replay-dialog :is(button,input,select):focus-visible { outline:2px solid #277a61; outline-offset:2px; }
+#replay-dialog small, #replay-dialog p { margin:0; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+#replay-dialog #rp-state { color:var(--accent); }
+#replay-dialog :is(#rp-close,#rp-refresh,#rp-download,#rp-summary,#rp-gap) { margin-inline-start:auto; }
+#replay-dialog #rp-calendar {
+  display:grid; grid-auto-flow:column; grid-template-columns:repeat(26,minmax(0,1fr));
+  grid-template-rows:17px repeat(7,clamp(8px,2.6vw,13px)); gap:3px; margin:9px 0 4px;
+}
+#replay-dialog #rp-calendar small { font:11px/16px system-ui,sans-serif; white-space:nowrap; }
+#replay-dialog #rp-calendar button, #replay-dialog .rp-legend i {
+  background:#e8f0eb; padding:0; border:0; border-radius:3px;
+}
+#replay-dialog :is(#rp-calendar,.rp-legend) [data-level="1"] { background:#b3e8c6; }
+#replay-dialog :is(#rp-calendar,.rp-legend) [data-level="2"] { background:#6ccb98; }
+#replay-dialog :is(#rp-calendar,.rp-legend) [data-level="3"] { background:#31986b; }
+#replay-dialog :is(#rp-calendar,.rp-legend) [data-level="4"] { background:#135e47; }
+#replay-dialog #rp-calendar button:hover { outline:1px solid #205144; }
+#replay-dialog #rp-calendar button[aria-pressed=true] { outline:2px solid #173f34; outline-offset:1px; }
+#replay-dialog .rp-legend { color:var(--muted); font-size:11px; gap:3px; margin-bottom:11px; }
+#replay-dialog .rp-legend i { height:10px; width:10px; }
+#replay-dialog #rp-period { margin-right:auto; font-size:11px; }
+#replay-dialog #rp-hours { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; margin:8px 0; }
+#replay-dialog #rp-hours button {
+  border:0; font:11px/26px ui-monospace,monospace; padding:0; border-radius:4px; background:#eef3f0;
+}
+#replay-dialog #rp-hours button[data-filled=true] { background:#b9ebd3; }
+#replay-dialog #rp-hours button:hover { box-shadow:inset 0 0 0 1px #328967; }
+#replay-dialog #rp-hours button[aria-pressed=true], #replay-dialog #rp-play {
+  background:var(--accent); color:#fff; border-color:var(--accent);
+}
+#replay-dialog #rp-track { position:relative; margin:10px 0; background:#edf2ee; border-radius:5px; }
+#replay-dialog canvas { display:block; width:100%; height:30px; border-radius:5px; }
+#replay-dialog #rp-seek {
+  position:absolute; inset:0; margin:0; width:100%; height:100%; padding:0; border:0;
+  appearance:none; background:transparent; cursor:ew-resize;
+}
+#rp-seek::-webkit-slider-thumb { appearance:none; width:4px; height:34px; background:#133f34; border-radius:2px; }
+#rp-seek::-moz-range-thumb { width:4px; height:34px; background:#133f34; border:none; border-radius:2px; }
+#replay-dialog .rp-actions { margin-top:8px; }
+#replay-dialog #rp-delete { color:#993326; border-color:#f3d3cd; }
+#replay-dialog .rp-folder { border-top:1px solid var(--line); padding-top:10px; margin:12px 0 5px; }
+#replay-dialog .rp-folder strong { margin-right:auto; }
+#replay-dialog #rp-location { color:var(--ink); margin:4px 0; }
+#replay-dialog #rp-message:not(:empty) { color:#80461a; margin-top:6px; }
+@media(max-width:540px) {
+  #replay-dialog { padding:12px; font-size:13px; }
+  #replay-dialog :is(button,input,select) { padding:5px 6px; }
+  #replay-dialog .rp-line { gap:4px; }
+  #replay-dialog #rp-hours { grid-auto-flow:row; grid-template-columns:repeat(12,minmax(0,1fr)); }
+  #replay-dialog #rp-calendar { gap:2px; }
+  #replay-dialog :is(#rp-summary,#rp-gap:not(:empty),.rp-actions small) { width:100%; }
+  #replay-dialog #rp-date { width:124px; }
+}
