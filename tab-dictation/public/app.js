@@ -644,22 +644,65 @@
     const archive=window.OtojiReplay?.mount(ui.signal)
     const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
     // The capture clock is independent of ASR, network latency and routing.
-    // Two loud frames interrupt playback. Bridge short pauses within words.
+    // Web Speech exposes no reference PCM. Use the native playback edges
+    // and a short-lived output envelope, not a claim of echo cancellation.
+    function overlapsReading(s, msg) {
+      const start=msg.speechStart, end=msg.speechEnd ?? start
+      return Number.isFinite(start) && Number.isFinite(end) &&
+        s.readingWindows?.some(window=>start<window.end && end>=window.start)
+    }
     function readingDetector(s) {
       let noise = .002, attack = 0, quiet = 0, speaking = false
       let onset=0,last=0
+      let renderFrames=0, audible=0, envelope=0, tail=0
       return frame => {
         const pcm = new Int16Array(frame,8)
         let sum = 0, power = 0
         for (const n of pcm) { sum += n; power += n*n }
         const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
-        const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
-        if(loud)s.idleWatch?.interrupt()
-        if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
+        const rendering = reading?.playing?.() === true
+        const overlap = rendering || tail > 0
+        let loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
+        if (rendering) {
+          // 20 ms frames. Learn the first 160 ms of audible output (at
+          // most 280 ms in headphones), then follow its decaying peaks.
+          // Freeze on a possible near voice so it cannot raise its own bar.
+          tail=10
+          const learning=++renderFrames<=14 && audible<8
+          if (loud) audible++
+          const threshold=learning ? .22 : Math.min(.22,Math.max(.009,envelope*1.8))
+          loud=loud && rms>threshold
+          if (!loud) envelope=Math.max(envelope*.995,rms)
+        } else {
+          renderFrames=audible=envelope=0
+          if (tail>0) {
+            tail--
+            if (!speaking) loud=false
+          }
+        }
+        if (loud || rendering) s.idleWatch?.interrupt()
+        if (!overlap && !speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
-        if (!speaking && attack >= 2) {speaking=true; reading?.activity?.(true)}
+        if (!speaking && attack >= (rendering ? 4 : 2)) {speaking=true; reading?.activity?.(true)}
         else if (speaking && quiet >= 18) {speaking=false; reading?.activity?.(false)}
+        // The live mic and optional archive keep running. Send silence with
+        // the original timestamp to every ASR path during overlap and for
+        // 200 ms after output stops. A real interruption pauses native TTS;
+        // subsequent speech passes normally once the speaker tail drains.
+        if (overlap) {
+          const stamp=new DataView(frame).getFloat64(0,true)
+          const windows=s.readingWindows??=[]
+          const lastWindow=windows.at(-1)
+          if (lastWindow && stamp>=lastWindow.start && stamp<=lastWindow.end+1) {
+            lastWindow.end=Math.max(lastWindow.end,stamp+20)
+          } else {
+            windows.push({start:stamp,end:stamp+20})
+            if (windows.length>64) windows.shift()
+          }
+          pcm.fill(0)
+          return 0
+        }
         if (!current?.key || current.standalone || current.externalAudio || !writing() || !history.focusTime || wake?.checked) return rms
         const stamp=Math.round(new DataView(frame).getFloat64(0,true))
         if(!onset && attack>=2)onset=stamp-20
@@ -1420,7 +1463,7 @@
       const first=seen.get(key)||0
       if (msg.finalized<=first) return
       seen.set(key,msg.finalized)
-      const valid=()=>current===s && wake.checked && epoch===wakeEpoch
+      const valid=()=>current===s && wake.checked && epoch===wakeEpoch && !overlapsReading(s,msg)
       for (let i=first;i<msg.finalized;i++) {
         const text=msg.sentences[i]
         if (!text || (!msg.radioIndices?.includes(i) && !localPolish(text))) continue
@@ -2864,6 +2907,9 @@
                 if (s.key) journal?.record(msg)
                 return
               }
+              // A result can arrive after playback finished. Use capture
+              // times, not callback arrival, to keep it out of command routing.
+              if (overlapsReading(s,msg)) return
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
               radioLog(s,msg)
               const draft=msg.sentences?.at(-1)

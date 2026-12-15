@@ -55,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, playing, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://'+host+'/dictation/'+hash)
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -214,7 +214,7 @@ function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false
     return {refresh(){},stop(){},log(){},best:ids=>ids.find(id=>JSON.parse(id)[0]===state.bestMode)}
   }}
   if (locations) context.window.TabDictationLocations={mount:()=>locations}
-  if (activity) context.window.TabDictationReading = {mount:()=>({activity,start(){},stop(){}})}
+  if (activity) context.window.TabDictationReading = {mount:()=>({activity,playing,start(){},stop(){}})}
   if (polish) context.window.TabDictationPolish = module()
   document.head.append = tag => {
     document.head.appendChild(tag)
@@ -1080,6 +1080,91 @@ test('microphone frames duck queued reading before ASR, tolerate a gap and resum
   assert.deepEqual(changes,[true])
   feed(0,12)
   assert.deepEqual(changes,[true,false])
+  h.emit('stop')
+})
+
+for (const browser of [true,false]) test('speaker bleed stays out of ASR; a near voice can still pause and resume TTS '+browser,async()=>{
+  const changes=[]
+  let playback=true, index=0
+  const h=fixture({browser,playing:()=>playback,activity:v=>{changes.push(v); playback=!v}})
+  await h.start()
+  const send=(level,n=1)=>{
+    while(n--){
+      const frame=new ArrayBuffer(648)
+      const pcm=new Int16Array(frame,8)
+      for(let i=0;i<320;i++)pcm[i]=i%2?level:-level
+      h.now=index*20
+      h.contexts[0].currentTime=h.now/1000
+      h.nodes[0].port.onmessage({data:{frame,start:index++*20,peak:level/32768}})
+    }
+  }
+  // Vary the returned syllables above the normal mic attack threshold.
+  for(let i=0;i<4;i++) for(const level of [0,900,1300,1200,950,1400,650,800,0,0,1250,1400])send(level)
+  assert.deepEqual(changes,[])
+  send(5500,4)
+  assert.deepEqual(changes,[true])
+  send(1100,10) // residual output, even after native pause
+  const blocked=audioPackets(h)
+  assert.equal(blocked.length,index)
+  for(const frame of blocked)assert.ok(new Int16Array(frame,8).every(n=>n===0))
+  assert.equal(new DataView(blocked[1]).getFloat64(0,true)-new DataView(blocked[0]).getFloat64(0,true),20)
+  send(3900,6)
+  assert.equal(packets(h.sockets[0]).at(-1),-3900)
+  send(0,18)
+  assert.deepEqual(changes,[true,false])
+  send(1250,8)
+  playback=false
+  send(1250,10)
+  assert.equal(packets(h.sockets[0]).at(-1),0)
+  send(1300,2)
+  assert.equal(packets(h.sockets[0]).at(-1),-1300)
+  assert.deepEqual(changes,[true,false,true])
+  h.emit('stop')
+})
+test('delayed ASR overlapping playback or tail cannot trigger named delivery',async()=>{
+  let playback=false
+  const h=fixture({playing:()=>playback,activity:()=>{}})
+  const deliveries=[]
+  h.field('wake-enabled').checked=true
+  h.document.addEventListener('tab-dictation:wake-log',e=>deliveries.push(JSON.parse(e.detail).text))
+  await h.start()
+  const send=i=>{
+    const frame=new ArrayBuffer(648)
+    h.now=i*20
+    h.contexts[0].currentTime=h.now/1000
+    h.nodes[0].port.onmessage({data:{frame,start:h.now,peak:0}})
+    return new DataView(frame).getFloat64(0,true)
+  }
+  const before=send(0)
+  playback=true
+  const during=send(1)
+  playback=false
+  const tail=send(2)
+  for(let i=3;i<=11;i++)send(i)
+  const after=send(12)
+  const recognize=(speechStart,speechEnd,text)=>h.sockets[0].log({
+    target:'no-target-1',reason:'no-target',speechStart,speechEnd,text,sentences:[text],finalized:1
+  })
+  recognize(during,during,'播放中')
+  recognize(tail,tail,'尾音中')
+  recognize(before,during,'跨播放边界')
+  recognize(before,before,'播放前')
+  recognize(after,after,'尾音后')
+  assert.deepEqual(deliveries,['播放前','尾音后'])
+  h.emit('stop')
+})
+
+test('headphone silence does not raise the barge-in threshold for a soft voice',async()=>{
+  const changes=[]
+  const h=fixture({playing:()=>true,activity:v=>changes.push(v)})
+  await h.start()
+  for(let i=0;i<15;i++)pcm(h,i)
+  for(let i=15;i<19;i++){
+    const frame=new ArrayBuffer(648), samples=new Int16Array(frame,8)
+    for(let j=0;j<samples.length;j++)samples[j]=j%2?450:-450
+    h.nodes[0].port.onmessage({data:{frame,start:i*20,peak:.02}})
+  }
+  assert.deepEqual(changes,[true])
   h.emit('stop')
 })
 

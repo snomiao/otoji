@@ -106,6 +106,40 @@ test('microphone speech pauses once per edge and resumes the same native utteran
   assert.deepEqual(h.played.map(u=>u.text),['first','next','last'])
 })
 
+test('playback guard follows native output, never queued or stale speech',()=>{
+  const h=fixture()
+  h.local()
+  for (const text of ['one','two'])h.emit('read',{origin,id:'manual-1',text})
+  const first=h.played[0]
+  assert.equal(h.api.playing(),false)
+  first.onstart()
+  assert.equal(h.api.playing(),true)
+  h.api.activity(true)
+  assert.equal(h.api.playing(),false)
+  h.api.activity(false)
+  assert.equal(h.api.playing(),true)
+  first.onend()
+  first.onstart()
+  assert.equal(h.api.playing(),false)
+  h.played[1].onstart()
+  assert.equal(h.api.playing(),true)
+  h.api.stop()
+  h.played[1].onstart()
+  assert.equal(h.api.playing(),false)
+})
+
+test('failed pause does not expose output; stopped native playback does not block the mic',()=>{
+  const h=fixture()
+  h.local()
+  h.emit('read',{origin,id:'manual-1',text:'output'})
+  h.played[0].onstart()
+  h.synth.pause=()=>{throw Error('not supported')}
+  h.api.activity(true)
+  assert.equal(h.api.playing(),true)
+  h.synth.speaking=false
+  assert.equal(h.api.playing(),false)
+})
+
 test('skipping a paused utterance waits for silence and ignores stale native events',()=>{
   const h = fixture()
   h.local()
