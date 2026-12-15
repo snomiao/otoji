@@ -17,7 +17,45 @@ function progress({ stage, received, total }) {
   lastProgress = message
 }
 
-let recognize, lastProgress
+// One disposable ASR benchmark worker, from model preparation through decode.
+// Account only for buffer sizes and explicit destroys. No buffer contents,
+// adapter limits, driver allocations or other workers are observable here.
+function measureBuffers() {
+  const device=globalThis.GPUDevice?.prototype
+  const buffer=globalThis.GPUBuffer?.prototype
+  const create=device?.createBuffer,destroy=buffer?.destroy
+  if(typeof create!=='function' || typeof destroy!=='function')return
+  const sizes=new WeakMap()
+  let bytes=0,peak=0
+  function allocate(...args){
+    const result=Reflect.apply(create,this,args)
+    const size=result.size
+    if(Number.isSafeInteger(size) && size>0){
+      sizes.set(result,size)
+      bytes+=size
+      peak=Math.max(peak,bytes)
+    }
+    return result
+  }
+  function release(...args){
+    const result=Reflect.apply(destroy,this,args)
+    bytes-=sizes.get(this)||0
+    sizes.delete(this)
+    return result
+  }
+  function finish(){
+    if(device.createBuffer===allocate)device.createBuffer=create
+    if(buffer.destroy===release)buffer.destroy=destroy
+    return peak||undefined
+  }
+  try{
+    device.createBuffer=allocate
+    buffer.destroy=release
+    if(device.createBuffer!==allocate || buffer.destroy!==release){finish();return}
+    return finish
+  }catch{finish()} // Unpatchable WebGPU is still usable for recognition.
+}
+let recognize, lastProgress, finishBuffers
 // A separate instance shares the ASR worker URL and local WASM runtime.
 // Do not decode the bundled weights or initialize ORT on the ASR path.
 const query = self.location?.search
@@ -28,6 +66,8 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
 } else self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'prepare') {
+      if(data.measureGpu===true && (data.mode==='qwen' || data.mode==='whisper-tiny-gpu'))
+        finishBuffers=measureBuffers()
       if (data.mode === 'qwen') {
         recognize = await prepareQwen(message => self.postMessage({type:'progress', message}))
       } else if (['whisper-tiny','whisper-base','whisper-tiny-gpu'].includes(data.mode)) {
@@ -41,11 +81,19 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
       const pad = data.final ? 2560 : 0
       const samples = new Float32Array(data.samples.length + 2 * pad)
       samples.set(data.samples, pad)
-      const { text, event } = recognize ? {text:await recognize(samples,data.names)} : await sttRecognize(samples)
+      const { text, event, confidence } = recognize ? {text:await recognize(samples,data.names)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
-      self.postMessage({ type:'result', id:data.id, text:speech ? text.trim() : '' })
+      const result={ type:'result', id:data.id, text:speech ? text.trim() : '' }
+      if(speech && Number.isFinite(confidence))result.confidence=confidence
+      if(finishBuffers){
+        result.gpuBufferPeakBytes=finishBuffers()
+        finishBuffers=undefined
+      }
+      self.postMessage(result)
     }
   } catch {
+    finishBuffers?.()
+    finishBuffers=undefined
     self.postMessage({ type:'error', message:data.type === 'prepare'
       ? '本地模型加载失败，请检查网络和可用内存。' : '本地识别中断，请重新开启麦克风。' })
   }

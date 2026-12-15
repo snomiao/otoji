@@ -119,7 +119,7 @@ test('actions only select when stopped and never start or change an active mic',
 })
 
 // Fake only the browser APIs used by the isolated benchmark. No device or network.
-function bench() {
+function bench(overrides={}) {
   const root=new Node('div'), document=new EventTarget(), window={}
   document.baseURI='https://local.invalid/otoji/'
   document.createElement=tag=>new Node(tag)
@@ -152,7 +152,7 @@ function bench() {
     return {getAudioTracks:()=>[track],getTracks:()=>[track]}
   }}}
   runInNewContext(source,{window,document,Date:{now:()=>clock},performance:{now:()=>clock},
-    navigator,AudioContext,AudioWorkletNode,AbortController,URL,setTimeout,clearTimeout,Int16Array})
+    navigator,AudioContext,AudioWorkletNode,AbortController,URL,setTimeout,clearTimeout,Int16Array,...overrides})
   const api=window.TabDictationLatency.mount({root,signal:controller.signal,paths:()=>paths,current:()=>null,
     canBenchmark:()=>!active,environment:()=>devices,benchmark:async(path,pcm,signal)=>{
       assert.equal(stopped,streamCount)
@@ -292,6 +292,27 @@ test('demo consent is optional for local paths and tied to the destination',asyn
   checkbox.onchange({isTrusted:true})
   await button.onclick({isTrusted:true})
   assert.deepEqual(h.calls.map(c=>c.path.id),['local','local','local','server'])
+})
+
+test('GPU buffer estimates stay separate from RAM and survive numeric-only local cache restore',async()=>{
+  const storage=new Map()
+  const overrides={TextEncoder,crypto:{subtle:{digest:async(_,bytes)=>bytes}},
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}}
+  const h=bench(overrides)
+  h.paths[0].mode='browser-qwen'
+  h.results[0].gpuBufferPeakBytes=42*1048576
+  h.results[1].gpuBufferPeakBytes=99*1048576
+  h.consent()
+  await h.record()
+  await new Promise(setImmediate)
+  assert.match(h.root.text,/RSS 10 MiB.*显存峰值约 42 MiB/)
+  assert.match(h.root.text,/RSS 20 MiB.*显存未知/)
+  const raw=storage.get('otoji.asrResults.v1')
+  assert.ok(raw.includes('gpuBufferPeakBytes'))
+  assert.ok(!raw.includes(h.results[0].text))
+  const restored=bench(overrides)
+  await new Promise(setImmediate)
+  assert.match(restored.root.text,/显存峰值约 42 MiB/)
 })
 
 test('multi-clip tests separate latency from total time and qualify for routing',async()=>{

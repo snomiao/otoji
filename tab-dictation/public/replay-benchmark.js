@@ -110,6 +110,7 @@
       signal.throwIfAborted()
     }
     const id = batch ? ++batch.id : 1
+    const measureGpu=!batch && !options.offer && (mode==='qwen' || mode==='whisper-tiny-gpu')
     if (batch) batch.worker = worker
     let decoding = false, submitted
     function decode() {
@@ -121,7 +122,10 @@
     const pending = session(signal, worker, (msg, finish) => {
       if (msg.type === 'ready' && !decoding) decode()
       else if (msg.type === 'result' && decoding && msg.id === id && typeof msg.text === 'string') {
-        finish({ latencyMs:performance.now()-submitted, text:msg.text.trim() })
+        const result={ latencyMs:performance.now()-submitted, text:msg.text.trim() }
+        if(measureGpu && Number.isSafeInteger(msg.gpuBufferPeakBytes) && msg.gpuBufferPeakBytes>0)
+          result.gpuBufferPeakBytes=msg.gpuBufferPeakBytes
+        finish(result)
       } else if (msg.type === 'error') finish(null, Error('浏览器模型测试失败'))
     }, result => {
       if (batch) return // review owns the worker until the stream ends.
@@ -134,7 +138,7 @@
     })
     try {
       if (warm) decode()
-      else worker.postMessage({ type:'prepare', mode })
+      else worker.postMessage(measureGpu ? {type:'prepare',mode,measureGpu:true} : {type:'prepare',mode})
     } catch { worker.onerror?.() }
     return pending
   }

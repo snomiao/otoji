@@ -815,7 +815,7 @@ test('a late receipt uses the exact written revision and UTF-16 prefix after rel
   ack(receipt(1, 7))
   assert.deepEqual(h.logs.at(-1), {
     type:'log', target:a, start:1000, version:2, text:'Corrected sentence', delivered:'First😀',
-    sentences:['Corrected sentence'], finalized:1, done:true, reason:'written',
+    segments:[{start:1000,end:1440}], sentences:['Corrected sentence'], finalized:1, done:true, reason:'written',
     speechStart:1000, speechEnd:1440, recognizedAt:1440, focusStart:1000, focusEnd:1440,
     tab:identity['X-TD-Tab'], page:identity['X-TD-Page'], site:'editor.example.test', field:'textarea'
   })
@@ -1133,6 +1133,43 @@ test('backpressure stops the session instead of retaining an unbounded audio que
   assert.equal(h.worker.terminated, true)
   assert.equal(h.socket.readyState, 3)
   assert.match(h.errors[0], /队列/)
+})
+
+test('WebGPU buffer estimates count live allocations through decode and detach on success or failure', async()=>{
+  for(const mode of ['measure','normal','error','frozen']){
+    class GPUBuffer {
+      constructor(size){this.size=size}
+      destroy(){}
+    }
+    class GPUDevice {
+      createBuffer({size}){return new GPUBuffer(size)}
+    }
+    const create=GPUDevice.prototype.createBuffer,destroy=GPUBuffer.prototype.destroy
+    if(mode==='frozen')Object.freeze(GPUBuffer.prototype)
+    const sent=[],self={postMessage:m=>sent.push(m)},device=new GPUDevice()
+    let hooked=false
+    runInNewContext(source('worker.js').replace(/^import .*$/gm,''),{
+      self,GPUBuffer,GPUDevice,prepareQwen:async()=>{
+        hooked=GPUDevice.prototype.createBuffer!==create
+        const temp=device.createBuffer({size:64})
+        device.createBuffer({size:128})
+        temp.destroy()
+        temp.destroy()
+        if(mode==='error')throw Error()
+        return async()=>{
+          device.createBuffer({size:80})
+          return 'ok'
+        }
+      }
+    })
+    await self.onmessage({data:{type:'prepare',mode:'qwen',measureGpu:mode!=='normal'}})
+    if(mode!=='error')await self.onmessage({data:{type:'decode',id:1,samples:new Float32Array(16)}})
+    assert.equal(sent.at(-1).type,mode==='error'?'error':'result')
+    assert.equal(hooked,mode==='measure'||mode==='error')
+    assert.equal(sent.at(-1).gpuBufferPeakBytes,mode==='measure'?208:undefined)
+    assert.equal(GPUDevice.prototype.createBuffer,create)
+    assert.equal(GPUBuffer.prototype.destroy,destroy)
+  }
 })
 
 test('module worker pads utterance boundaries with silence and ignores noise-only labels', async () => {

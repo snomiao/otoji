@@ -140,6 +140,7 @@
         focusStart:this.orphan ? undefined : this.start,
         focusEnd:!this.orphan && (this.released || this.closed) ? this.at : undefined,
         recognizedAt:this.recognizedAt, speechStart:times[0]?.start, speechEnd:times.at(-1)?.end,
+        segments:times.map(({start,end,confidence})=>({start,end,confidence})),
         ...this.meta, sentences:this.results.filter(Boolean), text, delivered:this.delivered,
         reason:this.reason, done:this.closed && !this.jobs, context:this.context,
         homophones:this.context?.filter(w => this.phonetic?.includes(w)),
@@ -390,10 +391,11 @@
       if (job.decoded) this.complete()
     }
 
-    result({ id, text }) {
+    result({ id, text, confidence }) {
       const job = this.busy
       if (!job || id !== this.id || job.decoded) return
       job.elapsedMs=globalThis.performance?.now()-job.decodeAt
+      if(job.final && job.speech && Number.isFinite(confidence))job.speech.confidence=confidence
       job.decoded = true
       if (job.allowed !== false) job.text = text
       if (!this.speaker || job.allowed !== undefined) this.complete()

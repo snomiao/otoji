@@ -22,6 +22,8 @@ export interface LoadProgress {
  *  speech extent within the segment, derived from the CTC frame alignment. */
 export interface SttResult {
   text: string;
+  /** Lower-tail CTC token separation, in [0, 1]. Not a calibrated probability. */
+  confidence?: number;
   lang?: string;
   emotion?: string; // SER tag, e.g. "HAPPY"
   event?: string; // AED tag, e.g. "Applause" / "BGM" ("Speech" for ordinary speech)
@@ -69,28 +71,41 @@ export function ctcGreedy(
   numFrames: number,
   vocab: number,
   blankId: number,
-): { tokens: number[]; frames: number[] } {
+  table?: string[],
+): { tokens: number[]; frames: number[]; confidence?: number } {
   const tokens: number[] = [];
   const frames: number[] = [];
+  const margins: number[] = [];
   let prev = -1;
   for (let t = 0; t < numFrames; t++) {
     const base = t * vocab;
     let best = 0;
     let bestVal = logits[base];
+    let second = -Infinity;
     for (let v = 1; v < vocab; v++) {
       const val = logits[base + v];
       if (val > bestVal) {
+        second = bestVal;
         bestVal = val;
         best = v;
-      }
+      } else if (val > second) second = val;
     }
     if (best !== blankId && best !== prev) {
       tokens.push(best);
       frames.push(t);
+      const sym = table?.[best];
+      if (tokens.length > 4 && sym && !/^<[^>]*>$/.test(sym) && /[^▁\s]/u.test(sym)) {
+        margins.push(bestVal - second);
+      }
     }
     prev = best;
   }
-  return { tokens, frames };
+  if (!margins.length || !margins.every(Number.isFinite)) return { tokens, frames };
+  // The 10th percentile emphasizes ambiguous words without letting a single
+  // weak token dominate long utterances. tanh(gap/2) is the top-two softmax gap.
+  margins.sort((a, b) => a - b);
+  const margin = margins[Math.floor((margins.length - 1) / 10)];
+  return { tokens, frames, confidence: Math.tanh(margin / 2) };
 }
 
 // SenseVoice prepends 4 specials: <lang> <emotion> <event> <itn>.
@@ -327,7 +342,7 @@ class SenseVoiceEngine {
     const out = await this.session.run(feeds);
     const logits = out[this.outputName];
     const [, t, vocab] = logits.dims as number[];
-    const { tokens, frames } = ctcGreedy(logits.data as Float32Array, t, vocab, this.blankId);
+    const { tokens, frames, confidence } = ctcGreedy(logits.data as Float32Array, t, vocab, this.blankId, this.table);
     const text = detokenize(tokens, this.table);
     const lang = detectLang(tokens, this.table);
     const emotion = detectEmotion(tokens, this.table);
@@ -341,7 +356,7 @@ class SenseVoiceEngine {
       startMs = frames[4] * strideMs;
       endMs = (frames[frames.length - 1] + 1) * strideMs;
     }
-    return { text, lang, emotion, event, startMs, endMs };
+    return { text, lang, emotion, event, startMs, endMs, confidence };
   }
 }
 
