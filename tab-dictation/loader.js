@@ -243,7 +243,7 @@ if (isHub) {
   const mark = () => {
     const data = document.documentElement.dataset
     data.tabDictationDev = '1'
-    data.tabDictationLoaderVersion = '1.4.3'
+    data.tabDictationLoaderVersion = '1.4.4'
     if (data.tabDictation === '1') document.dispatchEvent(new Event('tab-dictation:installed'))
     connect()
   }

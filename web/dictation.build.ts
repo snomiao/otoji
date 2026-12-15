@@ -95,7 +95,7 @@ function devLoader(hub: string) {
 // @name         Otoji 随页听写 · Browser [Dev]
 // @namespace    ${hub}/
 // @version      ${version}
-// @description  开发版。使用当前本机 Vite 服务更新听写客户端。
+// @description  开发版 · 可与正式版同时启用。加载成功后自动暂停本页正式版，首次加载失败时继续使用正式版。最近更新: 2026-12-15 · 静音时自动热更新，保留页面和草稿。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start

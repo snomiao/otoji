@@ -140,3 +140,13 @@ test('hub claims only after mount, and a page message alone cannot claim Dev or 
   await tick()
   assert.equal(h.log.at(-1),'prod stop')
 })
+
+test('both installers advertise coexistence and include dated release notes',()=>{
+  const native=source('vite.config.js').match(/description: '([^']+)'/)[1]
+  const browser=source('../web/dictation.build.ts').match(/@description +(.+)/)[1]
+  assert.equal(native,browser)
+  for(const description of [native,source('client.user.js').match(/@description +(.+)/)[1]]){
+    assert.match(description,/可与.*同时启用/)
+    assert.match(description,/最近更新: \d{4}-\d{2}-\d{2} · .+$/)
+  }
+})

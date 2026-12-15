@@ -27,7 +27,7 @@ export default defineConfig({
     userscript: {
       name: '随页听写 · Tab Dictation [Dev]',
       namespace: 'http://127.0.0.1:17860/',
-      description: '开发版。接收 Vite 更新并原位替换听写代码，保留页面与草稿。请勿和正式版同时启用。',
+      description: '开发版 · 可与正式版同时启用。加载成功后自动暂停本页正式版，首次加载失败时继续使用正式版。最近更新: 2026-12-15 · 静音时自动热更新，保留页面和草稿。',
       'run-at': 'document-start',
       'inject-into': 'content',
       sandbox: 'DOM',
