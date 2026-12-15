@@ -384,8 +384,97 @@
   }
 
   // The clock advances with captured PCM, including in throttled background tabs.
+  // Keep model inference independent of the ASR decoder. Only normalized
+  // samples cross the worker boundary. The original stamped frame stays here.
+  function localVAD({create,status,deliver}) {
+    let worker, timer, ready=false, failed=false, cfg, input=[], flight=0, limit=400
+    function close(){
+      clearTimeout(timer)
+      worker?.terminate()
+      worker=null
+      ready=false
+      flight=0
+    }
+    function fail(){
+      close()
+      failed=true
+      const fallback=cfg.vad==='auto'
+      status(fallback?'Silero 不可用，已回退到自适应音量检测':label()+' 不可用，识别已暂停。请切换检测方式。')
+      const waiting=input
+      input=[]
+      if(fallback)for(const row of waiting)deliver(...row)
+    }
+    function pump(){
+      if(!ready)return
+      try{
+        // Include the frames already posted in the queue bound. Feed a few
+        // at a time so a slow worker cannot grow its own unbounded backlog.
+        while(flight<input.length && flight<8){
+          const [frame,stamp]=input[flight++]
+          const pcm=new Int16Array(frame,8)
+          const samples=Float32Array.from(pcm,n=>n/32768)
+          worker.postMessage({type:'frame',stamp,samples},[samples.buffer])
+        }
+      }catch{fail()}
+    }
+    const label=()=>cfg.vad==='webrtc'?'WebRTC VAD':'Silero'
+    function reset(settings){
+      if(cfg && cfg.enabled===settings.enabled && cfg.mode===settings.mode && cfg.vad===settings.vad){
+        cfg=settings
+        return
+      }
+      close()
+      limit=400
+      input=[]
+      failed=false
+      cfg=settings
+      if(!cfg.enabled || cfg.mode==='always')return status('—')
+      if(!['auto','silero','webrtc'].includes(cfg.vad))
+        return status(cfg.vad==='energy'?'音量阈值':'自适应音量')
+      status(label()+' · 正在加载')
+      try{
+        const instance=worker=create(cfg.vad)
+        timer=setTimeout(()=>{if(instance===worker)fail()},8000)
+        instance.onerror=instance.onmessageerror=()=>{if(instance===worker)fail()}
+        instance.onmessage=({data})=>{
+          if(instance!==worker)return
+          if(!ready && data?.type==='ready'){
+            clearTimeout(timer)
+            ready=true
+            limit=Math.min(limit,60+input.length)
+            status(label()+' · 浏览器')
+            return pump()
+          }
+          if(!ready || !flight || data?.type!=='vad' || data.stamp!==input[0][1] ||
+             !Number.isFinite(data.prob) || data.prob<0 || data.prob>1)return fail()
+          flight--
+          const row=input.shift()
+          // Loading may have collected more than the steady-state budget.
+          // Tighten the cap as those frames drain, never raise it during a stall.
+          limit=Math.min(limit,60+input.length)
+          deliver(...row,data.prob)
+          pump()
+        }
+      }catch{fail()}
+    }
+    function tick(frame,stamp,rms){
+      if(worker && input.length>=limit)fail()
+      if(worker){
+        input.push([frame,stamp,rms])
+        pump()
+      }else if(failed && cfg.vad!=='auto'){
+        // Still advance privacy/auto-off timers. No audio or pre-roll can
+        // escape a failed explicitly selected detector.
+        deliver(null,stamp,0,0)
+      }else deliver(frame,stamp,rms)
+    }
+    return {reset,tick,dispose(){close();input=[];status('—')}}
+  }
+
   // Sleep has no access to page text and never changes a frame's capture time.
-  function sleepGate({read,show,notify,stop,release,reload,send,pressure}) {
+  function sleepGate({read,show,notify,stop,release,reload,send,pressure,vad,level,endpoint,native}) {
+    const detector=vad && localVAD({...vad,deliver:classify})
+    let speechAt,lastPoll=0
     let cfg = read(), phase = '', last, latest, retry = 0, noise = .002, attack = 0
     let pending = false, disposed = false, recent = [], armed = false, wordSince = 0
     function set(next) {
@@ -397,6 +486,8 @@
     }
     function reset() {
       cfg = read()
+      detector?.reset(cfg)
+      speechAt=undefined
       last = undefined
       recent = []
       attack = 0
@@ -427,26 +518,33 @@
       else if (phase!=='loading') set('on')
       const frames = recent
       recent = []
-      if (source==='voice') for (const frame of frames) send(frame)
+      if (source==='voice') for (const item of frames) send(item.frame)
     }
-    function tick(frame,stamp,rms) {
+    function classify(frame,stamp,rms,prob) {
+      if(disposed)return
+      const neural=Number.isFinite(prob)
+      if(frame)level?.(neural ? prob : Math.min(1,Math.max(0,Math.log10(rms/.003))))
+      if(latest!==undefined && (stamp<latest || stamp-latest>100)){
+        attack=0
+        recent=[]
+        speechAt=undefined
+      }
       latest = stamp
-      if (!phase) reset()
       if ((!cfg.enabled || cfg.mode==='always') && phase!=='deep') {
         if (rms>.009 || last===undefined) last=stamp
         return send(frame)
       }
       if (last===undefined || stamp<last) last=stamp
       const threshold = .003 * 10 ** cfg.threshold
-      const loud = rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
+      const loud = neural ? prob>=(cfg.vad==='webrtc' ? .5 : cfg.threshold) : rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
       if (!loud) noise = noise*.98 + Math.min(rms,.012)*.02
-      attack = loud ? attack+1 : 0
-      if (phase==='on' || phase==='word' || phase==='loading') {
-        if (loud) last=stamp
-      }
+      const onset=neural?3:2
+      attack = loud ? Math.min(onset,attack+1) : 0
+      const activePhase=phase==='on'||phase==='word'||phase==='loading'
+      const confirmed=attack>=onset || (loud && stamp-speechAt<=Math.max(60,cfg.post))
+      if(activePhase && (confirmed || (!detector && loud)))last=stamp
       const idle = stamp-last
       if (cfg.enabled && cfg.mode!=='always' && cfg.mode!=='privacy' && cfg.off && idle>=cfg.off*1000) return stop('静音超时，麦克风已关闭。')
-      if (phase==='loading') return send(frame)
       const light = cfg.light && idle >= Math.max(3000,cfg.light*1000+cfg.post)
       const deep = release && cfg.mode!=='wake' && cfg.mode!=='privacy' &&
         ((cfg.deep && idle>=Math.max(3000,cfg.deep*1000)) || (cfg.memory && idle>=5000 && pressure()))
@@ -456,11 +554,41 @@
         wordSince = Date.now()
         set(armed?'word':'light')
       }
-      if (phase==='on' || phase==='word') return send(frame)
-      if (cfg.voice || !cfg.enabled || cfg.mode==='always') {
-        recent.push(frame)
-        if (recent.length > Math.ceil(cfg.pre/20)+2) recent.shift()
-        if (attack>=2) return wake('voice')
+      // A detector is optional for older embeddings. With it, even the
+      // wake-phrase decoder only sees confirmed speech, pre-roll and hangover.
+      const listening=phase==='on'||phase==='word'||phase==='loading'
+      if(!detector && listening)return send(frame)
+      if(!frame){
+        recent=[]
+        speechAt=undefined
+        return
+      }
+      if (listening || cfg.voice || !cfg.enabled || cfg.mode==='always') {
+        if(confirmed && listening){
+          speechAt=stamp
+          for(const item of recent)send(item.frame)
+          recent=[]
+          return send(frame)
+        }
+        if(listening && stamp-speechAt<=cfg.post)return send(frame)
+        recent.push({frame,stamp})
+        if(recent.length>Math.ceil(cfg.pre/20)+onset){
+          const expired=recent.shift()
+          // Reclaim unfocused audio after 1260ms. Pad only the end of
+          // speech, never stream ambient audio while waiting for a final.
+          const age=expired.stamp-speechAt-cfg.post
+          if(detector && listening && age>0 && (age<=endpoint()+1460 ||
+             (native && age<10000 && expired.stamp-lastPoll>=500))){
+            const zero=new ArrayBuffer(648)
+            new DataView(zero).setFloat64(0,expired.stamp,true)
+            send(zero)
+            lastPoll=expired.stamp
+          }
+        }
+        if(confirmed && !listening){
+          speechAt=stamp
+          return wake('voice')
+        }
       }
       if (deep && phase==='light' && release && !pending && stamp>=retry) {
         retry = stamp+1500
@@ -474,6 +602,11 @@
           if (needed) resume()
         }).catch(()=>{pending=false})
       }
+    }
+    function tick(frame,stamp,rms){
+      if (!phase) reset()
+      if(detector)detector.tick(frame,stamp,rms)
+      else classify(frame,stamp,rms)
     }
     function match(msg) {
       if (!armed) return false
@@ -495,7 +628,7 @@
       set('deep')
       return true
     }
-    return {tick,wake,reset,match,unload,dispose(){disposed=true;recent=[]}}
+    return {tick,wake,reset,match,unload,dispose(){disposed=true;recent=[];detector?.dispose()}}
   }
 
   function mount(carry, revision = '', history = newJournal()) {
@@ -821,6 +954,7 @@
       line.hidden = !notes.length
     }
     function updatePicker() {
+      if(!current)sleepUI?.setBrowser?.(inBrowser || browserASR(choice))
       refreshBadges()
       if (!picker) return
       picker.value = choice
@@ -1790,7 +1924,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.35', latestLoader = '1.4.2'
+    const latestClient = '1.19.36', latestLoader = '1.4.2'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2223,14 +2357,33 @@
         }
         function configureGate() {
           if (!sleepUI || s.gate) return
-          const canRelease = buffered && !!s.ws.sleep
+          const canRelease = buffered && useBrowser
+          const display=$('sleep-vad-status'), meter=$('sleep-current'), dialog=$('sleep-dialog')
+          let nextLevel=0
+          sleepUI.setBrowser?.(canRelease)
           s.gate = sleepGate({
             read:sleepUI.get, send:transmit, stop:fail,
+            native:!useBrowser, endpoint:()=>history.endpointMs,
+            vad:{
+              create:mode=>new Worker(asset('worker.js?mode='+(mode==='webrtc'?'vad-webrtc':'vad')),{type:'module'}),
+              status:text=>{
+                if(display)display.textContent=text
+                if(meter)meter.textContent='—'
+                nextLevel=0
+              }
+            },
+            level:value=>{
+              const now=performance.now()
+              if(!meter || !dialog?.open || document.hidden || now<nextLevel)return
+              nextLevel=now+125
+              const text=value.toFixed(2)
+              if(meter.textContent!==text)meter.textContent=text
+            },
             pressure:()=>{
               const m=performance.memory
               return !!m?.jsHeapSizeLimit && m.usedJSHeapSize/m.jsHeapSizeLimit>.85
             },
-            release:canRelease ? ()=>!count && s.ws.sleep() : null,
+            release:canRelease ? ()=>s.ready && !count && s.ws?.sleep?.() : null,
             reload:async()=>{
               s.replaying=true
               const ready=await s.ws.wake()
@@ -2257,9 +2410,7 @@
           let origin = performance.timeOrigin + performance.now() - ctx.currentTime * 1000
           let last = 0
           const senseSpeech = readingDetector()
-          const vadLevel = $('sleep-current'), vadDialog = $('sleep-dialog')
-          let nextLevel = 0
-          if (vadLevel) s.abort.signal.addEventListener('abort',()=>{vadLevel.textContent='—'},{once:true})
+          if(!s.noASR)configureGate()
           node.port.onmessage = ({ data }) => {
             if (current !== s || s.updating) return
             const ws = s.ws
@@ -2281,12 +2432,6 @@
               // Follow the noise floor, with slow attack so speech peaks don't
               // invalidate a test result while the user is talking.
               ambient=ambient===undefined?rms:ambient+(rms-ambient)*(rms < ambient ? .15 : .001)
-            }
-            if (!s.registering && vadLevel && vadDialog?.open && !document.hidden && now >= nextLevel) {
-              // Invert the gate's threshold curve, independently of the adaptive noise floor.
-              nextLevel = now + 125
-              const level = Math.min(1,Math.max(0,Math.log10(rms/.003))).toFixed(2)
-              if (vadLevel.textContent !== level) vadLevel.textContent = level
             }
             if (s.registering) {
               // Measure background locally. No calibration audio goes to ASR,
@@ -2319,8 +2464,11 @@
                 speakerStatus(left)
                 if (step) step.textContent = left
               }
-            } else if (s.gate && s.ready && !s.catching) s.gate.tick(data.frame,stamp,rms)
-            else transmit(data.frame)
+            } else if(s.gate){
+              if(!s.ready || s.catching)s.recordOnlyUntil=stamp
+              s.gate.tick(data.frame,stamp,rms)
+              if(count)drain()
+            }else transmit(data.frame)
             if (now - last >= 50 && !document.hidden) {
               last = now
               peaks.shift()

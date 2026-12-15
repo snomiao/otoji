@@ -57,7 +57,12 @@ for (const input of [
   "lib/fbank.ts", "lib/onnx-meta.ts", "lib/backoff.ts", "lib/mic-vad.ts",
 ]) watchFiles.set(normalize(join(web, "src", input)), "browser/worker.js");
 
-watchFiles.set(normalize(join(root, "browser/qwen.js")), "browser/worker.js");
+for (const name of [
+  "qwen.js", "vad.ts", "silero/silero_vad.onnx", "silero/LICENSE",
+  "vad-webrtc.ts", "libfvad/libfvad.wasm", "libfvad/LICENSE", "libfvad/PATENTS",
+]) {
+  watchFiles.set(normalize(join(root, "browser", name)), "browser/worker.js");
+}
 
 // Badge modules are inlined into the userscript, so refresh its installer.
 for (const name of ["badge-panel.js", "badge-data.js"]) watchFiles.set(normalize(join(root, name)), "client.user.js");
@@ -140,8 +145,33 @@ function installer(hub: string) {
   return inject(client, "__COMMON_WORDS_BLOOM__", filter.toString("base64"));
 }
 
+// Keep both VAD engines in the existing worker asset for offline use and
+// the private allowlist. Never bundle an unverified model or WASM module.
+function vadAssets() {
+  function pinned(name: string, length: number, digest: string) {
+    const bytes = readFileSync(join(root, "browser", name));
+    if (bytes.length !== length || createHash("sha256").update(bytes).digest("hex") !== digest) {
+      throw new Error("Unexpected VAD asset " + name);
+    }
+    return JSON.stringify(bytes.toString("base64"));
+  }
+  return {
+    define: {
+      __SILERO_V4_BASE64__: pinned("silero/silero_vad.onnx", 643854,
+        "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+      __LIBFVAD_BASE64__: pinned("libfvad/libfvad.wasm", 15331,
+        "3fadafc9c5c1c3117d0178ae631484c6dabc72e0f8742b95c370cd39f46cf171"),
+    },
+    banner: { js: [
+      "/*! Silero VAD v4", source("browser/silero/LICENSE"),
+      "WebRTC VAD", source("browser/libfvad/LICENSE"), source("browser/libfvad/PATENTS"), "*/"
+    ].join("\n") },
+  };
+}
+
 async function worker(entry: string) {
   const result = await build({
+    ...(entry === "browser/worker.js" ? vadAssets() : {}),
     entryPoints: [join(root, entry)],
     nodePaths: [join(web, "node_modules")],
     bundle: true,

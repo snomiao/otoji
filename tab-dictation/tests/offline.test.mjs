@@ -60,6 +60,22 @@ function fixture(scope='/'){
   return {env,calls,worker,storage}
 }
 
+test('offline VAD reuses the verified worker only for the two dedicated modes',async()=>{
+  for (const [scope,base] of [['/','/dictation/'],['/otoji/','/otoji/']]){
+    const {env,worker}=fixture(scope)
+    const {get,install}=worker('1')
+    await install()
+    env.status=0
+    for(const mode of ['vad','vad-webrtc']){
+      const path=base+'worker.js?mode='+mode
+      assert.equal(await (await get(path,'same-origin')).text(),'offline '+base+'worker.js')
+      assert.equal(get(path+'&x=1','same-origin'),undefined)
+      assert.equal(get(path,'same-origin',{Authorization:'sensitive'}),undefined)
+      assert.equal(get(base+'app.js?mode='+mode,'cors'),undefined)
+    }
+  }
+})
+
 test('online HTML and scripts win, offline homepage and alias share a complete shell',async()=>{
   const {env,calls,worker}=fixture()
   const {install,get,run}=worker('1')

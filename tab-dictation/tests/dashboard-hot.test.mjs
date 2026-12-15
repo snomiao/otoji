@@ -55,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({vad,controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://'+host+'/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -186,6 +186,22 @@ function fixture({controller,privateBrowser=false,fp16,metrics=false,fresh=false
     }
   })
 
+  if(vad){
+    state.workers=[]
+    context.Worker=class {
+      constructor(url,options){this.url=url;this.options=options;state.workers.push(this)}
+      submit(data){this.onmessage({data})}
+      terminate(){this.closed=true}
+      postMessage(packet){
+        this.last=packet
+        if(!this.stalled)this.submit({type:'vad',stamp:packet.stamp,prob:vad.probability})
+      }
+    }
+    context.window.mountSleep=(_,change)=>{
+      state.configure=values=>{Object.assign(vad,values);change(vad)}
+      return {get:()=>({...vad}),status:value=>{state.phase=value},destroy(){},setBrowser:v=>{state.release=v}}
+    }
+  }
   if (fp16!==undefined) {
     context.Float16Array=class {}
     context.navigator.gpu={requestAdapter:async()=>({features:new Set(fp16?['shader-f16']:[])})}
@@ -282,17 +298,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.35/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.36/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.35 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.36 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.35'
+  data.tabDictationVersion = '1.19.36'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.36'
+  data.tabDictationVersion = '1.19.37'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -307,7 +323,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.35'
+  data.tabDictationVersion = '1.19.36'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1118,6 +1134,101 @@ function pcm(h,index) {
   h.nodes[0].port.onmessage({data:{frame,start:index*20,peak:0}})
 }
 const packets=socket=>socket.sent.filter(p=>typeof p!=='string').map(p=>new DataView(p).getInt16(8,true))
+
+function detector(mode='auto',overrides={}){
+  return {enabled:true,vad:mode,probability:0,mode:'auto',voice:true,light:3,deep:0,
+    off:0,pre:60,post:200,threshold:.5,click:true,focus:true,words:'Otoji',...overrides}
+}
+function sample(h,i){
+  const frame=new ArrayBuffer(648)
+  const pcm=new Int16Array(frame,8)
+  for(let n=0;n<320;n++)pcm[n]=n%2 ? 16384 : -16384
+  h.nodes[0].port.onmessage({data:{frame,start:i*20,peak:.5}})
+}
+const audioPackets=h=>h.sockets[0].sent.filter(p=>typeof p!=='string')
+
+for(const method of ['auto','silero','webrtc']){
+  test(method+' worker gates noisy AFK, keeps pre/post-roll, and releases on stop',async()=>{
+    const vad=detector(method)
+    const h=fixture({vad,browser:true})
+    await h.start()
+    h.document.hidden=false
+    h.field('sleep-dialog').open=true
+    const worker=h.workers[0]
+    assert.equal(worker.options.type,'module')
+    assert.equal(worker.url.search,method==='webrtc'?'?mode=vad-webrtc':'?mode=vad')
+    assert.equal(h.release,true)
+    worker.submit({type:'ready'})
+    for(let i=0;i<250;i++)sample(h,i)
+    assert.equal(audioPackets(h).length,0)
+    assert.match(h.phase,/浅眠/)
+    assert.equal(h.field('sleep-current').textContent,'0.00')
+    assert.equal(worker.last.samples.length,320)
+    assert.equal(worker.last.samples[1],.5)
+    vad.probability=1
+    sample(h,250); sample(h,251)
+    assert.equal(audioPackets(h).length,0)
+    sample(h,252)
+    const packets=audioPackets(h)
+    assert.equal(packets.length,6)
+    assert.equal(new DataView(packets[5]).getFloat64(0,true),worker.last.stamp)
+    assert.equal(new DataView(packets[0]).getFloat64(0,true),worker.last.stamp-100)
+    vad.probability=0
+    for(let i=253;i<263;i++)sample(h,i)
+    assert.equal(audioPackets(h).length,16)
+    for(let i=263;i<510;i++)sample(h,i)
+    const tail=audioPackets(h).slice(16)
+    assert.ok(tail.length>0 && tail.length<120)
+    assert.ok(tail.every(frame=>new Int16Array(frame,8).every(n=>n===0)))
+    for(let i=510;i<520;i++)sample(h,i)
+    assert.equal(audioPackets(h).length,16+tail.length)
+    h.emit('stop')
+    assert.ok(worker.closed)
+    assert.equal(h.field('sleep-vad-status').textContent,'—')
+    assert.equal(h.field('sleep-current').textContent,'—')
+  })
+}
+
+test('wake mode suppresses AFK noise and explicit detector errors pause ASR until switched',async()=>{
+  const vad=detector('silero',{mode:'wake'})
+  const h=fixture({vad})
+  await h.start()
+  const worker=h.workers[0]
+  worker.submit({type:'ready'})
+  for(let i=0;i<250;i++)sample(h,i)
+  assert.equal(audioPackets(h).length,0)
+  assert.match(h.phase,/等待唤醒/)
+  worker.submit({type:'error'})
+  for(let i=250;i<260;i++)sample(h,i)
+  assert.ok(worker.closed)
+  assert.equal(audioPackets(h).length,0)
+  assert.match(h.field('sleep-vad-status').textContent,/已暂停/)
+  h.configure({vad:'energy'})
+  sample(h,260);sample(h,261)
+  assert.equal(audioPackets(h).length,2)
+  assert.equal(h.field('sleep-current').textContent,'—')
+  h.emit('stop')
+})
+
+test('stalled auto detector bounds its queue, warns and resumes using adaptive energy',async()=>{
+  const h=fixture({vad:detector()})
+  await h.start()
+  const worker=h.workers[0]
+  worker.submit({type:'ready'})
+  worker.stalled=true
+  for(let i=0;i<60;i++)sample(h,i)
+  assert.equal(audioPackets(h).length,0)
+  sample(h,60)
+  assert.equal(audioPackets(h).length,61)
+  assert.ok(worker.closed)
+  assert.match(h.field('sleep-vad-status').textContent,/回退/)
+  h.configure({vad:'webrtc'})
+  h.workers[1].submit({type:'ready'})
+  assert.match(h.field('sleep-vad-status').textContent,/WebRTC/)
+  worker.submit({type:'error'})
+  assert.match(h.field('sleep-vad-status').textContent,/WebRTC/)
+  h.emit('stop')
+})
 
 test('browser captures before download and drains only the newest 15000 frames in order',async()=>{
   const h=fixture({browser:true})

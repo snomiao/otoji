@@ -474,7 +474,7 @@ window.mountSleep = function mountSleep(document,onChange) {
     pre:500,post:200,voice:true,focus:true,click:true,words:'小音小音,Otoji Otoji',tones:true,memory:true}
   const key = 'otoji.sleep.v1'
   let values = {...defaults}
-  const browser=document.documentElement.dataset.browser==='true'
+  let browser=document.documentElement.dataset.browser==='true'
   const get = () => ({...values,
     off:values.mode==='privacy'?0:values.off,
     deep:browser?values.deep:0,
@@ -514,6 +514,16 @@ window.mountSleep = function mountSleep(document,onChange) {
     field('timer-hint').hidden=privacy
     field('timer-hint').textContent='从最后一次说话起算。'+(deep?'深眠和关麦':'关麦')+'填 0 可停用，关麦后需手动开麦。'
     field('detector').hidden=inactive
+    field('threshold-row').hidden=values.vad==='webrtc'
+    field('threshold-title').textContent=['adaptive','energy'].includes(values.vad)?'音量阈值':
+      values.vad==='auto'?'检测阈值':'人声阈值'
+    field('vad-info').textContent=({
+      auto:'浏览器先检测人声，再送入识别。Silero 不可用时改用自适应音量。',
+      silero:'本地神经网络 · 约 0.64 MB。提高阈值可减少噪声误触发，轻声说话时可适当降低。',
+      webrtc:'本地轻量检测，输出 0 或 1。适合希望降低 CPU 开销的设备。',
+      adaptive:'根据环境底噪调整音量门槛。键盘声、音乐也可能唤醒识别。',
+      energy:'仅比较音量，适合底噪稳定的安静环境。'
+    })[values.vad]
     field('triggers').hidden=inactive||privacy
     field('voice-row').hidden=field('focus-row').hidden=wake
     field('words-row').hidden=field('words-hint').hidden=!wake
@@ -523,7 +533,7 @@ window.mountSleep = function mountSleep(document,onChange) {
       eco:'缩短静音等待时间。'+(deep?'深眠后需要重新加载模型。':''),
       always:'开麦期间持续识别，不自动休眠。',
       privacy:'静音达到设定时长后关闭麦克风。需手动重新开麦。',
-      wake:'请单独说出唤醒词，等唤醒后再说正文。休眠时仍会向所选 ASR 发送音频，按定稿文字匹配，不释放模型。'
+      wake:'请单独说出唤醒词，等唤醒后再说正文。唤醒词通过所选 ASR 定稿匹配，模型保持加载。'
     }
     field('policy').textContent=enabled?info[mode]:'休眠规则已关闭。勾选主面板的休眠规则后生效。'
   }
@@ -577,7 +587,11 @@ window.mountSleep = function mountSleep(document,onChange) {
   }
   render()
   status('')
-  return {get,status,destroy(){
+  return {get,status,setBrowser(next){
+    if(browser===!!next)return
+    browser=!!next
+    render()
+  },destroy(){
     controller.abort()
     if (dialog.open) dialog.close()
     field('config').setAttribute('aria-expanded','false')

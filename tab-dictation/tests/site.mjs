@@ -8,19 +8,20 @@ export async function serveSite() {
   const dist = resolve(process.env.SITE_DIST || '../web/dist/dictation')
   const assets = new Map(['index.html','app.js','style.css','engine.js','worker.js','meter.js','polish.js',
     'identity.js','locations.js','latency.js','reading.js','reading.css','screen.js','screen.css',
-    'manifest.webmanifest','install.js','icon-192.png','icon-512.png','tab-dictation.user.js']
-    .map(name=>[name,readFileSync(resolve(dist,name),name.endsWith('.png') ? null : 'utf8')]))
+    'ort-wasm-simd-threaded.wasm','ort-wasm-simd-threaded.mjs','manifest.webmanifest','install.js','icon-192.png','icon-512.png','tab-dictation.user.js']
+    .map(name=>[name,readFileSync(resolve(dist,name),/\.(png|wasm)$/.test(name) ? null : 'utf8')]))
   const unexpected = []
   const server = createServer((req,res) => {
-    const name = req.url.slice('/dictation/'.length) || 'index.html'
+    const path = req.url.slice('/dictation/'.length) || 'index.html'
+    const name = ['worker.js?mode=vad','worker.js?mode=vad-webrtc'].includes(path)?'worker.js':path
     if (req.method !== 'GET' || !req.url.startsWith('/dictation/') || !assets.has(name)) {
       unexpected.push(req.method + ' ' + req.url)
       res.writeHead(404).end()
       return
     }
-    const type = name.endsWith('.png') ? 'image/png' : name.endsWith('.webmanifest') ? 'application/manifest+json' :
+    const type = name.endsWith('.wasm') ? 'application/wasm' : name.endsWith('.png') ? 'image/png' : name.endsWith('.webmanifest') ? 'application/manifest+json' :
       name.endsWith('.html') ? 'text/html' : name.endsWith('.css') ? 'text/css' : 'text/javascript'
-    res.writeHead(200, {'Content-Type':type === 'image/png' ? type : type + '; charset=utf-8', 'Cache-Control':'no-store'})
+    res.writeHead(200, {'Content-Type':type === 'image/png' || type === 'application/wasm' ? type : type + '; charset=utf-8', 'Cache-Control':'no-store'})
     const body = assets.get(name)
     res.end(name.endsWith('.user.js') ? body.replaceAll('https://otoji.org/dictation',base) : body)
   })

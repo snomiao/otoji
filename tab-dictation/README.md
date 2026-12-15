@@ -331,3 +331,19 @@ No audio track, transcript history, or local hotword list is shared
 through the mesh. Separately configured speech recognition providers
 still process dictation. The mesh uses direct connections without a
 paid TURN fallback. Some network combinations cannot connect.
+
+### Local voice activity detection
+
+Use 休眠规则 → 配置 → 检测模型. Automatic mode runs the pinned
+Silero v4 model on the browser CPU and reports fallback to adaptive
+volume if the worker fails. Explicit Silero or WebRTC VAD pauses ASR
+on detector failure. The two volume options require no model. Always-on
+mode and disabled sleep rules bypass this gate. Neural speech detection
+does not verify the speaker or filter other people's voices.
+
+The microphone and optional local recording continue during light
+sleep. Only detected speech with bounded pre/post-roll and synthetic
+silence for end-of-sentence processing reaches the decoder. A sleeping
+browser decoder may unload after its deep-sleep timeout. A connected
+shared server can keep its weights resident. Use privacy mode or the
+automatic microphone-off timer to stop recording while away.
