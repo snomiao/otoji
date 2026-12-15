@@ -106,7 +106,48 @@
       pcm.fill(0)
     }
   }
-  function mount({root,signal,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
+  // Normal prior on log latency (one 1.5 s observation), fixed observation
+  // variance. A beta prior with fractional successes tracks text accuracy.
+  // Discount old evidence so device and network changes can reverse a choice.
+  function posterior(points,now=Date.now()){
+    let weight=0, logs=0, accuracy=1, total=2, successful=0
+    for(const v of points){
+      const age=now-v.at
+      if(age<0 || age>3600000)continue
+      const w=2**(-age/900000)
+      weight+=w
+      logs+=Math.log(Math.max(1,v.ms))*w
+      accuracy+=v.quality*w
+      total+=w
+      if(v.quality>0)successful+=w
+    }
+    if(!weight)return
+    return {ms:Math.exp((Math.log(1500)+logs)/(1+weight)),quality:accuracy/total,weight,successful}
+  }
+  function fastest(rows){
+    const measured=rows.filter(r=>r.estimate?.successful>0)
+    if(!measured.length)return
+    const threshold=Math.max(.4,Math.max(...measured.map(r=>r.estimate.quality))-.15)
+    return measured.filter(r=>r.estimate.quality>=threshold)
+      .sort((a,b)=>a.estimate.ms-b.estimate.ms)[0]?.path.id
+  }
+  function sampleDevices(rows){
+    const groups=new Map()
+    for(const row of rows){
+      const key=row.path.peerId||row.path.device||row.path.mode
+      if(!groups.has(key))groups.set(key,[])
+      groups.get(key).push(row)
+    }
+    return Array.from(groups.values(),group=>{
+      // Random exploration with preference for missing or stale observations.
+      const unknown=group.filter(r=>!r.estimate)
+      if(unknown.length)return unknown[Math.floor(Math.random()*unknown.length)].path
+      const weights=group.map(r=>1/(.2+r.estimate.weight))
+      let n=Math.random()*weights.reduce((a,b)=>a+b,0)
+      return (group.find((_,i)=>(n-=weights[i])<0)||group[0]).path
+    })
+  }
+  function mount({root,signal,idle,adopt,canProbe=()=>true,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
     const samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
     let armed, message='', closed=false, run, finishCapture, consentKey='', lastMic='', lastNoise
     function env() {
@@ -153,6 +194,169 @@
     panel.style.overflowX = 'auto'
     const note = add(panel,'p')
     note.setAttribute('role','status')
+    const setting='otoji.smartASR.v1'
+    let smart, info, timer, probe, status='', snapshot='', tickBusy=false
+    const observations=new Map()
+    const enabledSmart=()=>!!smart?.checked
+    const statsKey=path=>setting+'.'+(path.browser?'browser.':'host.')+path.mode
+    function historyFor(path){
+      if(!observations.has(path.id)){
+        let values=[]
+        if(path.mode!=='byok'){
+          try{
+            const rows=JSON.parse(localStorage.getItem(statsKey(path)))
+            if(Array.isArray(rows))values=rows.slice(-32).filter(v=>v && Number.isFinite(v.at) &&
+              Number.isFinite(v.ms) && v.ms>0 && Number.isFinite(v.quality) && v.quality>=0 && v.quality<=1)
+          }catch{}
+        }
+        observations.set(path.id,values)
+      }
+      return observations.get(path.id)
+    }
+    const observe=(path,elapsed,quality,duration)=>{
+      // Standardize to four seconds. Persist no audio, transcripts, device IDs or API URLs.
+      const history=historyFor(path)
+      history.push({...env(),at:Date.now(),ms:elapsed*4/Math.max(.5,duration),quality})
+      if(history.length>32)history.shift()
+      if(path.mode!=='byok'){
+        try{localStorage.setItem(statsKey(path),JSON.stringify(history.map(({at,ms,quality,workload})=>({at,ms,quality,workload}))))}catch{}
+      }
+    }
+    function estimates(list){
+      const context=env()
+      const rows=list.map(path=>({path,estimate:posterior(historyFor(path).filter(v=>fresh(v,context))),
+        actual:live(samples,path.id,context)}))
+      // A user-visible write includes segmentation and polishing, while a probe
+      // includes model preparation. Only mix the two when all contenders have writes.
+      const measured=rows.filter(r=>r.estimate)
+      if(measured.length && measured.every(r=>r.actual.length>=2)){
+        for(const row of measured){
+          const weight=Math.min(.85,row.actual.length/(row.actual.length+2))
+          row.estimate.ms=weight*median(row.actual.map(v=>v.delay))+(1-weight)*row.estimate.ms
+        }
+      }
+      return rows
+    }
+    function recommend(ids){
+      if(!enabledSmart())return
+      const list=eligible().filter(p=>ids.includes(p.id))
+      if(list.length<2)return
+      return fastest(estimates(list))
+    }
+    function interrupt(){
+      if(probe && !probe.signal.aborted)probe.abort()
+    }
+    function schedule(delay){
+      clearTimeout(timer)
+      if(!closed && enabledSmart())timer=setTimeout(tick,delay)
+    }
+    async function tick(){
+      if(closed || !enabledSmart() || tickBusy)return
+      tickBusy=true
+      let attempted=false
+      async function round(){
+        if(closed || !enabledSmart() || run || preview || !canBenchmark() || !idle())return
+        const list=eligible()
+        if(matrix().length<2 || !list.length)return
+        const ids=list.map(p=>p.id).join('\n')
+        const valid=()=>!closed && enabledSmart() && !run && !preview && canBenchmark() && idle() &&
+          eligible().map(p=>p.id).join('\n')===ids
+        const controller=probe=new AbortController()
+        const signal=controller.signal
+        let sample
+        try{
+          const targets=sampleDevices(estimates(list.filter(p=>canProbe(p))))
+          if(!targets.length)return
+          const index=Math.floor(Math.random()*window.otojiDemoCommonCount)
+          ;[sample]=await window.otojiDemoAudio(String(index))
+          if(!valid() || signal.aborted)return
+          attempted=true
+          status='抽测中 · '+targets.map(p=>p.label).join('、')
+          refresh()
+          let ok=0
+          await Promise.allSettled(targets.map(async path=>{
+            const pcm=sample.pcm.slice()
+            let worker
+            try{
+              if(!valid() || signal.aborted || !canProbe(path))return
+              const result=await benchmark(path,pcm,signal,adopt && path.browser ? candidate=>{
+                if(signal.aborted)return false
+                worker=candidate
+                return true
+              }:undefined)
+              if(!valid() || signal.aborted)return
+              if(typeof result?.text!=='string' || !Number.isFinite(result.elapsedMs))throw Error()
+              const quality=accuracy(numbers(result.text.slice(0,512)),numbers(sample.reference))
+              observe(path,result.elapsedMs,quality,pcm.length/16000)
+              ok++
+              if(worker && quality>=.6 && valid()){
+                const rows=estimates(list)
+                const active=rows.find(r=>r.path.id===current()?.id)
+                const next=rows.find(r=>r.path.id===path.id)
+                if(active?.path.browser && active.estimate?.weight>=1 && next.estimate?.weight>=1 &&
+                  next.estimate.ms<active.estimate.ms*.85 && fastest(rows)===path.id &&
+                  adopt(path,worker))worker=undefined
+              }
+            }catch{
+              if(!signal.aborted && valid())observe(path,30000,0,4)
+            }finally{worker?.terminate();if(pcm.byteLength)pcm.fill(0)}
+          }))
+          status=signal.aborted?'抽测已让位给听写或手动测试':'上轮 '+sample.label+' · '+ok+'/'+targets.length+' 成功'
+        }finally{
+          sample?.pcm.fill(0)
+          if(probe===controller)probe=undefined
+        }
+      }
+      try{
+        if(navigator.locks?.request)
+          await navigator.locks.request('otoji-asr-probe',{ifAvailable:true},lock=>lock&&round())
+        else await round()
+      }catch{status='暂时无法抽测，稍后重试'}
+      finally{
+        tickBusy=false
+        if(!closed){
+          const warming=attempted && estimates(eligible().filter(p=>canProbe(p))).some(row=>!row.estimate)
+          schedule(attempted&&!warming?180000+Math.random()*180000:30000)
+          refresh()
+        }
+      }
+    }
+    if(modal && idle){
+      const box=add(panel,'section')
+      box.className='smart-routing'
+      const label=add(box,'label')
+      smart=add(label,'input')
+      smart.type='checkbox'
+      smart.id='smart-asr'
+      smart.autocomplete='off'
+      add(label,'strong','智能路由')
+      info=add(box,'span')
+      info.setAttribute('role','note')
+      add(box,'small','首次每 30 秒补测，随后空闲时每 3–6 分钟随机抽测已选模型，每台设备一次。仅用内置真人中英样音，可能下载模型并调用已授权的远端或计费 API。结合实测写入延迟和准确率。浏览器模型空闲时切换，跨设备下次开麦生效。')
+      try{smart.checked=localStorage.getItem(setting)==='on'}catch{}
+      smart.onchange=event=>{
+        if(!event.isTrusted)return
+        try{localStorage.setItem(setting,smart.checked?'on':'off')}catch{}
+        interrupt()
+        schedule(5000)
+        refresh()
+      }
+      function changedNetwork(){
+        interrupt()
+        for(const p of paths().filter(remote)){
+          observations.delete(p.id)
+          samples.delete(p.id)
+          trials.delete(p.id)
+          try{localStorage.removeItem(statsKey(p))}catch{}
+        }
+        status='网络已变化，等待重新抽测'
+        schedule(12000)
+        refresh()
+      }
+      window.addEventListener('online',changedNetwork,{signal})
+      navigator.connection?.addEventListener?.('change',changedNetwork,{signal})
+      schedule(12000)
+    }
     let source, prompt, hint, report, consent, destinations, start, finish, cancel
     const clips=window.otojiDemoClips || []
     const bundles={common:'真人中英',human:'全部真人',synthetic:'全部合成',all:'全部样音'}
@@ -166,6 +370,7 @@
       caption.textContent=clips[source.value]?.reference || ''
     }
     async function listen(){
+      interrupt()
       if(preview)return stopPreview()
       const ctx=preview=new AudioContext()
       play.textContent='■ 停止'
@@ -318,6 +523,7 @@
         return
       }
       if (!list.length) return
+      interrupt()
       const controller=run=new AbortController()
       consent.checked=false
       consentKey=''
@@ -451,7 +657,16 @@
       note.textContent=message || (benchmark ? (canBenchmark()?'仅测试当前启用的识别路径。':'请等待声纹登记完成。') :
         '测试不会自动开启麦克风或切换正在使用的路径。')
       body.replaceChildren()
-      const winner=benchmark?best(list.map(p=>p.id)):undefined
+      const ids=list.map(p=>p.id)
+      const route=recommend(ids)
+      const winner=enabledSmart()?route:(benchmark?best(ids):undefined)
+      if(smart){
+        const state=JSON.stringify(ids)
+        if(snapshot!==state){if(snapshot && enabledSmart())schedule(12000);snapshot=state;interrupt();status=''}
+        const selected=list.find(p=>p.id===route)
+        info.textContent=!enabledSmart()?'已关闭':list.length<2?'请勾选至少两个模型':
+          [selected?(active?.id===selected.id?'当前最优 ':'优先 ')+selected.label:'等待空闲抽测',status].filter(Boolean).join(' · ')
+      }
       for (const path of list) {
         const tr=add(body,'tr')
         add(tr,'td',path.label)
@@ -466,8 +681,14 @@
           if(last)score.title=last.basis+' · 原始字准确率 '+Math.round(100*median(records.map(r=>r.raw)))+'%'
           add(tr,'td',last ? ms(median(records.map(r=>r.speed))) : '—')
           add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
-          add(tr,'td',path.safe===false?'暂不可用':failures.has(path.id)?'测试失败':
+          const estimate=enabledSmart()?posterior(historyFor(path).filter(v=>fresh(v,context))):null
+          const state=add(tr,'td',path.safe===false?'暂不可用':failures.has(path.id)?'测试失败':
             path.id===winner?'推荐':last?'已测试':trials.has(path.id)?'需重测':'待测试')
+          if(estimate){
+            const detail=add(state,'small','估计 '+ms(estimate.ms))
+            detail.style.display='block'
+            detail.title='按 4 秒语音折算，包含模型准备时间 · 估计字准确率 '+Math.round(100*estimate.quality)+'%'
+          }
           continue
         }
         const selected=active?.id===path.id
@@ -565,6 +786,8 @@
     }
     function dispose() {
       closed = true
+      if(timer)clearTimeout(timer)
+      interrupt()
       stopPreview()
       run?.abort()
       trials.clear()
@@ -578,7 +801,7 @@
     if (signal?.aborted) dispose()
     else signal?.addEventListener('abort',dispose,{once:true})
     refresh()
-    return {log,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
+    return {log,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
   }
   window.TabDictationLatency = {mount}
 })()

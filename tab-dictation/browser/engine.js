@@ -1024,6 +1024,18 @@
         socket = { readyState:1, bufferedAmount:0, send, close:abort,
           running:()=>!!timeline?.queue.busy, busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
         if (!api) Object.assign(socket,{sleep,wake})
+        // Take ownership only after the probe finished and no live sentence,
+        // queued decode or voiceprint could still depend on the old decoder.
+        if (!api && !speaker) socket.adopt=(next,prepared)=>{
+          if(stopped || waking || !worker || !prepared || next===mode ||
+            !Object.hasOwn(models,next) || next==='campp' || !timeline.canSleep(Date.now()))return false
+          releaseDecoder()
+          mode=next
+          loadDecoder(prepared)
+          timeline.queue.worker=prepared
+          timeline.queue.draftInterval=mode.startsWith('whisper-')?4:0
+          return true
+        }
         if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return
@@ -1034,9 +1046,9 @@
         return socket
       }
 
-      function loadDecoder() {
-        const source = worker = api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
-        if (!api) decoders.set(source,{mode,loaded:false})
+      function loadDecoder(prepared) {
+        const source = worker = prepared || api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
+        if (!api) decoders.set(source,{mode,loaded:!!prepared})
         source.onerror = source.onmessageerror = () => {
           if (source === worker) close(new Error('无法启动本地识别。'))
         }
@@ -1058,7 +1070,7 @@
           }
           if (data.type === 'result') timeline?.queue.result(data)
         }
-        source.postMessage({ type:'prepare', mode })
+        if(!prepared)source.postMessage({ type:'prepare', mode })
       }
       signal?.addEventListener('abort', abort, { once:true })
       try { loadDecoder() } catch (error) { close(error) }

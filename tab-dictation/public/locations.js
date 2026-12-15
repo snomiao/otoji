@@ -58,7 +58,7 @@
     button.popoverTargetElement=panel
     panel.append(title,hint,guide,list)
     if(stage==='asr' && window.OtojiBenchmark){
-      const test=make('button','model-connect','测试已启用模型')
+      const test=make('button','model-connect','测试已启用模型 · 智能路由')
       test.type='button'
       test.id='asr-test'
       test.addEventListener('click',event=>{

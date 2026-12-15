@@ -1,11 +1,12 @@
-﻿import { test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
 const code = await readFile(new URL('../public/replay-benchmark.js', import.meta.url), 'utf8')
 const sample = new Int16Array([-32768, 0, 16384])
-function setup(overrides = {}) {
+const setup = overrides => runtime(overrides).run
+function runtime(overrides = {}) {
   const window = {}
   const env = {
     window, navigator:{}, document:{ baseURI:'https://jr.example/otoji/' },
@@ -14,7 +15,7 @@ function setup(overrides = {}) {
     ...overrides,
   }
   vm.runInNewContext(code, env)
-  return window.OtojiBenchmark.run
+  return window.OtojiBenchmark
 }
 
 test('browser decoder runs sequentially, has no contextual inputs, releases workers', async () => {
@@ -125,4 +126,132 @@ test('same-origin JR benchmark sends isolated PCM, ignores drafts and reports se
   assert.deepEqual(new Int16Array(sent[0],8,3), sample)
   assert.ok(sent.slice(1).every(frame => new Int16Array(frame,8).every(n => n === 0)))
   await assert.rejects(setup({ document:{baseURI:'https://bad.example/'} })({mode:'lite'}, sample), /同源/)
+})
+
+function fakeBrowser(overrides = {}) {
+  const events = []
+  class Worker {
+    constructor() { events.push('worker') }
+    postMessage(msg) {
+      events.push(msg.type)
+      if (msg.type === 'prepare') return this.onmessage({data:{type:'ready'}})
+      this.onmessage({data:{type:'result', id:msg.id-1, text:'stale'}})
+      this.onmessage({data:{type:'result', id:msg.id, text:' chunk '+msg.id+' '}})
+    }
+    terminate() { events.push('terminate') }
+  }
+  return { ...runtime({ Worker, ...overrides }), events,
+    path:{mode:'browser-lite'}, options:{cacheBrowserModel:async()=>events.push('cache')} }
+}
+
+test('successful benchmarks can transfer ownership after detaching all worker handlers', async () => {
+  const {run, path, options, events} = fakeBrowser()
+  let offer
+  const result = await run(path,sample,null,{ ...options, offer:worker=>{
+    offer = [worker.onmessage,worker.onerror,worker.onmessageerror,worker.onclose]
+    worker.onmessage = ()=>{}
+  }})
+  assert.equal(result.text,'chunk 1')
+  assert.deepEqual(offer,[null,null,null,null])
+  assert.deepEqual(events,['cache','worker','prepare','decode'])
+  for (const decline of [()=>false,()=>{throw Error('busy')}]) {
+    await run(path,sample,null,{...options,offer:decline})
+    assert.equal(events.at(-1),'terminate')
+  }
+})
+
+test('review streams through one decoder in order with callback backpressure', async () => {
+  const {review, path, options, events} = fakeBrowser()
+  async function* recording() {
+    yield sample
+    events.push('next')
+    yield new Int16Array(14*16000)
+  }
+  await review(path,recording(),null,{...options,offer:()=>events.push('offered')},async text=>{
+    await new Promise(setImmediate)
+    events.push(text)
+  })
+  assert.deepEqual(events,['cache','worker','prepare','decode','chunk 1','next','decode','chunk 2','terminate'])
+  events.length=0
+  await review(path,[],null,options,()=>{})
+  for (const invalid of [new Int16Array(0),new Int16Array(14*16000+1),new Uint8Array(4)])
+    await assert.rejects(review(path,[invalid],null,options,()=>{}),/14/)
+  assert.deepEqual(events,[])
+})
+
+test('review aborts during stalled reads, releases the worker and preserves device ordering', async () => {
+  const {run, review, path, options, events} = fakeBrowser()
+  const first = new AbortController(), second = new AbortController()
+  const stalled = review(path,[sample],first.signal,options,()=>new Promise(()=>{}))
+  await new Promise(setImmediate)
+  const queued = review(path,[sample],second.signal,options,()=>{})
+  second.abort()
+  await assert.rejects(queued,{name:'AbortError'})
+  const last = run(path,sample,null,options)
+  await new Promise(setImmediate)
+  assert.deepEqual(events,['cache','worker','prepare','decode'])
+  first.abort()
+  await assert.rejects(stalled,{name:'AbortError'})
+  await last
+  assert.deepEqual(events,Array(2).fill(['cache','worker','prepare','decode','terminate']).flat())
+})
+
+test('review times out each decode, never offers a failed worker, and closes the input iterator', async () => {
+  const events=[]
+  class Worker {
+    postMessage() { /* stalled preparation */ }
+    terminate() { events.push('terminate') }
+  }
+  const {review,run,path,options}=fakeBrowser({ Worker,setTimeout:(cb,ms)=>{
+    assert.equal(ms,120000)
+    return setTimeout(cb,5)
+  } })
+  async function* recording() {
+    try {yield sample} finally {events.push('close')}
+  }
+  options.offer=()=>events.push('offered')
+  await assert.rejects(review(path,recording(),null,options,()=>events.push('output')),/超时/)
+  await assert.rejects(run(path,sample,null,options),/超时/)
+  assert.deepEqual(events,['close','terminate','terminate'])
+})
+
+test('review pins BYOK destination and stops on a consumer error before reading more audio', async () => {
+  const api={endpoint:'https://api.example/v1/audio/transcriptions',model:'a',token:'dummy'}
+  const urls=[]
+  const {review}=runtime({fetch:async(url,opts)=>{
+    urls.push(url)
+    assert.equal(opts.credentials,'omit')
+    assert.equal(opts.redirect,'error')
+    return {ok:true,json:async()=>({text:'ok'})}
+  }})
+  await assert.rejects(review({mode:'byok'},[sample,sample,sample],null,{api},text=>{
+    assert.equal(text,'ok')
+    api.endpoint='https://changed.example/v1/audio/transcriptions'
+    if(urls.length===2)throw Error('stopped')
+  }),/stopped/)
+  assert.deepEqual(urls,Array(2).fill('https://api.example/v1/audio/transcriptions'))
+})
+
+test('review uses a fresh, same-origin JR session per chunk and aborts the pending socket', async () => {
+  const ctrl=new AbortController()
+  const results=[],closed=[],destinations=[]
+  class WebSocket {
+    bufferedAmount=0
+    constructor(url) {
+      destinations.push(url.href)
+      this.id=destinations.length
+      queueMicrotask(()=> {
+        if (this.id===2) return ctrl.abort()
+        this.onmessage({data:JSON.stringify({type:'ready',resources:{model:'lite'}})})
+        this.onmessage({data:JSON.stringify({type:'log',reason:'no-target',text:'first',done:true})})
+      })
+    }
+    send() {}
+    close() {closed.push(this.id)}
+  }
+  const {review}=runtime({WebSocket})
+  await assert.rejects(review({mode:'lite'},[sample,sample,sample],ctrl.signal,{},s=>results.push(s)),{name:'AbortError'})
+  assert.deepEqual(results,['first'])
+  assert.deepEqual(closed,[1,2])
+  assert.deepEqual(destinations,Array(2).fill('wss://jr.example/otoji/live?model=lite'))
 })
