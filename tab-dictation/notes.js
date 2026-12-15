@@ -220,6 +220,7 @@ export function quietNotes(items){
       const part={text}
       const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
       if(!key)return part
+      if(key==='the' && /[。！？.!?]\s*$/u.test(text))omit(part)
       // Humming often arrives as one ASR token. Preserve short acknowledgements
       // and never strip these syllables out of ordinary words or quoted speech.
       const hum=/^\s*(?:[嗯唔][\s,，、…~～—-]*){3,}/u.exec(text)?.[0]
@@ -496,10 +497,12 @@ export function mount(history,listen,signal){
     book.revise(items,true)
     book.record(entries)
     paint()
+    return items
   }
   mode()
   paint()
   function patch(start,end,text){
+    if(enabled.checked && typeof text==='string')text=quietNotes([{text}]).texts[0]
     if(signal.aborted || composing || field.value!==book.body.toString() || saved.value!==field.value ||
         !unchanged() || !book.patch(start,end,text))return false
     paint()

@@ -9,3 +9,6 @@ import './public/replay-ui.js'
 import './public/replay.js'
 import './radio.js'
 import './public/browser-polish.js'
+import './public/translation.js'
+
+import './public/second-pass.js'

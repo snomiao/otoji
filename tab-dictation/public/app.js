@@ -87,11 +87,11 @@
         !['local','cloud'].includes(mode) || typeof raw !== 'string') return
     const safe = !!(localPolish(raw) && localPolish(text))
     document.dispatchEvent(new CustomEvent('tab-dictation:candidate', {detail:JSON.stringify({
-      target, tab, page, index, mode, rewrite:mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
+      target, tab, page, index, mode, ...(message.processed ? {processed:true,failed:!!message.failed} : {}), rewrite:!message.processed && mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
     })}))
   }
 
-  function localSuggestions(msg, first) {
+  function localSuggestions(msg, first, publish=deliveryCandidate) {
     // Reconstruct the receipt rather than trusting a possibly stale sentence
     // count. Blank or truncated editors are never acknowledged as complete.
     if (msg.reason !== 'written' || !msg.text || !msg.delivered || !msg.text.startsWith(msg.delivered) ||
@@ -109,7 +109,7 @@
     if (at !== msg.text.length) return first
     for (let index=first; index<msg.finalized; ++index) {
       const raw = msg.sentences[index]
-      deliveryCandidate({target:msg.target,tab:msg.tab,page:msg.page,index,raw,text:localPolish(raw)},'local')
+      publish({target:msg.target,tab:msg.tab,page:msg.page,index,raw,text:localPolish(raw)},'local')
     }
     return msg.finalized
   }
@@ -136,7 +136,7 @@
     return [host, short, Object.hasOwn(fields, name) ? fields[name] : ''].filter(Boolean).join(' · ') || '无目标'
   }
 
-  function bindJournal(history, listen, signal, polish, mode, activePage) {
+  function bindJournal(history, listen, signal, polish, mode, activePage, translation, pipeline) {
     const box = $('log-list')
     if (!box) return null
     const notes=globalThis.otojiNotes?.mount(history,listen,signal)
@@ -193,7 +193,8 @@
 
     function refreshNotes(){
       if(!notes)return
-      notes.sync(Array.from(views.values(),v=>v.note))
+      const rows=notes.sync(Array.from(views.values(),v=>v.note))
+      translation?.filter(rows)
     }
     if(notes)listen($('notes'),'input',()=>{clear.disabled=!notes?.hasOriginals?.() && !count && !$('notes').value})
     function render(entry) {
@@ -260,6 +261,32 @@
       })
     }
 
+    const prepared=new Map()
+    function processLine(msg,section,key,prep){
+      const get=i=>pipeline?.refine(msg,i)
+      polish?.update?.(msg,section,key,prep,get)
+      if(polish?.isEnabled?.() && /^[a-f0-9]{32}$/.test(msg.target))return
+      if(!pipeline?.listening() || !['waiting','written','no-target'].includes(msg.reason))return
+      const entry=history.entries.get(key)
+      const start=prep?.index??(entry.heard||0)
+      const limit=prep?.index!=null?start+1:msg.finalized
+      for(let i=start;i<limit;i++){
+        const raw=msg.sentences[i],job=get(i)
+        entry.heard=i+1
+        const publish=text=>{
+          const latest=history.entries.get(key)
+          if(signal.aborted || latest?.session!==history.session || latest?.sentences[i]!==raw ||
+             !['waiting','written','no-target'].includes(latest.reason))return
+          if(job)translation?.polished(key,i,{text:text||raw})
+          if(mode()==='cloud' && msg.reason!=='no-target')
+            pipeline.publish({...msg,index:i,raw,text:job?text:raw},'cloud')
+        }
+        if(job){
+          translation?.polished(key,i,{pending:true})
+          job.then(publish)
+        }else publish(raw)
+      }
+    }
     function record(msg) {
       if (typeof msg.target !== 'string' || !Number.isFinite(msg.start) ||
           !Number.isSafeInteger(msg.version) || msg.version < 0) return
@@ -284,7 +311,7 @@
           .map((k,i)=>msg[k] ?? previous?.timing?.[i] ?? null),
         tab:msg.tab ?? previous?.tab, page:msg.page ?? previous?.page, title:previous?.title,
         destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
-        dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0,
+        dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0, heard:previous?.heard || 0,
         reason, done:!!(msg.done || previous?.done), stopped:false
       }
       // Delivery is a target-wide snapshot, not necessarily split at sentence
@@ -309,8 +336,14 @@
       const update = offset ? {...msg, sentences, text:sentences.join(' '),
         delivered:msg.text === msg.delivered ? sentences.join(' ') : entry.actual,
         finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
-      polish?.update?.(update, views.get(key).section, key)
-      if (!offset && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough)
+      translation?.record(key,update)
+      const prep=!offset && pipeline?.prepare()
+      if(prep==='ordinary' && update.reason!=='no-target'){
+        prepared.set(key,update)
+        if(prepared.size>64)prepared.delete(prepared.keys().next().value)
+        if(['sensitive','paused','edited','cancelled'].includes(update.reason))polish?.update?.(update,views.get(key).section,key)
+      }else processLine(update,views.get(key).section,key,prep==='hold')
+      if (!offset && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough,pipeline?.publish)
     }
 
     listen(document, 'tab-dictation:receipt', event => {
@@ -349,6 +382,8 @@
         if (entry.session === history.session) history.cleared.set(entry.key, entry.through)
       }
       polish?.clear?.()
+      prepared.clear()
+      translation?.clear()
       notes?.clear()
       history.entries.clear()
       pendingTitles.clear()
@@ -371,7 +406,15 @@
       patch:notes?.patch,originals:notes?.originals,showOriginals:notes?.showOriginals,
       begin() { history.session++; history.cleared.clear(); pendingTitles.clear() },
       record,
+      ordinary(row){
+        const key=history.session+'/'+row.target, msg=prepared.get(key)
+        if(!msg || !views.has(key) || !Number.isSafeInteger(row.index) || row.index<0 ||
+           row.tab!==msg.tab || row.page!==msg.page || row.start!==msg.start ||
+           msg.sentences?.[row.index]!==row.text || !(row.index<msg.finalized))return
+        processLine(msg,views.get(key).section,key,{index:row.index})
+      },
       end() {
+        prepared.clear()
         pendingTitles.clear()
         for (const entry of history.entries.values()) {
           if (entry.session !== history.session) continue
@@ -645,6 +688,8 @@
       ['replay-dialog',()=>$('replay-open')?.click()],
       ['radio-dialog',()=>$('radio-open')?.click()],
       ['about',()=>$('about')?.showPopover?.()],
+      ['second-options',()=>$('second-options')?.showPopover?.()],
+      ['translate-menu',()=>$('translate-menu')?.showPopover?.()],
       ['connect-popup',()=>$('connect-popup')?.showPopover?.()]
     ])
     for(const id of ['sleep','words','wake','adapter','reply'])
@@ -656,7 +701,7 @@
     }
     const key=()=>location.hash.startsWith('#popup=')?location.hash.slice(7):''
     const active=()=>Array.from(document.querySelectorAll('dialog[open]')).find(el=>views.has(name(el))) ||
-      [$('about'),$('connect-popup')].find(el=>el?.showPopover && el.matches(':popover-open'))
+      [$('about'),$('connect-popup'),$('translate-menu'),$('second-options')].find(el=>el?.showPopover && el.matches(':popover-open'))
     function remember(changes){
       // Respect existing anchors, in particular one-shot userscript mic tickets.
       if(signal.aborted || (location.hash && !views.has(key())))return
@@ -799,11 +844,12 @@
       window.TabDictationLocations.configurePolish=id=>polish?.configure?.(id)
       window.TabDictationLocations.liveStage=stage=>{
         const s=current
-        if(stage==='polish')return polish?.running?.() ? {id:polish.activeModel().replace(/^byok:.*/, 'byok'),state:'running'} : null
+        if(stage==='polish')return polish?.liveStage?.() ?? null
+        if(stage==='wake')return null
         if(!s || s.sleeping || s.noASR)return null
         const gate=stage==='speaker'
         if(gate && !s.gated)return null
-        const id=gate ? s.externalSpeaker?'api':'campp' : s.actual || s.choice
+        const id=gate ? s.externalSpeaker?'byok':'campp' : s.actual || s.choice
         const state=!s.ready?'loading':window.TabDictationLocations.running(id) || (gate && s.recognizing)?'running':'ready'
         return {id,state}
       }
@@ -1200,6 +1246,28 @@
         try { s.ws.send(raw) } catch { cancel() }
       })
     }
+    const displayMode=$('polish-display')
+    if(displayMode){
+      try{displayMode.value=localStorage.getItem('otoji.polish.display')==='wait'?'wait':'live'}catch{}
+      listen(displayMode,'change',()=>{
+        try{localStorage.setItem('otoji.polish.display',displayMode.value)}catch{}
+        if(current?.key)announce(current.key)
+      })
+    }
+    const second=window.OtojiSecondPass?.mount(ui.signal,{
+      config:()=>locations?.config('asr'),configure:cb=>{if(current){$('second-status').textContent='请在开麦前配置精听 API。';return}locations?.secondPresets?.(cb)},
+      announce:()=>{if(current?.key)announce(current.key)},
+      async run(mode,pcm,signal,api){
+        if(!current || current.gated || current.registering || current.sleeping || current.catching)throw Error()
+        const item=path(mode)
+        if(mode!=='byok' && (!item.safe || mode==='browser-native' && !locations?.nativeKnown?.has(mode)))throw Error()
+        const engine=mode==='byok'?undefined:await browserRuntime()
+        if(mode==='browser-qwen' && !(await engine.modelStatus())?.qwen?.downloaded)throw Error()
+        signal.throwIfAborted()
+        return window.OtojiBenchmark.run(item,pcm,signal,{engine,api,inBrowser})
+      }
+    })
+    const translation=window.OtojiTranslation?.mount(ui.signal,history)
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
       localModels:inBrowser ? undefined : async ()=>{
@@ -1209,8 +1277,9 @@
       },
       state:history.polish, localRequest:inBrowser ? undefined : localRequest,
       onOutput:target=>latency?.polished(target),
+      delivery:true,onTranslation:translation?.polished,
       onPolish(message) {
-        if (current?.key && sendMode() === 'cloud') deliveryCandidate(message,'cloud')
+        if (current?.key && sendMode() === 'cloud') return publishResult(message,'cloud')
       },
       send(payload) {
         if (!current?.key || current.ws?.readyState !== WebSocket.OPEN) return false
@@ -1224,7 +1293,32 @@
         } catch { return false }
       }
     })
-    const suggestionsOnly = () => !!(polish?.suggestionsOnly?.() || polish?.isLocal?.())
+    const suggestionsOnly = () => !!polish?.suggestionsOnly?.()
+    async function publishResult(message,mode) {
+      const session=current?.key
+      if(!session||sendMode()!==mode)return
+      const {raw}=message
+      let text=message.text
+      const process=mode==='cloud'
+      // A send command is control data. Do not translate its suffix.
+      const marker=phrase?.checked && validPhrase(sendPhrase) && new RegExp(
+        (/^[a-z0-9]/i.test(sendPhrase)?'(?<![a-z0-9])':'')+
+        [...sendPhrase.replaceAll(' ','')].join('\\s*').replace(/[发發]/g,'[发發]')+'[\\s，。！？、,.!?]*$','iu')
+      const explicit=marker && marker.test(raw)
+      if(explicit && text){
+        // Refuse altered control words instead of sending a translated command.
+        if(!marker.test(text))text=''
+        else text=text.replace(marker,'').trim()
+      }
+      const onlyMarker=explicit && !raw.replace(marker,'').trim()
+      if(text && translation?.enabled()){
+        try{text=await translation.translate(text)}catch{text=''}
+      }
+      if(current?.key!==session||ui.signal.aborted||sendMode()!==mode)return
+      if(explicit && (text||onlyMarker))text=(text?text+' ':'')+sendPhrase
+      if(!text && !process)return
+      deliveryCandidate({...message,text:text||raw,processed:process,failed:!text},mode)
+    }
     function mountAdapters() {
       const output = $('wake-adapters')
       if (!output) return
@@ -1517,11 +1611,12 @@
     // Filtered sentences need their original indices. A prefix receipt cannot
     // represent a command followed by an ordinary sentence in the same slice.
     listen(document,'tab-dictation:ordinary-final',event=>{
-      if (!current?.key || !wake?.checked || !writing() || sendMode()!=='local') return
+      if (!current?.key || !wake?.checked || !writing() || !sendMode()) return
       let row
       try { row=JSON.parse(event.detail) } catch { return }
       if (!row || row.suppress || typeof row.text!=='string') return
-      deliveryCandidate({...row,raw:row.text,text:localPolish(row.text)},'local')
+      if(sendMode()==='cloud')journal?.ordinary(row)
+      else void publishResult({...row,raw:row.text,text:localPolish(row.text)},'local')
     })
     // Logs are cumulative. A new receipt or a peer joining cannot reclaim a
     // previous final. Keep mic credentials and target IDs out of the radio.
@@ -1882,7 +1977,7 @@
     })
     function sendMode() {
       if (!writing() || suggestionsOnly()) return ''
-      return polish?.isEnabled?.() ? 'cloud' : (local?.checked || phrase?.checked) ? 'local' : ''
+      return polish?.isEnabled?.() || second?.enabled() ? 'cloud' : (local?.checked || phrase?.checked) ? 'local' : ''
     }
     let activation
     function showActivePage(snapshot) {
@@ -1896,7 +1991,10 @@
         line.textContent=title?'激活页 · '+title:''
       }
     }
-    const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
+    const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage, translation,{
+      prepare:()=>sendMode()!=='cloud'?null:wake?.checked?'ordinary':displayMode?.value==='wait'?'hold':null,
+      listening:()=>second?.enabled(),refine:(msg,i)=>second?.refine(msg,i),publish:publishResult
+    })
     if (local) listen(local,'change',() => {
       reflectRule(true)
       if(level && !local.disabled)try{localStorage.setItem('otoji.lockLevel',level.value)}catch{}
@@ -1971,6 +2069,7 @@
       if(!key && old && current?.key===old)current.idleWatch?.close()
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:browserASR(current?.choice) || current?.choice==='byok',
+          holdPolish:sendMode()==='cloud' && displayMode?.value==='wait',
           sendPhrase:phrase?.checked ? sendPhrase : '',
           phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
@@ -2227,7 +2326,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.62', latestLoader = '1.4.4'
+    const latestClient = '1.19.63', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2447,6 +2546,7 @@
       const s = current
       if (!s) return
       s.idleWatch?.close()
+      second?.reset()
       current = null
       renderWeights()
       showActivePage()
@@ -2829,6 +2929,8 @@
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
               archive?.capture(data.frame,stamp)
+            if(s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
+              second?.capture(data.frame,stamp)
             if (!buffered && !s.key) return
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
@@ -3165,6 +3267,7 @@
                 return
               }
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
+              if(!s.gated)second?.observe(msg)
               radioLog(s,msg)
               const draft=msg.sentences?.at(-1)
               if(!msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&

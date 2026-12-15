@@ -188,8 +188,26 @@
           </select>
           <button type="button" id="words-config" aria-label="配置语音识别、声纹和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
         </div>
+        <div class="step" id="second-pass">
+          <label><small>1b</small><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
+          <select id="second-model" aria-label="精听模型">
+            <option value="browser-qwen">浏览器 · Qwen3-ASR 0.6B</option>
+            <option value="browser-native">本机 App · Whisper Small</option>
+            <option value="byok">云端 · Whisper API</option>
+          </select>
+          <button type="button" popovertarget="second-options">配置</button>
+          <div id="second-options" popover role="dialog" class="model-menu" aria-label="精听规则" data-no-dictation data-no-reading>
+            <strong>二次精听 · 先听音频，再润稿</strong>
+            <label>触发条件 <select id="second-rule"><option value="auto">自动 · 首遍有疑点</option><option value="always">每句</option></select></label>
+            <label>候选分差阈值 <input id="second-threshold" type="number" min="0" max="1" step="0.05" value="0.35"></label>
+            <p>浏览器 SenseVoice 分差越低，候选越接近。分差不是准确率。没有分数时仍检查重复和识别修订。仅重听边界明确、最长 15 秒的定稿。声纹开启时跳过。</p>
+            <p>浏览器模型需已下载。云端可单独配置转写 API，授权仅本次开麦有效。</p>
+            <button type="button" id="second-configure">配置转写 API</button>
+          </div>
+          <span id="second-status" role="status"></span>
+        </div>
         <div class="step" id="sleep-step">
-          <label><small>1b</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">休眠规则</label>
+          <label><small>1c</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">休眠规则</label>
           <select id="sleep-mode" aria-label="休眠模式" autocomplete="off">
             <option value="auto">自动</option>
             <option value="always">常驻听写</option>
@@ -216,9 +234,33 @@
           <span id="polish-model-info" role="status"></span>
           <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
         </div>
+        <div class="step" id="polish-timing">
+          <label for="polish-display"><small>2c</small>上屏时机</label>
+          <select id="polish-display" title="仅在润稿开启时生效。自动发送会等待润稿与翻译完成。">
+            <option value="live">实时上屏 · 润稿后退格修订</option>
+            <option value="wait">等待润稿 · 完成后上屏</option>
+          </select>
+        </div>
         <div class="step" id="repeat-settings">
-          <label><small>2c</small><input type="checkbox" id="notes-auto" checked autocomplete="off">短句过滤</label>
+          <label><small>2d</small><input type="checkbox" id="notes-auto" checked autocomplete="off">短句过滤</label>
           <button type="button" id="notes-filter" popovertarget="notes-options" aria-label="重复短句过滤设置">笔记与语音输入</button>
+        </div>
+        <div class="step" id="translation-settings">
+          <label><small>2e</small><input type="checkbox" id="translate-enable" autocomplete="off">翻译</label>
+          <button id="translate-trigger" class="model-trigger" type="button" popovertarget="translate-menu" aria-haspopup="dialog">
+            <i class="translation-spinner" hidden></i><span id="translate-name">Chrome · 中文 → 英语</span>
+          </button>
+          <div popover id="translate-menu" class="model-menu" role="dialog" aria-label="浏览器翻译" data-no-dictation data-no-reading>
+            <strong><i class="translation-spinner" hidden></i> Chrome Translator</strong>
+            <div class="translation-pair">
+              <select id="translate-from" aria-label="原文语言"></select>
+              <button type="button" id="translate-swap" aria-label="交换语言">⇄</button>
+              <select id="translate-to" aria-label="译文语言"></select>
+            </div>
+            <p>本地翻译新定稿，优先使用润稿结果。译文显示在笔记下方。已启用的普通输入自动发送会使用译文。首次使用可能下载语言包。</p>
+            <button type="button" id="translate-apply">启用翻译</button>
+          </div>
+          <span role="status" id="translate-status"></span>
         </div>
         <div class="step guide connect-row" id="capabilities">
           <label for="capability-trigger"><small>3</small><span id="installed" role="status" data-ready="false" title="等待安装">等待安装</span>收发能力</label>
@@ -354,6 +396,10 @@
       </div>
       <p class="log-note">可直接编辑，悬停查看详情。<span id="notes-storage">笔记自动保存到此浏览器，清空时删除。</span></p>
       <textarea id="notes" aria-label="笔记" data-no-dictation data-no-reading autocomplete="off" spellcheck="false" placeholder="开始说话，或直接打字…"></textarea>
+      <section id="translation-pane" hidden data-no-dictation data-no-reading>
+        <button type="button" id="translation-copy">复制译文</button>
+        <div id="translation-output" dir="auto" tabindex="0" aria-label="译文" aria-live="polite"></div>
+      </section>
       <div id="notes-mirror" aria-hidden="true" data-no-dictation data-no-reading></div>
       <p id="log-empty">等待听写</p>
       <div id="log-list" data-no-dictation role="region" tabindex="0" aria-label="笔记详情" hidden></div>
@@ -431,7 +477,7 @@
           <option value="4">4 · 始终投递，包括浏览器在后台时</option>
         </select>
       </label>
-      <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。启用 DeepSeek 后发送润稿结果。</p>
+      <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。自动发送会等待润稿和翻译完成，失败则保留草稿。</p>
       <p class="hint" id="lock-note"></p>
     </section>
     <section class="try" id="wake-settings" data-no-dictation>
@@ -604,7 +650,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.62</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.63</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

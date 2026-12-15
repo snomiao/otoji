@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.62
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 本地可独立测速，分别显示速度和延迟。
+// @version      1.19.63
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 新增浏览器本地翻译和运行模型提示。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -188,6 +188,16 @@
       try {
         const result = JSON.parse(event.detail)
         const {target,tab,page,index,mode} = result
+        // Independent encrypted display receipt. It cannot authorize a send.
+        if(result.processed && mode==='cloud' && result.raw && result.text && !lock?.paused &&
+           /^[a-f0-9]{32}$/.test(target) && Number.isSafeInteger(index) && index>=0 && index<=1000000){
+          const key=session,name=envelope('edit-'+target,index)
+          const packet=await seal(await keyFor(key),name,{...result,at:now()})
+          if(hot?.signal.aborted || key!==session || !inputAllowed())return
+          GM_setValue(name,packet)
+          setTimeout(()=>{if(GM_getValue(name,null)?.iv===packet.iv)GM_deleteValue(name)},30000)
+          if(result.failed)return
+        }
         if (lock?.draft || lock?.paused) return
         if (lock && !autoSend) {
           const live=GM_getValue(STATE,null)
@@ -688,14 +698,14 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
-        scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay), sendPhrase:status.sendPhrase,
+        holdPolish:status.holdPolish===true, scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay), sendPhrase:status.sendPhrase,
         focusTime:status.focusTime !== false, filterVoice:status.filterVoice !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
       if (!next.autoInput && next.key && GM_getValue(LOCK,null)?.tag === next.key.slice(0,12)) GM_deleteValue(LOCK)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.62'
+      document.documentElement.dataset.tabDictationVersion = '1.19.63'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -1760,7 +1770,7 @@ SOFTWARE.
       const box=await seal(await keyFor(key),NORMAL,packet)
       if(key!==session || micOwner!==key || !ordinary || !wakeMode || !inputAllowed() || hot?.signal.aborted)return
       GM_setValue(NORMAL,box)
-      if(!suppress && GM_getValue(STATE,null)?.focusSend)
+      if(!suppress && (GM_getValue(STATE,null)?.focusSend || sendMode==='cloud'))
         document.dispatchEvent(new CustomEvent('tab-dictation:ordinary-final',{detail:JSON.stringify(packet)}))
       setTimeout(()=>{if(GM_getValue(NORMAL,null)?.iv===box.iv)GM_deleteValue(NORMAL)},5000)
     }).catch(()=>{})
@@ -1780,6 +1790,7 @@ SOFTWARE.
       if(r.suppress){slice.filtered=true;return}
       const lock=slice.group.lock
       if(lock) (lock.indices??=[]).push(r.index)
+      ;(slice.ordinaryIndices??=[]).push(r.index)
       slice.text=combine([slice.text,r.text])
       slice.seen??=slice.version
       slice.version=r.version
@@ -2597,7 +2608,7 @@ SOFTWARE.
     const g = slice.group, el = g.el
     const {raw,text} = reply
     if (!inputAllowed() || active !== slice || slice.until || slice.done || g.dead || g.lock || g.terminal || g.slices.length !== 1 ||
-        el.isContentEditable || !eligible(el) || deepFocus() !== el || !samePage() || !document.hasFocus() ||
+        !eligible(el) || deepFocus() !== el || !samePage() || !document.hasFocus() ||
         document.hidden || suspended || blocked || composing || rendering || validUntil < now() ||
         slice.written !== slice.version || slice.length !== slice.text.length || g.expected !== value(el) ||
         !raw || !text || raw === text || raw.length > 480 || text.length > 480 || /[\r\n]/.test(text)) return false
@@ -2616,7 +2627,11 @@ SOFTWARE.
       slice.edits.delete(at)
       return false
     }
-    replaceDraft(g,next,text,g.prefix.length + insert.length)
+    const version=slice.version
+    replaceDraft(g,next,text,g.prefix.length + insert.length,undefined,false,()=>
+      active===slice && !g.lock && !slice.until && !slice.done && slice.version===version &&
+      slice.key===session && slice.page===pageId && !currentLock() && foreground() && deepFocus()===el &&
+      sendMode==='cloud' && GM_getValue(STATE,null)?.sendMode==='cloud')
     return !g.dead && value(el) === next
   }
 
@@ -2813,7 +2828,8 @@ SOFTWARE.
     if (!button || (l.focusOnly && l.button !== button) || typeof button.click !== 'function') return stopLock(l,'找不到唯一安全的发送按钮，请手动发送')
     l.busy = true
     displayLock()
-    if (reply.text !== g.expected) replaceDraft(g,reply.text,reply.text,reply.text.length)
+    if (reply.text !== g.expected) replaceDraft(g,reply.text,reply.text,reply.text.length,undefined,false,
+      l.mode==='cloud' ? ()=>!slice.paused && inScope() && locked(slice,l) : undefined)
     if (!matches() || g.expected !== reply.text) return stopLock(l,'内容已变化，已取消自动发送')
     receipt(l,'preview')
     const began = now(), delay = sendDelay, wait = explicit || separate ? 0 : delay, version = slice.version
@@ -2869,6 +2885,12 @@ SOFTWARE.
       if (l.draft || l.clicked) return
       if (l.busy) return l.checkPreview?.()
       if (!slice.text || l.consumed === slice.text || !sendQuiet(slice)) return
+      if (l.mode==='cloud' && (slice.holdPolish || GM_getValue(STATE,null)?.holdPolish===true) &&
+          (slice.refinedThrough||0)<slice.text.length){
+        l.waiting ||= now()
+        if(now()-l.waiting>35000)stopLock(l,'等待润稿超时，已取消发送')
+        return
+      }
       if (slice.written !== slice.version || slice.length !== slice.text.length)
         return stopLock(l,'输入框未能接收整句，保留草稿')
       if (!l.waiting) l.waiting = now()
@@ -2942,6 +2964,7 @@ SOFTWARE.
           const part={text}
           const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
           if(!key)return part
+          if(key==='the' && /[。！？.!?]\s*$/u.test(text))omit(part)
           // Humming often arrives as one ASR token. Preserve short acknowledgements
           // and never strip these syllables out of ordinary words or quoted speech.
           const hum=/^\s*(?:[嗯唔][\s,，、…~～—-]*){3,}/u.exec(text)?.[0]
@@ -3020,7 +3043,38 @@ SOFTWARE.
     }
     ownedDrafts.set(el,{key:session,page:pageId,text:next,parent:el.parentElement,form:el.form})
   }
-  function render(group) {
+  // Match the original authenticated focus interval and exact raw prefix.
+  // The ASR ledger always retains raw offsets even if output lengths differ.
+  async function refineDraft(slice){
+    if(slice.refiningDraft || active!==slice || slice.until || !slice.text ||
+       sendMode!=='cloud' || slice.group.terminal || slice.group.dead || slice.group.lock?.busy)return
+    const offset=slice.refinements?.length||0
+    const index=slice.ordinaryIndices ? slice.ordinaryIndices[offset] : offset
+    if(index==null)return
+    const name=envelope('edit-'+slice.id,index),packet=GM_getValue(name,null)
+    if(!packet)return
+    slice.refiningDraft=true
+    try{
+      const reply=await openBox(await keyFor(slice.key),name,packet)
+      const g=slice.group
+      if(active!==slice || slice.until || hot?.signal.aborted || slice.key!==session || !inputAllowed() ||
+         g.dead || g.lock?.busy || composing || rendering || !samePage() || sendMode!=='cloud' ||
+         reply.mode!=='cloud' || reply.target!==slice.id || reply.tab!==tabId || reply.page!==pageId ||
+         reply.index!==index || !Number.isSafeInteger(reply.at) || Math.abs(now()-reply.at)>30000 ||
+         typeof reply.raw!=='string'||!reply.raw||typeof reply.text!=='string'||!reply.text ||
+         reply.text.length>1024 || /[\r\n]/.test(reply.text))return
+      let pos=slice.refinedThrough||0
+      if(pos && slice.text[pos]===' ')pos++
+      if(!slice.text.startsWith(reply.raw,pos))return
+      if(g.expected!==value(g.el))return invalidate(g)
+      ;(slice.refinements??=[]).push({pos,raw:reply.raw,text:reply.text})
+      slice.refinedThrough=pos+reply.raw.length
+      GM_deleteValue(name)
+      render(g,true)
+    }catch{ /* A missing or invalid result never licenses a write. */ }
+    finally{slice.refiningDraft=false}
+  }
+  function render(group,revision=false) {
     const el = group.el
     const late = active?.group !== group
     if ((wakeMode && !ordinary) || group.dead || !samePage() || !inputAllowed()) return
@@ -3033,6 +3087,18 @@ SOFTWARE.
     if (skip < 0) return stopLock(group.lock,'识别结果已变化，已停止自动发送')
     let spoken = transcript.slice(skip)
     const original=spoken
+    const slice=group.slices.at(-1)
+    const refined=sendMode==='cloud' && group.slices.length===1 && slice===active && !late
+    if(refined && GM_getValue(STATE,null)?.holdPolish===true)slice.holdPolish=true
+    if(slice.holdPolish && (!refined || (slice.refinedThrough||0)<transcript.length))return
+    if(refined && slice.refinements?.length){
+      for(let i=slice.refinements.length-1;i>=0;i--){
+        const {raw,text,pos}=slice.refinements[i]
+        if(pos<skip)continue
+        if(!transcript.startsWith(raw,pos))return invalidate(group)
+        spoken=spoken.slice(0,pos-skip)+text+spoken.slice(pos-skip+raw.length)
+      }
+    }
     if(group.lock?.phrase)spoken=withoutPhrase(spoken,group.lock)
     const corrected = !group.lock && group.slices.some(s => s.edits?.size)
     if (corrected) spoken = combine(group.slices.map(displayed))
@@ -3067,7 +3133,9 @@ SOFTWARE.
     if (group.expected === next) return acknowledge(group, accepted)
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
-    replaceDraft(group,next,data,cursor,accepted,late)
+    const guard=revision && group.voiceWritten ? ()=>slice===active && samePage() && !slice.until &&
+      sendMode==='cloud' && (!group.lock || locked(slice,group.lock)) : undefined
+    replaceDraft(group,next,data,cursor,accepted,late,guard)
     if (!group.dead && group.expected===next) group.voiceWritten=!!spoken
   }
 
@@ -3093,9 +3161,125 @@ SOFTWARE.
       group.label === el.getAttribute?.('aria-label') && eligible(el,true,true)
   }
 
-  function replaceDraft(group,next,data,cursor,accepted,late=false) {
+  // A selected Backspace edits the smallest changed range. Neither end may
+  // split an extended grapheme, even for emoji sequences or combining marks.
+  function polishSpan(before,after) {
+    if (typeof Intl.Segmenter!=='function') return null
+    const split=new Intl.Segmenter(undefined,{granularity:'grapheme'})
+    const left=split.segment(before),right=split.segment(after)
+    let from=0,to=before.length,end=after.length
+    while(from<to && from<end && before[from]===after[from])from++
+    from=Math.min(left.containing(from)?.index??from,right.containing(from)?.index??from)
+    while(to>from && end>from && before[to-1]===after[end-1]){to--;end--}
+    while(to<before.length && (left.containing(to).index!==to || right.containing(end).index!==end)){
+      to++;end++
+    }
+    return {from,to,text:after.slice(from,end)}
+  }
+
+  function editPolish(group,next,cursor,late,guard) {
+    const {el,expected:before}=group
+    const focused=deepFocus()===el && document.hasFocus()
+    const rich=el.isContentEditable
+    if (rich ? !focused : el.selectionStart==null) return false
+    const valid=expected=>!group.dead && !composing && !hot?.signal.aborted && samePage() &&
+      inputAllowed() && validUntil>=now() && guard() && group.owner===el.parentElement &&
+      group.form===el.form && group.label===el.getAttribute('aria-label') &&
+      (late ? lateOwner(group) : eligible(el) && (focused ? deepFocus()===el && document.hasFocus() : pinned(el))) &&
+      value(el)===expected
+    const at=(a,b=a)=>{
+      const pts=selection(el)
+      return pts?.[0]===a && pts[1]===b
+    }
+    if (!valid(before) || (focused && group.points && !at(...group.points)))return false
+    const span=polishSpan(before,next)
+    if(!span || span.from<group.prefix.length || span.to>before.length-group.suffix.length)return false
+    const {from,to,text}=span
+    let richNode
+    const select=(a,b=a)=>{
+      if(!rich)el.setSelectionRange(a,b)
+      else {
+        // Only a plain text node in a single paragraph is safe to reselect.
+        const block=el.childNodes.length===1 && el.firstChild.nodeName==='P'?el.firstChild:el
+        const node=block.firstChild
+        if(block.childNodes.length>1 || (node && node.nodeType!==3 && node.nodeName!=='BR') ||
+            block.isContentEditable===false)return false
+        const sel=el.getRootNode().getSelection?.() || window.getSelection()
+        const target=node?.nodeType===3?node:block
+        richNode=target
+        sel.setBaseAndExtent(target,a,target,b)
+      }
+      return at(a,b)
+    }
+    let expected=before
+    function inside(fn){
+      rendering=true
+      try{return fn()}finally{rendering=false}
+    }
+    function step(remove){
+      const end=remove?to:from, insert=remove?'':text, caret=from+insert.length
+      const result=expected.slice(0,from)+insert+expected.slice(end)
+      const props={inputType:remove?'deleteContentBackward':'insertText',data:remove?null:text,bubbles:true,composed:true}
+      if(!select(from,end) || !valid(expected))return false
+      const allowed=inside(()=>el.dispatchEvent(new InputEvent('beforeinput',{...props,cancelable:true})))
+      if(!valid(expected) || !at(from,end))return false
+      if(!allowed){
+        // A site may veto the insertion after accepting Backspace. Restore
+        // only our own deletion, never undo another edit or a focus change.
+        if(!remove && from!==to){
+          inside(()=>{
+            if(!rich)el.setRangeText(before.slice(from,to),from,from,'end')
+            else if(el.contains(richNode) && richNode.nodeType===3 && richNode.data===expected)
+              richNode.insertData(from,before.slice(from,to))
+            else if(!expected && el.contains(richNode) && !richNode.textContent)
+              richNode.textContent=before
+            if(value(el)===before)el.dispatchEvent(new InputEvent('input',{...props,inputType:'historyUndo',data:null}))
+          })
+        }
+        if(group.points && valid(before))select(...group.points)
+        return false
+      }
+      // Native editing preserves the browser undo stack and emits input.
+      // Never run a document command against another, focused editor.
+      // Chromium turns adjacent spaces into NBSP when a rich edit briefly
+      // joins words. Keep the original whitespace byte-for-byte in that case.
+      const direct=rich && /\s/.test((before[from-1]||'')+(before[to]||'')+text)
+      const native=focused && !direct && inside(()=>document.execCommand?.(remove?'delete':'insertText',false,insert))
+      if(!native){
+        if(!valid(expected) || !at(from,end))return false
+        if(rich && (richNode?.nodeType!==3 || !el.contains(richNode) || richNode.data!==expected))return false
+        inside(()=>{
+          if(rich){
+            richNode.replaceData(from,end-from,insert)
+            select(caret)
+          }else el.setRangeText(insert,from,end,'end')
+          el.dispatchEvent(new InputEvent('input',props))
+        })
+      }
+      expected=result
+      return valid(expected) && at(caret)
+    }
+    if(from!==to && !step(true))return false
+    if(text && !step(false))return false
+    if(!select(cursor) || !valid(next))return false
+    if(rich)group.originalRange=null
+    return true
+  }
+
+  function replaceDraft(group,next,data,cursor,accepted,late=false,guard) {
     if (!inputAllowed() || group.dead) return
     const el = group.el
+    if(guard){
+      try{
+        if(!editPolish(group,next,cursor,late,guard))return invalidate(group)
+        rememberOwned(el,group.expected,next)
+        group.expected=next
+        group.points=selection(el)
+        if(accepted!==undefined)acknowledge(group,accepted)
+        recordDelivery(group.slices[0]?.id || id(),data)
+      }catch{invalidate(group)}
+      return
+    }
     const props = {inputType:'insertReplacementText', data, bubbles:true, composed:true}
     rendering = true
     try {
@@ -3134,7 +3318,9 @@ SOFTWARE.
   function release(discard = false,cause) {
     const slice = active
     if (!slice) return
-    if (slice.group.terminal) discard = true
+    // A processed draft belongs to this focus interval. Replaying its raw
+    // transcript on blur or refocus could expose held text or undo corrections.
+    if (slice.group.terminal || slice.holdPolish || slice.refinements?.length) discard = true
     if (slice.group.lock) {
       if (cause === 'interrupted' && !slice.group.lock.clicked)
         lockTip('焦点确认中断，已取消自动发送。请检查草稿后重新锁定')
@@ -3292,6 +3478,7 @@ SOFTWARE.
       }
       slice.rtt = now() - sent
       slice.info = response
+      void refineDraft(slice)
       refreshDebug(slice)
       if (!slice.until && g.lock) {
         if (response.closed || response.done || slice.rtt < 0 || slice.rtt >= 1200)
@@ -3362,7 +3549,8 @@ SOFTWARE.
         (active.group.expected === value(el) || (active.group.lock?.clicked && value(el) === ''))) return
     release()
     let group = fields.get(el)
-    if (group && (group.dead || group.expected !== value(el))) {
+    const holdPolish=sendMode==='cloud' && GM_getValue(STATE,null)?.holdPolish===true
+    if (group && (holdPolish || group.dead || group.expected !== value(el))) {
       invalidate(group)
       group = null
     }
@@ -3380,7 +3568,7 @@ SOFTWARE.
       fields.set(el, group)
     }
     const field = el.isContentEditable ? 'rich' : el.tagName.toLowerCase()
-    const slice = active = {group, id:id(), page:pageId, field, key:session,
+    const slice = active = {group, id:id(), page:pageId, field, key:session, holdPolish,
       start:pendingSpeech?.el===el && pendingSpeech.key===session && at-pendingSpeech.at<100
         ? pendingSpeech.start : at, focusTime, version:0, text:'', round:0}
     pendingSpeech=null

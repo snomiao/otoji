@@ -127,7 +127,7 @@
     return ''
   }
 
-  function conversations(endpoint, token, report, onPolish, localRequest, {model='auto',scope='auto',byok=false,onOutput}={}) {
+  function conversations(endpoint, token, report, onPolish, localRequest, {model='auto',scope='auto',byok=false,onOutput,delivery}={}) {
     const includeContext = scope !== 'sentence'
     const offline = typeof localRequest === 'function'
     const pages = new Map()
@@ -146,7 +146,7 @@
       }
       // UI restoration and cancellation never pass through this completion path.
       // A page that hit the capacity limit may retry for display only.
-      if (!open || offline || byok || !onPolish || typeof target !== 'string' || !target || !raw ||
+      if (!open || ((offline || byok) && !delivery) || !onPolish || typeof target !== 'string' || !target || !raw ||
           index < (overflow.get(key) || 0)) return
       try {
         const pending = onPolish({target,tab,page,index,raw,text:result.text || ''})
@@ -177,7 +177,9 @@
 
     async function submit(page, key, job, context, controller) {
       if (!open || controller.signal.aborted) return
-      const text = job.raw
+      const heard=job.second ? await job.second : undefined
+      if (!open || controller.signal.aborted) return
+      const text = heard && safe(heard,512) && !(token && heard.includes(token)) ? heard : job.raw
       // Decide here, after the preceding call has actually finished. A failed
       // or cancelled request breaks the chain of comparable completions.
       const plan = historyPlan(page)
@@ -248,17 +250,21 @@
       } finally { clearTimeout(timer) }
     }
 
-    function update(msg,key) {
+    function update(msg,key,prepare,refine) {
       if (!open || !(msg.start >= since)) return
       if (!/^[a-f0-9]{32}$/.test(msg.page) || !/^[a-f0-9]{16}$/.test(msg.tab) ||
           !['textarea','input','rich'].includes(msg.field)) return cancel(key)
-      const count = confirmed(msg)
+      const early=delivery && prepare && ['waiting','written'].includes(msg.reason) &&
+        /^[a-f0-9]{32}$/.test(msg.target) && typeof msg.text==='string'
+      const count = confirmed(early?{...msg,delivered:msg.text}:msg)
       const {target,tab,page:pageId,start,field} = msg
       cancel(key,job => job.target === target && job.tab === tab && job.page === pageId &&
         job.start === start && job.field === field && job.index < count &&
         job.raw === msg.sentences[job.index])
-      if (msg.reason !== 'written' || !count || !msg.text.startsWith(msg.delivered)) return
-      const offset = seen.get(key) || 0
+      if (!count || (!early && (msg.reason !== 'written' || !msg.text.startsWith(msg.delivered)))) return
+      const offset = early && Number.isSafeInteger(prepare.index) ? prepare.index : seen.get(key) || 0
+      const limit = early && Number.isSafeInteger(prepare.index) ? Math.min(count,offset+1) : count
+      if(early && offset<(seen.get(key)||0))return
       if (count <= offset) return
       const origin = sourceOf(msg)
       // A page-scoped queue gets its own random cloud affinity and history.
@@ -270,7 +276,7 @@
         if (pages.size >= 32) {
           const expired = [...pages].find(([,value]) => !value.pending)
           if (!expired) {
-            for (let i=offset; i<count && open; i++)
+            for (let i=offset; i<limit && open; i++)
               complete(key,item(i),{note:'页面队列已满，已保留原句'})
             if (open) overflow.set(key,Math.max(count,overflow.get(key) || 0))
             return
@@ -283,9 +289,9 @@
       }
       pages.delete(name)
       pages.set(name,page)
-      seen.set(key,count)
+      seen.set(key,limit)
       const context = includeContext ? publicTerms(msg.context) : []
-      for (let i=offset; i<count && open; i++) {
+      for (let i=offset; i<limit && open; i++) {
         const job = item(i)
         Object.assign(job.trace,{conversation:page.conversation,turn:++page.turn,
           matches:context.filter(w => Array.isArray(msg.homophones) && msg.homophones.includes(w))})
@@ -297,11 +303,12 @@
           complete(key,job,{note:'等待润稿的句子较多，已保留原句'})
           continue
         }
+        job.second=refine?.(i)
         const controller = new AbortController()
         if (!calls.has(key)) calls.set(key,new Map())
         calls.get(key).set(controller,job)
         page.pending++
-        report(key,i,{trace:job.trace,note:'正在润稿…'})
+        report(key,i,{trace:job.trace,pending:true,note:'正在润稿…'})
         const next = () => submit(page,key,job,context,controller)
         page.tail = page.tail.then(next,next).finally(() => {
           page.pending--
@@ -315,7 +322,7 @@
     return {update,close,running:()=>[...pages.values()].some(page=>page.pending>0)}
   }
 
-  function mount({root,send,state,onPolish,onOutput,localRequest,localModels}) {
+  function mount({root,send,state,onPolish,onOutput,localRequest,localModels,onTranslation,delivery=false}) {
     const available = typeof localRequest === 'function' && document.documentElement?.dataset?.browser !== 'true'
     const lifetime = new AbortController()
     const slots = new Map()
@@ -382,7 +389,7 @@
     function describeModels() {
       if (!modelInfo) return
       if (inBrowser()) modelInfo.textContent = starting ? '正在准备浏览器模型…' : 'Gemini Nano · 支持英、日、西、德、法语，中文保留原句。'
-      else if (byok()) modelInfo.textContent = '自带密钥 · OpenAI 兼容接口，仅提供建议。'
+      else if (byok()) modelInfo.textContent = '自带密钥 · OpenAI 兼容接口。'
       else if (useApi()) modelInfo.textContent = 'DeepSeek · 确认发送范围并填写私有 Worker 配置后才会启用。'
       else if (inventory) modelInfo.textContent = inventory
       else if (selected === 'auto') modelInfo.textContent = 'Ollama 已连接 · 按听写服务器可用内存选择 Qwen。'
@@ -494,7 +501,7 @@
       void refreshModels()
     }
     if (available) {
-      build('p',form,'polish-info','在模型设置中选择本机 Qwen 并开启润稿。只为已写入的定稿提供建议，不回写、不自动发送、不转到云端。')
+      build('p',form,'polish-info','在模型设置中选择本机 Qwen 并开启润稿。按上屏时机修订普通输入框，自动发送等待润稿完成，不转到云端。')
       offlineToggle = build('button',field('polish-local-controls') || build('div',form,'polish-fields'),'','开启本机润稿')
       offlineToggle.id = 'polish-offline-toggle'
       offlineToggle.type = 'button'
@@ -503,11 +510,12 @@
     const disclosure = build('p',form,'polish-info')
     const workerFields = build('div',form,'')
     build('h3',workerFields,'polish-info','云端 · DeepSeek')
-    build('p',workerFields,'polish-info','请使用自己的私有 Worker。服务可能按量计费。默认只在听写记录里显示建议，可单独复制。仅手动锁定的聊天输入框可自动发送。')
+    build('p',workerFields,'polish-info','请使用自己的私有 Worker。服务可能按量计费。润稿结果按上屏时机写入，自动发送等待润稿完成。')
     const option = build('label',workerFields,'switch','允许润稿回写当前普通文本框（仅原文、焦点和光标未变时，不发送）')
     const rewrite = build('input',option,'')
     rewrite.type = 'checkbox'
     rewrite.id = 'polish-rewrite'
+    option.hidden=delivery
     const fields = build('div',workerFields,'polish-fields')
     const makeInput = (name,id,type,placeholder,parent=fields) => {
       const wrapper = build('label',parent,'',name)
@@ -526,7 +534,7 @@
     const byokFields = build('div',form,'')
     byokFields.setAttribute('data-private','')
     byokFields.setAttribute('data-no-reading','')
-    build('p',byokFields,'polish-info','请只连接可信的 OpenAI 兼容服务。浏览器将直接向下方地址发送 API 密钥和所选范围内的文字，服务商可能留存内容并收费。需支持跨域请求。密钥仅本次使用。仅显示建议，不回写或自动发送。')
+    build('p',byokFields,'polish-info','请只连接可信的 OpenAI 兼容服务。浏览器将直接向下方地址发送 API 密钥和所选范围内的文字，服务商可能留存内容并收费。需支持跨域请求。密钥仅本次使用。润稿结果可回写，并按自动发送设置投送。')
     const custom = build('div',byokFields,'polish-fields')
     const chatUrl = makeInput('完整 HTTPS 接口地址','polish-byok-url','url','https://example.com/v1/chat/completions',custom)
     const chatModel = makeInput('模型 ID','polish-byok-model','text','服务商提供的模型名',custom)
@@ -558,10 +566,11 @@
     const notice = build('p',form,'polish-info')
     notice.id = 'polish-notice'
     notice.setAttribute('role','status')
-    let provider, popup, agent, endpoint, token, requestedModel, ready = false
+    let provider, popup, agent, endpoint, token, requestedModel, reportedModel, ready = false
     const clearPending = () => {
       agent?.close()
       agent = null
+      reportedModel = undefined
       for (const [key,rows] of entries) {
         for (const [index,result] of rows) if (result.note === '正在润稿…')
           report(key,index,{trace:result.trace,note:'已停止润稿，保留原句'})
@@ -600,7 +609,7 @@
               req && '排队 ' + (t.sent - t.queued) + ' ms' + (t.status ? ' · HTTP ' + t.status : '') +
                 (t.elapsed != null ? ' · ' + t.elapsed + ' ms' : ''),
               item.cacheInfo, item.text ? '润稿　' + item.text : item.note,
-              t.delivery || (item.text && (t.offline || t.byok ? '仅供复制' : '仅建议，尚无回写确认'))
+              t.delivery || (item.text && (!delivery && (t.offline || t.byok) ? '仅供复制' : '仅建议，尚无回写确认'))
             ].filter(Boolean).join('\n')
           }).join('\n\n')
         }
@@ -637,12 +646,13 @@
     }
 
     function route(modelName) {
+      if(modelName && offline && selected==='auto')reportedModel=modelName
       const path = field('polish-path')
       if (!path) return
       const device = inBrowser() ? '浏览器' : (globalThis.location?.hostname || '本机')
       path.textContent = offline
-        ? device + ' 润稿 · ' + (inBrowser() ? 'Gemini Nano' : modelName || (selected === 'auto' ? 'Qwen 自动' : selected)) + '（仅建议）'
-        : agent && byok() ? '自带密钥 · ' + requestedModel + '（仅建议）'
+        ? device + ' 润稿 · ' + (inBrowser() ? 'Gemini Nano' : modelName || (selected === 'auto' ? 'Qwen 自动' : selected)) + (delivery?'':'（仅建议）')
+        : agent && byok() ? '自带密钥 · ' + requestedModel + (delivery?'':'（仅建议）')
         : agent ? '云端 Worker 润稿 · DeepSeek V4.1 Flash' : '未开启润稿'
     }
     function report(key,index,result) {
@@ -650,6 +660,7 @@
         route(result.trace.provider.slice(5))
       if (!entries.has(key)) entries.set(key,new Map())
       entries.get(key).set(index,result)
+      onTranslation?.(key,index,result)
       const section = slots.get(key)
       if (section && !lifetime.signal.aborted) render(section,index,result)
       refresh()
@@ -673,15 +684,15 @@
         (scope === 'sentence' ? '，不含提示词和历史。' :
           '，最多 16 个已提取的可见词和最近 2 轮对话，缓存命中率高时最多 6 轮。') +
         '不会额外抓取网页。生效前的语音、未投递的语音和自定义词表不会上传。'
-      if (localStatus) localStatus.textContent = offline ? '本机 · 仅建议，不发送' :
-        active && byok() ? '自带密钥 · 仅建议' : active ? '云端 · DeepSeek 已开启' : useApi() ? '未开启 · 需确认云端配置' : '未开启 · 只提供建议，不发送'
+      if (localStatus) localStatus.textContent = offline ? (delivery?'本机 · 润稿后投送':'本机 · 仅建议，不发送') :
+        active && byok() ? (delivery?'自带密钥 · 润稿后投送':'自带密钥 · 仅建议') : active ? '云端 · DeepSeek 已开启' : useApi() ? '未开启 · 需确认云端配置' : '未开启 · 只提供建议，不发送'
       if (cloudCheck) {
         cloudCheck.checked = active && !offline
         cloudCheck.disabled = offline || starting
       }
       marker.hidden = !active
       marker.textContent = offline ? '本机润稿已开启' : '云端润稿已开启'
-      status.textContent = offline ? '本机 · 仅建议' : active ? '已开启 · ' + ranges[scope] : '已关闭'
+      status.textContent = offline ? (delivery?'本机 · 已开启':'本机 · 仅建议') : active ? '已开启 · ' + ranges[scope] : '已关闭'
       if (offlineToggle) {
         offlineToggle.disabled = active && !offline
         offlineToggle.textContent = offline ? '关闭本机润稿' : '开启本机润稿'
@@ -722,11 +733,11 @@
     }
 
     const createAgent = () => offline
-      ? conversations('', '', report, undefined, inBrowser()
+      ? conversations('', '', report, delivery?onPolish:undefined, inBrowser()
           ? requestBrowser
-          : localRequest,{model:selected,scope,onOutput})
-      : byok() ? conversations(endpoint, token, report, undefined, undefined,{scope,model:requestedModel,byok:true,onOutput})
-        : conversations(endpoint, token, report, onPolish, undefined,{scope,onOutput})
+          : localRequest,{model:selected,scope,onOutput,delivery})
+      : byok() ? conversations(endpoint, token, report, delivery?onPolish:undefined, undefined,{scope,model:requestedModel,byok:true,onOutput,delivery})
+        : conversations(endpoint, token, report, onPolish, undefined,{scope,onOutput,delivery})
 
     function restartLocal() {
       clearPending()
@@ -892,12 +903,25 @@
       },
       isEnabled() { return !!agent },
       running() { return !!agent?.running?.() },
+      liveStage() {
+        if(starting)return {id:'browser',state:'loading',label:'浏览器 · Gemini Nano'}
+        if(!agent)return null
+        if(agent.running()){
+          if(!offline)return {id:provider.id,state:'running',label:'API · '+provider.model}
+          if(inBrowser())return {id:'browser',state:'running',label:'浏览器 · Gemini Nano'}
+          if(selected==='auto')return {id:'auto',state:'running',label:'Qwen · 自动选择'}
+          return {id:selected,state:'running',label:selected}
+        }
+        // Ollama's auto choice is only known when a successful result arrives.
+        return offline && selected==='auto' && reportedModel ?
+          {id:reportedModel,state:'reported',label:'上次 · '+reportedModel} : null
+      },
       activeModel() {
         if (!agent) return null
         return offline ? selected : byok() ? 'byok:' + requestedModel : 'api'
       },
       isLocal() { return offline },
-      suggestionsOnly() { return offline || (!!agent && byok()) },
+      suggestionsOnly() { return !delivery && (offline || (!!agent && byok())) },
       ready() {
         if (resumeLocal && !agent && !starting && !useApi()) {
           resumeLocal=false
@@ -906,10 +930,11 @@
         ready = true
         if (agent) send({type:'polish',enabled:true})
       },
-      update(msg,section,key) {
+      update(msg,section,key,prepare,refine) {
         if (!agent || !ready) return
         slots.set(key,section)
-        agent.update(msg,key)
+        agent.update(msg,key,prepare,refine)
+        if(agent?.running?.())model?.dispatchEvent?.(new Event('otoji-model-activity'))
       },
       restore(_target,section,key) {
         slots.set(key,section)

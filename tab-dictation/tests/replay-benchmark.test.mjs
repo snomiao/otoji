@@ -51,6 +51,29 @@ test('browser decoder runs sequentially, has no contextual inputs, releases work
   assert.deepEqual(events, Array(2).fill(['cache lite','worker','lite','release']).flat())
 })
 
+test('only disposable browser GPU tests request or accept buffer peak data',async()=>{
+  const modes=[]
+  class Worker {
+    postMessage(msg){
+      if(msg.type==='prepare'){
+        modes.push([msg.mode,!!msg.measureGpu])
+        return this.onmessage({data:{type:'ready'}})
+      }
+      this.onmessage({data:{type:'result',text:'ok',id:msg.id,gpuBufferPeakBytes:1024}})
+    }
+    terminate(){}
+  }
+  const run=setup({Worker,Float16Array:class{},navigator:{gpu:{requestAdapter:async()=>({features:new Set(['shader-f16'])})}}})
+  const options={cacheBrowserModel:async()=>{}}
+  for(const mode of ['browser-qwen','browser-whisper-tiny-gpu']){
+    const result=await run({mode},sample,null,options)
+    assert.equal(result.gpuBufferPeakBytes,1024)
+  }
+  assert.equal((await run({mode:'browser-lite'},sample,null,options)).gpuBufferPeakBytes,undefined)
+  assert.equal((await run({mode:'browser-qwen'},sample,null,{...options,offer:()=>false})).gpuBufferPeakBytes,undefined)
+  assert.deepEqual(modes,[['qwen',true],['whisper-tiny-gpu',true],['lite',false],['qwen',false]])
+})
+
 test('skip unsupported models and invalid samples before download or transmission', async () => {
   let requests = 0
   const run = setup({fetch:() => requests++})

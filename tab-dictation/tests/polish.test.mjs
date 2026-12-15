@@ -1096,3 +1096,30 @@ test('saved Gemini Nano only prepares on a local request and never downloads or 
   assert.equal(next.dashboard.isEnabled(),false)
   next.dashboard.dispose()
 })
+
+test('wait mode polishes the second pass before issuing an exact raw delivery candidate',async()=>{
+  const {ui,byId,node}=dashboardUI()
+  ui.delivery=true
+  const gate=Promise.withResolvers()
+  const requests=[]
+  ui.localRequest=body=>{requests.push(body.text);return gate.promise}
+  const dashboard=session(null,ui)
+  byId.get('polish-offline-toggle').click()
+  dashboard.ready()
+  const target='a'.repeat(32)
+  const row=log('helo',{target,reason:'waiting',delivered:'',finalized:1})
+  dashboard.update(row,node(),'first',true,async()=> 'hello')
+  await flush()
+  assert.deepEqual(requests,['hello'])
+  assert.equal(dashboard.suggestionsOnly(),false)
+  assert.deepEqual(dashboard.events,[])
+  gate.resolve({text:'Hello.',model:'test'})
+  await flush()
+  assert.equal(dashboard.events.length,1)
+  assert.equal(dashboard.events[0].raw,'helo')
+  assert.equal(dashboard.events[0].text,'Hello.')
+  dashboard.update({...row,reason:'written',delivered:'helo'},node(),'first',true)
+  await flush()
+  assert.equal(requests.length,1)
+  dashboard.dispose()
+})

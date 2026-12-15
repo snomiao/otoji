@@ -201,8 +201,8 @@
     async function saveResults(id){
       const key=await digest(id)
       if(!key || closed)return
-      const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})=>
-        ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})
+      const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,gpuBufferPeakBytes,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})=>
+        ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,gpuBufferPeakBytes,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})
       const row={key,at:Date.now(),rates:rates.get(id)?.map(({rate,at,source,workload})=>({rate,at,source,workload})),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
       try{localStorage.setItem(resultKey,JSON.stringify([row,...readCache().filter(r=>r.key!==key)].slice(0,48)))}catch{}
     }
@@ -548,10 +548,10 @@
     } else add(panel,'p','用同一句话逐条实测。只统计成功写入，润稿路径等待润稿完成。')
     const table = add(modal ? add(panel,'div') : panel,'table')
     const header = add(add(table,'thead'),'tr')
-    for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','速度与延迟','内存范围','状态']:['操作'])]) add(header,'th',label)
+    for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','速度与延迟','内存与显存','状态']:['操作'])]) add(header,'th',label)
     const body = add(table,'tbody')
     add(panel,'small','写入耗时取最近 31 次成功输出的中位数，含已启用的润稿，缺少写入事件时使用回执。只保留当前页最近一小时、环境相近的测量。')
-    if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。测试指标仅缓存在本机，保留 30 天。超过 1 小时或环境明显变化后需重测。')
+    if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。显存按本次 WebGPU 缓冲区分配峰值估算，实际占用可能不同。测试指标仅缓存在本机，保留 30 天。超过 1 小时或环境明显变化后需重测。')
     function live(map,id,context) {
       return (map.get(id)||[]).filter(s=>fresh(s,context))
     }
@@ -675,7 +675,9 @@
                 const delta=quality===raw?'':'（原始 '+Math.round(raw*100)+'%）'
                 const latencyMs=Number.isFinite(result.latencyMs)&&result.latencyMs>0?result.latencyMs:speed
                 const audioMs=clip.pcm.length/16
-                scores.push({audioMs,latencyMs,quality,raw,speed,memory,kind})
+                const gpuBufferPeakBytes=p.browser && Number.isSafeInteger(result.gpuBufferPeakBytes) &&
+                  result.gpuBufferPeakBytes>0 ? result.gpuBufferPeakBytes : undefined
+                scores.push({audioMs,latencyMs,quality,raw,speed,memory,kind,gpuBufferPeakBytes})
                 add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'%'+delta+' · 音频 '+ms(audioMs)+' · 总耗时 '+ms(speed)+' · 延迟 '+ms(latencyMs)+' · '+ratio(audioMs,speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
               } catch {
                 controller.signal.throwIfAborted()
@@ -692,10 +694,11 @@
             const sample=demo?source.value:'mic'
             const values=(trials.get(p.id)||[]).filter(v=>v.sample===sample)
             const peak=scores.reduce((a,b)=>(a.memory||0)>(b.memory||0)?a:b)
+            const gpuBufferPeakBytes=Math.max(...scores.map(r=>r.gpuBufferPeakBytes||0))||undefined
             const audioMs=scores.reduce((n,r)=>n+r.audioMs,0)
             const elapsedMs=scores.reduce((n,r)=>n+r.speed,0)
             values.push({...env(),at:Date.now(),sample,basis,clipCount:scores.length,audioMs,elapsedMs,latencyMs:median(scores.map(r=>r.latencyMs)),raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
-              speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
+              speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind,gpuBufferPeakBytes})
             trials.set(p.id,values.slice(-5))
             if(elapsedMs>0)recordRate(p.id,audioMs,elapsedMs,'test')
             else saveResults(p.id)
@@ -779,7 +782,11 @@
             duration.title='上次测试每段中位耗时 · 总耗时 '+ms(last.elapsedMs)
           }
           const memoryCell=add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
-          if(last?.kind==='页面 JS 堆' && last.memory)add(memoryCell,'small','仅页面堆 · 不含显存').style.display='block'
+          const gpu=last?.gpuBufferPeakBytes
+          const measured=path.browser && Number.isSafeInteger(gpu) && gpu>0
+          const gpuCell=add(memoryCell,'small',measured?'显存峰值约 '+Math.ceil(gpu/1048576)+' MiB':'显存未知')
+          gpuCell.style.display='block'
+          gpuCell.title=measured?'按测试工作线程创建和显式销毁的 WebGPU 缓冲区估算，未计纹理、驱动开销和隐式回收。':'此路径暂无可观测的 WebGPU 缓冲区数据。'
           const estimate=enabledSmart()?posterior(historyFor(path).filter(v=>fresh(v,context))):null
           const state=add(tr,'td',path.safe===false?(path.unavailableReason||'暂不可用'):failures.has(path.id)?'测试失败':
             last && !recent.length?'历史 · 需重测':path.id===winner?'推荐':path.id===provisional?'单段领先':last?'已测试':'待测试')

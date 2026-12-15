@@ -155,9 +155,13 @@
       window.TabDictationScreen?.positionMenu?.(button,panel)
     }
     const indicator=make('span','model-icon')
+    const slots=new Map()
+    const autoStatus=make('span','model-auto-status')
+    if(stage==='polish'||stage==='asr')guide.append(autoStatus)
+    let live=null
     let previous=''
     function liveCaption(){
-      const status=window.TabDictationLocations.liveStage?.(stage)
+      const status=enabled() && window.TabDictationLocations.liveStage?.(stage)
       const key=JSON.stringify(status)
       if(previous===key)return
       previous=key
@@ -167,15 +171,21 @@
       const ticker=setInterval(liveCaption,250)
       signal.addEventListener('abort',()=>clearInterval(ticker),{once:true})
     }
+    on(select,'otoji-model-activity',liveCaption)
+    function modelName(id){
+      const provider=cloud(id) && (stage==='polish'?window.TabDictationLocations.polishProvider?.(id):entry.config)
+      if(provider?.model)return 'API · '+provider.model
+      return [...select.options].find(o=>o.value===id)?.textContent||id
+    }
     function paint(){
       const values=enabled()?selected():[]
-      const names=values.map(v=>stage==='asr' && v==='byok' && entry.config ? 'API · '+entry.config.model : [...select.options].find(o=>o.value===v)?.textContent||v)
-      const live=enabled() && window.TabDictationLocations.liveStage?.(stage)
-      const active=live && live.id!=='auto' && (cloud(live.id) && entry.config ? 'API · '+entry.config.model :
-        options().find(o=>o.value===live.id)?.textContent || live.id)
+      const names=values.map(modelName)
+      live=enabled() && window.TabDictationLocations.liveStage?.(stage)
+      previous=JSON.stringify(live)
+      const active=live && (live.label || (live.id!=='auto' && modelName(live.id)))
       const caption=active || (names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭'))
       if(button.textContent!==caption)button.textContent=caption
-      if(live){
+      if(live && live.state!=='reported'){
         const label={running:'运行中',loading:'准备中',ready:'已就绪'}[live.state]
         if(indicator.parentElement!==button)button.prepend(indicator)
         icon(indicator,live.state==='ready'?'ready':'running',label)
@@ -183,8 +193,15 @@
       }else{
         if(indicator.parentElement===button)indicator.remove()
         button.removeAttribute?.('aria-description')
-        button.title=names.join('、')||caption
+        button.title=live?.state==='reported'?caption:names.join('、')||caption
       }
+      for(const [slot,base] of slots)paintSlot(slot,base)
+      const autoRunning=live?.id==='auto' && ['loading','running'].includes(live.state)
+      if(autoRunning && !autoStatus.firstChild)autoStatus.append(make('span','model-icon'),make('span',''))
+      if(autoRunning){
+        icon(autoStatus.firstChild,'running',live.state==='loading'?'准备中':'运行中')
+        autoStatus.lastChild.textContent=caption
+      }else if(autoStatus.firstChild)autoStatus.replaceChildren()
       button.setAttribute('aria-label',title.textContent+' · '+caption)
       button.disabled=stage!=='speaker' && (select.disabled||gate.disabled)
       if(button.disabled&&open())panel.hidePopover()
@@ -218,6 +235,29 @@
     let revision = 0, timer, poll
     // One fixed slot. Only a positive probe on this exact configuration earns a checkmark.
     function icon(slot,state,label) {
+      const base=slots.get(slot)
+      if(base){
+        base.state=state
+        base.label=label
+        return paintSlot(slot,base)
+      }
+      drawIcon(slot,state,label)
+    }
+    function paintSlot(slot,base){
+      const busy=live?.id===base.id && (live.state==='running'||live.state==='loading')
+      if(busy){
+        drawIcon(slot,'running',(live.label||modelName(base.id))+' · '+(live.state==='loading'?'准备中':'运行中'))
+      }else if(base.state)drawIcon(slot,base.state,base.label)
+      else if(slot.dataset.state){
+        delete slot.dataset.state
+        slot.removeAttribute('title')
+        slot.removeAttribute('aria-label')
+        slot.setAttribute('aria-hidden','true')
+        slot.parentElement?.removeAttribute('aria-description')
+        slot.replaceChildren()
+      }
+    }
+    function drawIcon(slot,state,label) {
       if(slot.dataset.state===state && slot.title===label)return
       slot.dataset.state=state
       slot.title=label
@@ -394,7 +434,7 @@
     function asrPresets(api){
       connectRow('在线识别模型','查看预设','asr-online',entry.openPresets,api.disabled)
     }
-    if(stage==='asr')entry.openPresets=()=>{
+    if(stage==='asr')entry.openPresets=second=>{
       const api=options().find(o=>o.value==='byok')
       if(!api || api.disabled || select.disabled || document.querySelector('dialog.asr-online[open]'))return
       const dialog=make('dialog','asr-online')
@@ -410,23 +450,27 @@
       signal.addEventListener('abort',remove,{once:true})
       dialog.onclose=cleanup
       document.body.append(dialog)
-      fillPresets(dialog,api)
+      fillPresets(dialog,api,typeof second==='function'?second:null)
       dialog.showModal()
     }
-    function configurePreset(model,endpoint){
-      configure(entry,false,()=>apply(['byok']))
+    function configurePreset(model,endpoint,second){
+      configure(entry,false,()=>apply(['byok']),second)
       $('provider-url').value=endpoint||''
       $('provider-model').value=model
-      $('provider-warning').textContent+=' 请按服务商要求核对模型 ID。'
+      $('provider-warning').textContent+=model==='whisper-1'
+        ? ' OpenAI 将于 2027-02-26 停用 whisper-1，可改用 GPT Transcribe。'
+        : ' 请按服务商要求核对模型 ID。'
     }
-    function fillPresets(dialog,api){
+    function fillPresets(dialog,api,second){
       const group=make('div','asr-presets')
       group.append(make('div','model-guide','其他模型 · 需自备兼容转写 API'))
       const groq='https://api.groq.com/openai/v1/audio/transcriptions'
+      const openai='https://api.openai.com/v1/audio/transcriptions'
       for(const [name,model,endpoint] of [
         ['Groq · Whisper Large V3','whisper-large-v3',groq],
         ['Groq · Whisper Large V3 Turbo','whisper-large-v3-turbo',groq],
-        ['OpenAI · GPT Transcribe','gpt-transcribe','https://api.openai.com/v1/audio/transcriptions'],
+        ['OpenAI · GPT Transcribe','gpt-transcribe',openai],
+        ['OpenAI · Whisper 1（即将停用）','whisper-1',openai],
         ['Qwen3-ASR 0.6B','Qwen/Qwen3-ASR-0.6B'],
         ['Qwen3-ASR 1.7B','Qwen/Qwen3-ASR-1.7B'],
         ['Fun-ASR-Nano 2512','FunAudioLLM/Fun-ASR-Nano-2512'],
@@ -440,7 +484,7 @@
         row.addEventListener('click',e=>{
           if(!e.isTrusted || !model || api.disabled || select.disabled || button.disabled)return
           dialog.close()
-          configurePreset(model,endpoint)
+          configurePreset(model,endpoint,second)
         })
         group.append(row)
       }
@@ -568,6 +612,7 @@
     function render(){
       inventory.clear()
       speeds.clear()
+      slots.clear()
       const active=document.activeElement
       const focused=list.contains(active)?active:null
       list.replaceChildren()
@@ -603,6 +648,7 @@
         const label=make('label','model-check')
         const only=make('button','model-only')
         const spinner=make('span','model-icon')
+        slots.set(spinner,{id:o.value})
         spinner.setAttribute('aria-hidden','true')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
         const detail=cloud(o.value) ? o.value==='api'?'Worker':'自带密钥' :
@@ -752,19 +798,25 @@
       configuring=null
       if(modal.open)modal.close()
     }
-    function configure(entry,auto,accept) {
+    function configure(entry,auto,accept,second) {
       reset()
-      configuring={entry,auto,accept}
+      configuring={entry,auto,accept,second}
       const [title,warning]=info[entry.stage]
-      $('provider-title').textContent=title+' · 自带密钥'
-      $('provider-warning').textContent=warning
+      $('provider-title').textContent=(second?'二次精听':title)+' · 自带密钥'
+      $('provider-warning').textContent=second?'仅精听触发的音频片段直接发给服务商，每段最长 15 秒，可能收费。密钥仅本页内存保存，关麦清除。不会更改首遍模型。':warning
       modal.showModal()
     }
+    // Editing the ASR destination also requires fresh credentials and consent.
+    on($('provider-url'),'input',()=>{
+      if(configuring?.entry.stage!=='asr')return
+      $('provider-key').value=''
+      $('provider-consent').checked=false
+    })
     on(modal,'cancel',reset)
     on($('provider-cancel'),'click',reset)
     on($('provider-apply'),'click',event=>{
       if(!event.isTrusted || !modal.open || !configuring)return
-      const {entry,auto,accept}=configuring
+      const {entry,auto,accept,second}=configuring
       const endpoint=$('provider-url').value.trim(),token=$('provider-key').value.trim(),model=$('provider-model').value.trim()
       let url
       try {url=new URL(endpoint)} catch {}
@@ -776,6 +828,7 @@
         $('provider-error').textContent='请检查 HTTPS 地址、模型、密钥并确认发送范围。'
         return
       }
+      if(second){reset();second({endpoint:url.href,token,model});return}
       entry.config={endpoint:url.href,token,model}
       entry.select.value=auto?'auto':'byok'
       entry.consent.textContent='已授权 '+url.hostname+' · '+model
@@ -939,7 +992,7 @@
       if(!busy)reset()
     }
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
-    return {config,apiOnly,active,get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
+    return {config,apiOnly,active,secondPresets:cb=>entries.get('asr')?.openPresets?.(cb),get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
   window.TabDictationLocations={mount,decorate(...args){decorate?.(...args)}}
 })()

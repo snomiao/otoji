@@ -13,6 +13,8 @@ const browser = await chromium.launch({headless:true, args:['--disable-gpu'],
 try {
   const page = await browser.newPage({serviceWorkers:'block',viewport:{width:1100,height:840}})
   const errors = [], calls = [], routes = []
+  let releaseFirst
+  const firstReply=new Promise(resolve=>{releaseFirst=resolve})
   const token = randomBytes(32).toString('base64url')
   const endpoint = 'https://proofread.test-account.workers.dev/polish'
   const fake = `
@@ -83,7 +85,7 @@ try {
   await standalone.setViewportSize({width:320,height:780})
   assert.equal(await standalone.locator('#speaker-path').isVisible(),false)
   assert.equal(await standalone.locator('#speaker-filter').isVisible(),false)
-  assert.equal(await standalone.locator('#sleep-step small').first().textContent(),'1b')
+  assert.equal(await standalone.locator('#sleep-step small').first().textContent(),'1c')
   await standalone.locator('#words-config').click()
   await standalone.locator('#words-dialog #speaker-record').click()
   assert.match(await standalone.locator('#speaker-privacy').innerText(),/录音仅在浏览器处理.*关麦即清除声纹/)
@@ -159,6 +161,7 @@ try {
     const data = request.postDataJSON()
     calls.push(data)
     routes.push(request.headers()['x-session-affinity'])
+    if(calls.length===1)await firstReply
     return route.fulfill({status:200, headers, json:{text:data.text.replace('欧头吉','Otoji') + '。',
       usage:{promptTokens:400,cachedTokens:256}}})
   })
@@ -234,7 +237,7 @@ try {
   await modelMenu.getByRole('button',{name:'查看权限 ↗'}).waitFor()
   await modelMenu.getByText('查看预设').click()
   const presets=page.locator('.asr-online')
-  assert.equal(await presets.locator('.asr-preset small').count(),7)
+  assert.equal(await presets.locator('.asr-preset small').count(),8)
   assert.ok(await presets.locator('.asr-preset small').evaluateAll(items=>items.every(el=>
     el.getBoundingClientRect().height<24 && el.scrollWidth<=el.clientWidth+1)))
   await presets.getByText('关闭').click()
@@ -332,16 +335,24 @@ try {
   assert.equal(await page.locator('#provider-consent').isChecked(),false)
   await page.locator('#provider-cancel').click()
   await page.locator('#asr-model-trigger').click()
-  for(const id of ['whisper-large-v3','whisper-large-v3-turbo','gpt-transcribe','Qwen/Qwen3-ASR-0.6B','Qwen/Qwen3-ASR-1.7B','FunAudioLLM/Fun-ASR-Nano-2512']){
+  for(const id of ['whisper-large-v3','whisper-large-v3-turbo','gpt-transcribe','whisper-1','Qwen/Qwen3-ASR-0.6B','Qwen/Qwen3-ASR-1.7B','FunAudioLLM/Fun-ASR-Nano-2512']){
     await asrMenu.getByText('查看预设').click()
     assert.ok(await page.getByRole('button',{name:/SenseVoice Large.*暂无公开权重/}).isDisabled())
     await page.locator('button.asr-preset[value="'+id+'"]').click()
     assert.equal(await page.locator('#provider-model').inputValue(),id)
-    assert.equal(await page.locator('#provider-url').inputValue(),id.startsWith('whisper-')
+    assert.equal(await page.locator('#provider-url').inputValue(),id.startsWith('whisper-large-')
       ?'https://api.groq.com/openai/v1/audio/transcriptions'
-      :id==='gpt-transcribe'?'https://api.openai.com/v1/audio/transcriptions':'')
+      :['whisper-1','gpt-transcribe'].includes(id)?'https://api.openai.com/v1/audio/transcriptions':'')
     assert.equal(await page.locator('#provider-consent').isChecked(),false)
     assert.equal(await page.locator('#provider-key').inputValue(),'')
+    if(id==='whisper-1'){
+      assert.match(await page.locator('#provider-warning').innerText(),/2027-02-26/)
+      await page.locator('#provider-key').fill('synthetic-only')
+      await page.locator('#provider-consent').check()
+      await page.locator('#provider-url').fill('https://transcription.example.org/audio/transcriptions')
+      assert.equal(await page.locator('#provider-key').inputValue(),'')
+      assert.equal(await page.locator('#provider-consent').isChecked(),false)
+    }
     await page.locator('#provider-cancel').click()
     assert.equal(await page.locator('#asr-model').inputValue(),'auto')
     await page.locator('#asr-model-trigger').click()
@@ -462,6 +473,18 @@ try {
   await page.keyboard.press('Escape')
   await log('这句话没有目标','orphan',{reason:'no-target',delivered:'',site:'',tab:'',field:'',page:''})
   await log('打开欧头吉','1'.repeat(32))
+  const polishTrigger=page.locator('#polish-model-trigger')
+  try {
+    await polishTrigger.locator('.model-icon[data-state=running]').waitFor({timeout:3500})
+    assert.match(await polishTrigger.innerText(),/DeepSeek V4.1 Flash/)
+    await polishTrigger.click()
+    await apiRow.locator('.model-icon[data-state=running]').waitFor({timeout:3500})
+    assert.match(await apiRow.locator('.model-icon').getAttribute('aria-label'),/DeepSeek V4.1 Flash.*运行中/)
+    assert.equal(await polishMenu.locator('.model-icon[data-state=running]').count(),1)
+  } finally {releaseFirst()}
+  await apiRow.locator('.model-icon[data-state=ready]').waitFor({timeout:3500})
+  await polishTrigger.locator('.model-icon[data-state=running]').waitFor({state:'detached'})
+  await page.keyboard.press('Escape')
   await page.waitForFunction(()=>document.querySelector('#notes').value.includes('打开欧头吉'))
   const notes=page.locator('#notes')
   assert.ok(!(await notes.inputValue()).includes('\n'))
