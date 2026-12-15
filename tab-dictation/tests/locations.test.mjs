@@ -4,6 +4,86 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../public/locations.js',import.meta.url),'utf8')
+
+test('Whisper presets prefill only the intended service and clear prior credentials and consent',()=>{
+  const fields=new Map()
+  const $=id=>{
+    if(!fields.has(id))fields.set(id,{})
+    return fields.get(id)
+  }
+  const make=(tag,className,textContent)=>({tag,className,textContent,children:[],
+    append(...children){this.children.push(...children)},
+    addEventListener(name,fn){this[name]=fn}})
+  const modal={showModal(){this.open=true},close(){this.open=false}}
+  const on=(node,type,fn)=>{node[type]=fn}
+  const context={$,make,on,entry:{stage:'asr'},info:{asr:['ASR','']},modal,select:{},button:{}}
+  const fill=runInNewContext(
+    source.slice(source.indexOf('    let configuring'),source.indexOf("    on(modal,'cancel'"))+
+    source.slice(source.indexOf('    function configurePreset('),source.indexOf('    // One selectable cell'))+
+    '\nfillPresets',context)
+  const dialog=make('dialog')
+  dialog.close=()=>{}
+  fill(dialog,{})
+  const rows=dialog.children[0].children
+  for(const [model,url] of [
+    ['whisper-large-v3','https://api.groq.com/openai/v1/audio/transcriptions'],
+    ['whisper-large-v3-turbo','https://api.groq.com/openai/v1/audio/transcriptions'],
+    ['whisper-1','https://api.openai.com/v1/audio/transcriptions'],
+    ['gpt-transcribe','https://api.openai.com/v1/audio/transcriptions'],
+    ['Qwen/Qwen3-ASR-1.7B','']
+  ]){
+    const row=rows.find(item=>item.value===model)
+    modal.close()
+    $('provider-key').value='previous-key'
+    $('provider-consent').checked=true
+    row.click({isTrusted:false})
+    assert.equal(modal.open,false)
+    row.click({isTrusted:true})
+    assert.equal(modal.open,true)
+    assert.equal($('provider-url').value,url)
+    assert.equal($('provider-model').value,model)
+    assert.equal($('provider-key').value,'')
+    assert.equal($('provider-consent').checked,false)
+    assert.equal($('provider-warning').textContent.includes('2027-02-26'),model==='whisper-1')
+    $('provider-key').value='current-key'
+    $('provider-consent').checked=true
+    $('provider-url').input()
+    assert.equal($('provider-key').value,'')
+    assert.equal($('provider-consent').checked,false)
+  }
+})
+
+test('live activity overrides only its matching cell and restores the latest status',()=>{
+  class Node {
+    dataset={}
+    children=[]
+    setAttribute(k,v){this[k]=v}
+    removeAttribute(k){delete this[k]}
+    append(child){this.children.push(child)}
+    replaceChildren(){this.children=[]}
+  }
+  const document={createElementNS:()=>new Node()}
+  for(const id of ['browser','qwen3:4b','api','byok','campp','browser-native']){
+    const target=new Node(), other=new Node()
+    const slots=new Map([[target,{id}],[other,{id:'other'}]])
+    const env={slots,document,modelName:key=>'model '+key,live:{id,state:'loading'}}
+    const draw=runInNewContext(source.slice(source.indexOf('    function icon('),
+      source.indexOf('    function activity('))+'\n;({icon,paintSlot})',env)
+    draw.icon(target,'saved','已下载')
+    draw.icon(other,'saved','已下载')
+    assert.equal(target.dataset.state,'running')
+    assert.equal(target.title,'model '+id+' · 准备中')
+    assert.equal(other.dataset.state,'saved')
+    env.live={id,state:'running',label:'Selected model'}
+    draw.icon(target,'ready','已就绪')
+    assert.equal(target['aria-label'],'Selected model · 运行中')
+    env.live=null
+    draw.paintSlot(target,slots.get(target))
+    assert.equal(target.dataset.state,'ready')
+    assert.equal(target.title,'已就绪')
+  }
+})
+
 test('ASR speeds flag slow history, draw the 1× line and leave unchanged cells alone',()=>{
   class Node {
     dataset={}
