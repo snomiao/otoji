@@ -1,4 +1,4 @@
-function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',null),sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
+function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_getValue('tab-dictation.live.v1',null),sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
     eligible,value,privateEditor,insert,previewDraft,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
@@ -183,8 +183,24 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     tone('disconnect')
     status('已断开 · '+names.join('、'))
   }
+  // Inactive labels stay in this document. They have no session handle,
+  // editor snapshot, or authority to write. Promotion requires the ordinary
+  // encrypted bind and the owner's conflict and vocabulary checks.
+  const idleFields=new Map(), preferred=new WeakMap()
+  const idleSettings=()=>!local && !disposed && !hot?.signal.aborted && !key && !session() && idleNames?.()
+  function idleSafe(el){
+    return safe(el) && !(el.isContentEditable && el.parentElement?.isContentEditable) &&
+      !el.closest('[inert],[aria-hidden="true"]') && !!idleEligible?.(el)
+  }
+  function activateLabel(el,item){
+    if(item.idle){
+      if(!idleSettings()?.autoNames || idleFields.get(el)!==item || !idleSafe(el))return
+    }else if(!valid(epoch) || !liveState()?.typed || !unchanged(item))return
+    activateMic?.()
+  }
   const badges = !local && typeof requestAnimationFrame === 'function' &&
-    wakeBadges(fields,dest=>unchanged(dest),(...args)=>sync.manage(...args))
+    wakeBadges(fields,dest=>dest.idle ? idleSafe(dest.el) : unchanged(dest),
+      (...args)=>sync.manage(...args),idleFields,activateLabel)
   function refreshNames() {
     badges?.refresh?.()
     if (!local) {
@@ -203,6 +219,9 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   const automatic = () => !local && key && liveState()?.autoNames === true
   function remember(msg,dest) {
     assigned.add(dest.el)
+    idleFields.delete(dest.el)
+    if(idleNames && dest.automatic)
+      preferred.set(dest.el,{style:liveState()?.nameStyle||'zh',name:msg.name})
     fields.set(msg.ref,{...dest,name:msg.name})
     if (fields.size > maxHandles) fields.delete(fields.keys().next().value)
     refreshNames()
@@ -236,6 +255,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   function sync() {
     const next = current()
     if (key === next) {
+      if(!local && !next && idleNames)syncIdle()
       if(!local && key && fields.size) {
         detach([...fields.keys()].filter(ref=>!unchanged(fields.get(ref))))
         reportVisibility()
@@ -244,8 +264,19 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
       return
     }
     if(local && key && !next && bindings.size && owner()===session())tone('disconnect')
+    if(!local && idleNames && !disposed){
+      idleDirty=true
+      // Opening the real microphone replaces a temporary typed session.
+      // Preserve its automatic names even if focus moved to the new tab.
+      if(next)for(const {el,automatic} of fields.values()){
+        const hint=preferred.get(el)
+        if(automatic && hint && idleSafe(el))idleFields.set(el,{el,...hint,idle:true})
+      }
+    }
     reset()
     key = next
+    if(!local && !key && idleNames)syncIdle()
+    else if(!automatic() && idleFields.size){idleFields.clear();badges?.refresh()}
     if(automatic()) void Promise.resolve().then(discover)
     if (local) status(key ? '唤醒词模式已开启。指名发送由 4b2 控制。' : '唤醒词模式已关闭')
   }
@@ -367,8 +398,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   const firstEn='peach snow cherry maple mint honey apple plum cloud mango lemon pine olive grape sugar rain'.split(' ')
   const animals='tiger cat dog panda whale fish duck bear frog horse fox mouse wolf zebra sheep rabbit'.split(' ')
   const things='bell book drum chair boat bridge lamp clock kite wheel cup key ring brush spoon shoe'.split(' ')
-  function randomName(bits=parseInt(id().slice(-4),16)) {
-    const mode=liveState()?.nameStyle
+  function randomName(bits=parseInt(id().slice(-4),16),mode=liveState()?.nameStyle) {
     const a=bits&15, b=(bits>>4)&15, c=(bits>>8)&15
     if(mode==='kana')return kanaFirst[a]+kanaAnimal[b]+kanaLast[c]
     if(mode==='en')return [firstEn[a],animals[b],things[c]].join(' ')
@@ -377,7 +407,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
   const compactName=text=>folded(text.normalize('NFKC')).replace(/[\s\p{P}]+/gu,'')
   // Only the mic owner sees these exclusions. Never publish the source
   // strings or read drafts from destination editors.
-  function availableName() {
+  function availableName(suggested) {
     const seed=parseInt(id().slice(-4),16)
     const recent=compactName((document.getElementById('notes')?.value||'').slice(-16384))
     const custom=compactName(document.getElementById('words')?.value||'')
@@ -385,8 +415,8 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     for(const rows of nameCatalog?.()||[])for(const word of rows.keys())words.add(compactName(word))
     // An odd stride visits each slot once, changing all three components
     // when multiple tabs request the same seed.
-    for(let i=0;i<4096;i++){
-      const name=randomName(seed+i*1597)
+    for(let i=suggested?-1:0;i<4096;i++){
+      const name=i<0?suggested:randomName(seed+i*1597)
       const key=compactName(name)
       if(recent.includes(key)||custom.includes(key)||words.has(key)||commonWord?.(name))continue
       if(!reserved(name)&&!conflict(name))return name
@@ -396,7 +426,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     // Do not require focus or a viewport hit to name an editor. Insertion
     // and sending still perform the full visibility and hit checks.
     return !assigned.has(el) && safe(el) && !(el.isContentEditable && el.parentElement?.isContentEditable) &&
-      !el.closest('[inert],[aria-hidden="true"]') && eligible(el,false,true)
+      !el.closest('[inert],[aria-hidden="true"]') && eligible(el,idleFields.has(el),true)
   }
   function collectEditors(root,editors) {
     for (const el of root.querySelectorAll('*')) {
@@ -404,17 +434,58 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
       if (el.shadowRoot) collectEditors(el.shadowRoot,editors)
     }
   }
+  let idleDirty=true, idleStyle
+  function syncIdle(){
+    const cfg=idleSettings()
+    if(!cfg?.autoNames || !idleEligible){
+      idleDirty=true
+      if(idleFields.size){idleFields.clear();badges?.refresh()}
+      return
+    }
+    const style=cfg.nameStyle||'zh'
+    if(!idleDirty && idleStyle===style)return
+    if(document.hidden)return
+    idleDirty=false
+    idleStyle=style
+    const editors=new Set([deepFocus()])
+    collectEditors(document,editors)
+    for(const [el,item] of idleFields){
+      if(item.style!==style || !editors.has(el) || !idleSafe(el))idleFields.delete(el)
+    }
+    const names=Array.from(idleFields.values(),item=>item.name)
+    for(const el of editors){
+      if(idleFields.size>=maxBindings)break
+      if(idleFields.has(el) || !idleSafe(el))continue
+      const old=preferred.get(el)
+      const seed=parseInt(id().slice(-4),16)
+      for(let i=old?.style===style?-1:0;i<4096;i++){
+        const name=i<0 ? old.name : randomName(seed+i*1597,style)
+        if(names.some(other=>sameName(name,other)))continue
+        const item={el,name,style,idle:true}
+        idleFields.set(el,item)
+        preferred.set(el,{name,style})
+        names.push(name)
+        break
+      }
+    }
+    badges?.refresh()
+  }
   async function discover(){
-    if(scanning || managing || !automatic() || document.hidden || !document.hasFocus())return
+    if(scanning || managing || !automatic() || (!idleFields.size && (document.hidden || !document.hasFocus())))return
     scanning = true
     const n = epoch
     try {
-      const editors = new Set([deepFocus()])
-      collectEditors(document,editors)
+      const editors = new Set(idleFields.keys())
+      if(!document.hidden && document.hasFocus()){
+        editors.add(deepFocus())
+        collectEditors(document,editors)
+      }
       for(const el of editors){
-        if(!valid(n) || !automatic() || !document.hasFocus() || managing || fields.size>=maxBindings)return
+        if(!valid(n) || !automatic() || managing || fields.size>=maxBindings)return
         if(!autoEligible(el))continue
-        try { await sync.manage('bind',randomName(),el,undefined,true) }
+        const suggested=preferred.get(el)
+        const name=suggested?.style===(liveState()?.nameStyle||'zh') ? suggested.name : randomName()
+        try { await sync.manage('bind',name,el,undefined,true) }
         catch (error) {
           // A disappearing editor must not starve the rest of the page.
           if (error.message!==stale) return
@@ -430,6 +501,8 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
     // Only the owning document can resolve a binding. Do not infer an alias
     // from the editor's placeholder, accessible name, or other page content.
     sync.focusName = (el,hint) => {
+      if(!key && idleFields.has(el) && deepFocus()===el && foreground() && idleSafe(el))
+        return idleFields.get(el).name
       if (!fields.size || !valid(epoch) || deepFocus()!==el || !foreground()) return ''
       const live=liveState()
       if (!live?.autoNames && !live?.wakeSend) return ''
@@ -498,7 +571,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
         const existing = [...bindings.keys()].find(w=>folded(w) === lower)
         if(msg.auto && (!namedOn() || action!=='bind' || msg.source))return reply(busy)
         const rename = action === 'rename'
-        const name = msg.auto ? availableName() :
+        const name = msg.auto ? availableName(msg.name) :
           rename ? msg.name : existing || msg.name
         if (!name) return reply(busy)
         const previous = rename ? [...bindings.keys()].find(w=>bindings.get(w).ref===msg.source) : name
@@ -719,20 +792,22 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
       if (msg.action !== 'forget') void publish(ack,{ticket:msg.ticket,ok},n).catch(()=>{})
     })
     let discoveryTimer
+    const canDiscover=()=>automatic() || idleSettings()?.autoNames
     const scheduleDiscovery = ()=>{
-      if (!automatic() || discoveryTimer) return
+      idleDirty=true
+      if (!canDiscover() || discoveryTimer) return
       discoveryTimer=setTimeout(()=>{discoveryTimer=null;sync()},80)
     }
     // Hydration can replace the mobile textarea with a rich editor without focusin.
     if(typeof MutationObserver==='function'){
       const selector='textarea,input,[contenteditable]'
       const observer=new MutationObserver(records=>{
-        if(!automatic() || document.hidden || discoveryTimer)return
+        if(!canDiscover() || document.hidden || discoveryTimer)return
         if(records.some(r=>r.type==='attributes' ? r.target.matches(selector) :
-          [...r.addedNodes].some(el=>el.matches?.(selector)||el.querySelector?.(selector))))scheduleDiscovery()
+          [...r.addedNodes,...(r.removedNodes||[])].some(el=>el.matches?.(selector)||el.querySelector?.(selector))))scheduleDiscovery()
       })
       observer.observe(document,{childList:true,subtree:true,attributes:true,
-        attributeFilter:['contenteditable','aria-label','readonly','disabled','hidden']})
+        attributeFilter:['contenteditable','aria-label','readonly','disabled','hidden','type','inert','aria-hidden','autocomplete','data-private','data-no-dictation']})
       hot?.dispose(()=>{observer.disconnect();clearTimeout(discoveryTimer)})
     }
     on(document,'visibilitychange',scheduleDiscovery)
@@ -1387,7 +1462,7 @@ function installWake({local,liveState=()=>GM_getValue('tab-dictation.live.v1',nu
 }
 
 // Closed shadow UI outside the editor, with one badge for all its aliases.
-function wakeBadges(fields,unchanged,manage) {
+function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
   const overlays=new Map()
   let raf=0, nextCheck=0
   // A visible editor can fill the entire viewport. Prefer the outside edges,
@@ -1448,8 +1523,10 @@ function wakeBadges(fields,unchanged,manage) {
     image.alt='音'
     image.src='data:image/png;base64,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'
     const names=items.map(([,dest])=>dest.name).join(' · ')
+    const idle=items[0][1].idle
     add(icon,'span','td-bound-label',names)
-    icon.setAttribute('aria-label','管理 OTOJI 唤醒词 '+names)
+    if(idle)icon.title='点击开启 OTOJI 麦克风'
+    icon.setAttribute('aria-label',(idle?'开启 OTOJI 麦克风 ':'管理 OTOJI 唤醒词 ')+names)
     const menu=add(root,'section')
     const notice=add(menu,'output')
     notice.setAttribute('role','status')
@@ -1457,8 +1534,8 @@ function wakeBadges(fields,unchanged,manage) {
     const show=open=>{
       clearTimeout(timer)
       host.style.setProperty('z-index',open?'2147483647':'2147483646','important')
-      menu.hidden=!open
-      icon.setAttribute('aria-expanded',String(open))
+      menu.hidden=idle||!open
+      if(!idle)icon.setAttribute('aria-expanded',String(open))
     }
     show(false)
     host.onmouseenter=()=>show(true)
@@ -1469,8 +1546,12 @@ function wakeBadges(fields,unchanged,manage) {
       e.stopPropagation()
       if(e.key==='Escape'){root.activeElement?.blur();show(false)}
     })
-    icon.onclick=e=>{if(e.isTrusted)show(true)}
-    for(const [i,[ref,dest]] of items.entries()){
+    icon.onclick=e=>{
+      if(!e.isTrusted || !host.isConnected)return
+      activateLabel(el,items[0][1])
+      if(!idle)show(true)
+    }
+    if(!idle)for(const [i,[ref,dest]] of items.entries()){
       const suffix=i?'-'+i:''
       const row=add(menu,'div')
       add(row,'span','td-bound-name'+suffix,dest.name)
@@ -1536,6 +1617,9 @@ function wakeBadges(fields,unchanged,manage) {
       if(!dest.name||!unchanged(dest))continue
       if(!groups.has(dest.el))groups.set(dest.el,[])
       groups.get(dest.el).push([ref,dest])
+    }
+    for(const [el,item] of idleFields){
+      if(!groups.has(el) && unchanged(item))groups.set(el,[[item,item]])
     }
     for(const [el,item] of overlays){
       const group=groups.get(el)

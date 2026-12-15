@@ -759,6 +759,7 @@
     const wordWeights = Array.from('320210110', Number)
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
+    const hintOnLoad = !revision && !carry && /^#otoji-mic-[a-f0-9]{32}$/.test(location.hash)
     const micKey='otoji.mic.reload.v1:'+location.pathname
     const audioKey=micKey+'.pending'
     function exchange(token,frames){
@@ -780,7 +781,7 @@
         sessionStorage.removeItem(micKey)
         const item=sessionStorage.getItem(audioKey)
         sessionStorage.removeItem(audioKey)
-        if (performance.getEntriesByType('navigation')[0]?.type==='reload' &&
+        if (!hintOnLoad && performance.getEntriesByType('navigation')[0]?.type==='reload' &&
             ['live','journal','speaker','api'].includes(prior)) {
           restore=prior
           if(item && (prior==='live'||prior==='journal')){
@@ -1476,6 +1477,7 @@
           return
         }
         selected=reflectConnectors()
+        publishIdleNames()
         try { localStorage.setItem(connectorKey,JSON.stringify(selected)) } catch {}
         if (s && !useScript() && !s.standalone) {
           if (s.key) announce('',s.key)
@@ -1498,6 +1500,7 @@
       } catch {}
       listen(nameStyle,'change',()=>{
         try { localStorage.setItem('otoji.nameStyle',nameStyle.value) } catch {}
+        publishIdleNames()
         if (current?.key) announce(current.key)
       })
     }
@@ -1507,6 +1510,16 @@
       namingHelp.setAttribute('aria-expanded',String(!tip.hidden))
     })
     const wakeSend = $('wake-send'), commands=$('command-input'), named=$('named-input')
+    // The userscript can request these two preferences before or after
+    // microphone startup. This handshake never includes the session key.
+    function publishIdleNames() {
+      if (!scriptReady() || ui.signal.aborted) return
+      document.dispatchEvent(new CustomEvent('tab-dictation:idle-names',{detail:JSON.stringify({
+        autoNames:useScript() && !!named?.checked,
+        nameStyle:['zh','kana','en'].includes(nameStyle?.value) ? nameStyle.value : 'zh'
+      })}))
+    }
+    listen(document,'tab-dictation:request-idle-names',publishIdleNames)
     const echoCommand=$('command-echo'), speakCommand=$('command-speak'), namedSend=$('named-send')
     // Remember explicit choices only. Temporary policy restrictions (e.g.
     // suggestion-only polish) must not overwrite the user's preferences.
@@ -1552,6 +1565,7 @@
         wake.checked=commands.checked || named.checked
         wakeEpoch++
         syncRoutes(field===named)
+        if(field===named)publishIdleNames()
         if(field===named && current?.key)preferences()
         reflectInput()
         if (current?.key) announce(current.key)
@@ -1592,6 +1606,7 @@
         if (named) named.checked=wake.checked
         if (commands) saveRoute(commands)
         if (named) saveRoute(named)
+        publishIdleNames()
         syncRoutes(true)
         reflectInput()
         if (current?.key) announce(current.key)
@@ -1936,7 +1951,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.39', latestLoader = '1.4.2'
+    const latestClient = '1.19.40', latestLoader = '1.4.2'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2135,7 +2150,22 @@
       toggle.disabled = false
     }
 
+    let micRequest, hintTimer
+    function clearMicHint() {
+      clearTimeout(hintTimer)
+      delete toggle.dataset.micHint
+    }
+    function hintMic(reason) {
+      if (current || ui.signal.aborted) return
+      cancelRestore()
+      if(reason)$('detail').textContent=reason
+      if(toggle.dataset.micHint) return
+      toggle.dataset.micHint='true'
+      hintTimer=setTimeout(clearMicHint,3000)
+    }
+    ui.signal.addEventListener('abort',clearMicHint,{once:true})
     function stop(reason = '', transfer = false) {
+      micRequest=null
       const s = current
       if (!s) return
       current = null
@@ -2270,6 +2300,7 @@
     }
 
     async function start(resume,restoring=false,audio) {
+      micRequest=null
       cancelRestore()
       if(latency?.busy?.()){
         releaseStream(resume)
@@ -2884,13 +2915,40 @@
     if ($('resume-audio')) listen($('resume-audio'),'click',event=>{
       if (event.isTrusted && current?.ctx?.state==='suspended') void current.ctx.resume().catch(()=>{})
     })
+    function beginMic(fromScript=false) {
+      if (recognize?.checked!==false && speaker?.checked) openEnrollment()
+      else if (recognize?.checked!==false && speaker && skipSpeaker && !fromScript && history.speaker===undefined) openEnrollment(true)
+      else void start(undefined,fromScript)
+    }
     listen(toggle, 'click', event => {
       if (!event.isTrusted) return
+      micRequest=null
+      clearMicHint()
       if (current) stop()
-      else if (recognize?.checked===false) void start()
-      else if (speaker?.checked) openEnrollment()
-      else if (speaker && skipSpeaker && history.speaker===undefined) openEnrollment(true)
-      else void start()
+      else beginMic()
+    })
+    listen(document,'tab-dictation:hint-mic',()=>hintMic())
+    // A userscript request is start-only. Never toggle a running capture,
+    // displace a live peer, or bypass a browser or provider consent prompt.
+    function requestBlocked() {
+      return current || ui.signal.aborted || toggle.disabled || dialog?.open ||
+        latency?.busy?.() || !scriptReady() || !useScript()
+    }
+    listen(document,'tab-dictation:request-mic',async()=>{
+      if(micRequest || requestBlocked())return
+      const ticket=micRequest={}
+      let permission
+      try { permission=await navigator.permissions?.query?.({name:'microphone'}) } catch {}
+      if(micRequest!==ticket)return
+      micRequest=null
+      if(requestBlocked())return
+      // With unknown/prompt permissions, getUserMedia owns the normal prompt.
+      if(permission?.state==='denied')return hintMic('请在浏览器中允许麦克风权限，再点击开启。')
+      if(resolveChoice()==='byok' || (speaker?.checked && locations?.apiOnly('speaker')))
+        return hintMic('使用外部语音 API 前，请在本页手动开启麦克风。')
+      if(!document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true})))
+        return hintMic('另一标签页正在听写，点击可手动接管。')
+      beginMic(true)
     })
     listen(window, 'pagehide', event => {
       const s=current
@@ -2907,6 +2965,7 @@
     ui.signal.addEventListener('abort', () => polish?.dispose?.(), {once:true})
     listen(document, 'tab-dictation:installed', ()=>{
       reflectInstallation()
+      publishIdleNames()
       if (restoreTimer && scriptReady()) restoreMic()
       const s=current
       // Finish userscript initialization before dispatching session events.
@@ -2953,7 +3012,9 @@
     window.TabDictationScreen?.mount({signal:ui.signal})
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
+    publishIdleNames()
     if (carry) void start(carry)
+    else if (hintOnLoad) hintMic()
     else if (!offlineJR) restoreMic()
   }
 

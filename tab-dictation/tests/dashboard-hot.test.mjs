@@ -55,8 +55,8 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({vad,controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
-  const location = new URL('https://'+host+'/dictation/')
+function fixture({hash='',vad,controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+  const location = new URL('https://'+host+'/dictation/'+hash)
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
   state.polishes = []
@@ -95,6 +95,8 @@ function fixture({vad,controller,privateBrowser=false,fp16,metrics=false,fresh=f
   document.querySelectorAll = styles
   document.head.appendChild(Object.assign(new Element('link'),
     {rel:'stylesheet', href:location.href + 'style.css'}))
+  state.idleNames=[]
+  document.addEventListener('tab-dictation:idle-names', event=>state.idleNames.push(JSON.parse(event.detail)))
   document.addEventListener('tab-dictation:ready', () => state.ready++)
   document.addEventListener('tab-dictation:updated', event => state.updates.push(JSON.parse(event.detail)))
 
@@ -298,17 +300,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.39/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.40/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.39 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.40 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.39'
+  data.tabDictationVersion = '1.19.40'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.40'
+  data.tabDictationVersion = '1.19.41'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -323,7 +325,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.39'
+  data.tabDictationVersion = '1.19.40'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1303,6 +1305,85 @@ test('low memory and a dropped connection keep the same mic and retry only unsen
   await h.start()
   assert.deepEqual(packets(h.sockets[3]),[])
   h.emit('stop')
+})
+
+test('badge launch fragment hints without restoring or acquiring mic until a separate request',async()=>{
+  const map=new Map([['otoji.mic.reload.v1:/dictation/','live']])
+  const sessionStorage={getItem:k=>map.get(k),removeItem:k=>map.delete(k)}
+  const h=fixture({hash:'#otoji-mic-'+'a'.repeat(32),sessionStorage,navigation:'reload'})
+  await flush()
+  assert.equal(h.requests.length,0)
+  assert.equal(h.field('toggle').dataset.micHint,'true')
+  h.permission.state='prompt'
+  h.emit('hint-mic')
+  assert.equal([...h.timers.values()].filter(ms=>ms===3000).length,1)
+  h.emit('request-mic')
+  h.emit('request-mic')
+  h.emit('hint-mic')
+  await flush()
+  assert.equal(h.requests.length,1)
+  assert.equal(h.field('toggle').dataset.micHint,'true')
+  h.sockets[0].message('ready')
+  h.emit('request-mic')
+  await flush()
+  assert.equal(h.requests.length,1)
+  assert.equal(h.requests[0].readyState,'live')
+  h.hide()
+  assert.equal(h.field('toggle').dataset.micHint,undefined)
+})
+
+test('script mic start respects existing owner, permission, cancellation and external API consent', async()=>{
+  for (const reason of ['denied','busy','blocked','disabled','cancel','api']){
+    const locations=reason==='api'?{
+      apiOnly:key=>key==='asr',config:()=>({endpoint:'https://test.example.org/v1/audio/transcriptions',model:'test'}),
+      refresh(){},active(){}
+    }:undefined
+    const h=fixture({locations})
+    if(reason==='denied')h.permission.state=reason
+    if(reason==='busy')h.document.addEventListener('tab-dictation:check-owner',e=>e.preventDefault())
+    if(reason==='blocked')delete h.document.documentElement.dataset.tabDictationProtocol
+    if(reason==='disabled')h.field('capability-script').checked=false
+    h.emit('request-mic')
+    if(reason==='cancel')h.emit('stop')
+    await flush()
+    assert.equal(h.requests.length,0,reason)
+    assert.equal(h.sockets.length,0,reason)
+    if(['denied','busy','api'].includes(reason))assert.equal(h.field('toggle').dataset.micHint,'true',reason)
+    h.hide()
+  }
+  // Explicit badge activation starts capture without the optional first-use survey.
+  const h=fixture({fresh:true})
+  h.emit('request-mic')
+  await flush()
+  assert.ok(!h.field('speaker-dialog').open)
+  assert.equal(h.requests.length,1)
+  h.hide()
+})
+
+test('idle naming preferences stay independent of mic state and never expose a key', async()=>{
+  const h=fixture()
+  assert.deepEqual(h.idleNames,[{autoNames:false,nameStyle:'zh'}])
+  const set=(id,k,v)=>{
+    const field=h.field(id)
+    field[k]=v
+    field.dispatchEvent(new Event('change'))
+  }
+  set('named-input','checked',true)
+  set('name-style','value','kana')
+  assert.deepEqual(h.idleNames.at(-1),{autoNames:true,nameStyle:'kana'})
+  set('capability-script','checked',false)
+  assert.deepEqual(h.idleNames.at(-1),{autoNames:false,nameStyle:'kana'})
+  set('capability-script','checked',true)
+  assert.equal(h.requests.length,0)
+  await h.start()
+  const before=h.idleNames.length
+  h.emit('request-idle-names')
+  h.emit('installed')
+  assert.equal(h.idleNames.length,before+2)
+  assert.deepEqual(h.idleNames.at(-1),{autoNames:true,nameStyle:'kana'})
+  h.emit('stop')
+  set('wake-enabled','checked',false)
+  assert.deepEqual(h.idleNames.at(-1),{autoNames:false,nameStyle:'kana'})
 })
 
 for (const browser of [false,true]) test('refresh restores only a live microphone in its tab, without claiming another owner '+browser,async()=>{

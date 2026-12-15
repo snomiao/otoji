@@ -724,6 +724,12 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #sleep-dialog #sleep-threshold-row:not([hidden]) {flex:1 0 100%}
 #sleep-dialog #sleep-current {width:auto;min-width:4ch;text-align:right}
 
+#toggle[data-mic-hint] {outline:3px solid #8decb4;outline-offset:3px}
+@media (prefers-reduced-motion:no-preference) {
+  #toggle[data-mic-hint] {animation:otoji-mic-hint 1s ease-in-out 3}
+  @keyframes otoji-mic-hint {50% {outline-offset:6px;outline-color:#d2ffe2}}
+}
+
 /* GENERATED REPLAY STYLES */
 #replay-dialog {
   --ink:#163e34;

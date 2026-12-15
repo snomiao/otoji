@@ -265,7 +265,7 @@ try {
     await field.blur()
     await field.focus()
     await wait(()=>document.hasFocus()&&document.activeElement.id==='message')
-    await wait(()=>!!document.documentElement.querySelector(':scope > div'))
+    await wait(()=>!!document.documentElement.querySelector(':scope > div:not([data-otoji-bound])'))
     await chord(modifier)
     await locked()
   }
@@ -418,7 +418,7 @@ try {
   await locked(false)
   await field.blur()
   await field.focus()
-  await wait(()=>!!document.documentElement.querySelector(':scope > div'))
+  await wait(()=>!!document.documentElement.querySelector(':scope > div:not([data-otoji-bound])'))
   await chord()
   await locked(false)
   assert.equal(await field.inputValue(),'Existing draft')

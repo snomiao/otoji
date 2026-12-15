@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.39
+// @version      1.19.40
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -677,7 +677,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.39'
+      document.documentElement.dataset.tabDictationVersion = '1.19.40'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -897,7 +897,7 @@
 
   function eligible(el, routed = false, late = false, visualOnly = false, named = false) {
     if ((relay && !crypto.subtle) || !el?.isConnected || (!routed && !pinned(el) && (!document.hasFocus() || document.visibilityState !== 'visible'))
-      || suspended || blocked || (named ? !routeKey() : !session || validUntil < now())
+      || suspended || blocked || (named==='idle' ? false : named ? !routeKey() : !session || validUntil < now())
       || (!visualOnly && (composing || (el === editing && now() < resumeAt)))) return false
     if (el.tagName === 'INPUT') {
       if (!['text', 'search', 'url', 'email', 'tel'].includes(el.type)) return false
@@ -2874,6 +2874,19 @@ SOFTWARE.
           const part={text}
           const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
           if(!key)return part
+          // Humming often arrives as one ASR token. Preserve short acknowledgements
+          // and never strip these syllables out of ordinary words or quoted speech.
+          const hum=/^\s*(?:[嗯唔][\s,，、…~～—-]*){3,}/u.exec(text)?.[0]
+          if(hum && /[\s,，、…~～—-]$/u.test(hum) && /[\p{L}\p{N}]/u.test(text.slice(hum.length))){
+            count++
+            part.text=text.slice(hum.length)
+            part.trimmed=true
+            return part
+          }
+          if(hum && /^[\s。！？.!?]*$/u.test(text.slice(hum.length))){
+            omit(part)
+            return part
+          }
           if(/^(?:yeah|uh|um|okay|the|嗯)(?:[\s,，]+(?:yeah|uh|um|okay|the|嗯)){3,}$/u.test(key)){
             omit(part)
             return part
@@ -2921,7 +2934,7 @@ SOFTWARE.
         })
       })
       const texts=rows.map((parts,i)=>{
-        if(!parts.some(p=>p.omit))return items[i].text
+        if(!parts.some(p=>p.omit || p.trimmed))return items[i].text
         const kept=parts.filter(p=>!p.omit).map(p=>p.text).join('')
         return parts[0].omit ? kept.trimStart() : kept
       })
@@ -3587,7 +3600,73 @@ SOFTWARE.
         ontimeout:()=>reject(new DOMException('Feedback timed out','TimeoutError'))})
     })
   }
-  syncWake = installWake({local,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
+  // Only a trusted badge click creates a ticket. No editor data, URLs or
+  // field names cross this channel, even when the microphone is off.
+  const IDLE_NAMES='tab-dictation.idle-names.v1'
+  const PROBE='tab-dictation.mic-probe.v1'
+  const REPLY='tab-dictation.mic-reply.v1'
+  const ACTIVATE='tab-dictation.mic-activate.v1'
+  const idleNames=()=>GM_getValue(IDLE_NAMES,null) || {autoNames:true,nameStyle:'zh'}
+  const idleEligible=el=>eligible(el,true,true,true,'idle')
+  const recent=(msg,ms)=>msg && /^[a-f0-9]{32}$/.test(msg.ticket) && Math.abs(now()-msg.at)<ms
+  const running=()=>fresh(GM_getValue(STATE,null))
+  let probe
+  function activateMic(){
+    if(local || blocked || suspended || hot?.signal.aborted || running() || !idleNames().autoNames ||
+       recent(probe,2000) || recent(GM_getValue(ACTIVATE,null),2500))return
+    const request=probe={ticket:id(),at:now()}
+    GM_setValue(PROBE,request)
+    setTimeout(()=>{
+      if(probe!==request || !recent(request,3000) || GM_getValue(PROBE,null)?.ticket!==request.ticket ||
+         running() || !idleNames().autoNames || hot?.signal.aborted || blocked || suspended)return
+      probe=null
+      const launch={ticket:id(),at:now(),target:'new'}
+      GM_setValue(ACTIVATE,launch)
+      GM_openInTab(HUB+'/#otoji-mic-'+launch.ticket,{active:true})
+    },750)
+  }
+  if(!local){
+    GM_addValueChangeListener(IDLE_NAMES,()=>{if(!hot?.signal.aborted)syncWake?.()})
+    GM_addValueChangeListener(REPLY,(_key,_old,msg)=>{
+      if(!recent(probe,3000) || probe.ticket!==msg?.ticket || !/^[a-f0-9]{16}$/.test(msg.target) ||
+         GM_getValue(PROBE,null)?.ticket!==probe.ticket || hot?.signal.aborted || suspended || blocked)return
+      probe=null
+      if(!running() && idleNames().autoNames)GM_setValue(ACTIVATE,{ticket:id(),at:now(),target:msg.target})
+    })
+  }else if(window===window.top){
+    function consume(msg){
+      if(!recent(msg,msg?.target==='new'?30000:3000) || !onMicPage() || hot?.signal.aborted ||
+         GM_getValue(ACTIVATE,null)?.ticket!==msg.ticket)return
+      if(msg.target==='new'){
+        if(location.hash!=='#otoji-mic-'+msg.ticket)return
+        history.replaceState(history.state,'',location.pathname+location.search)
+      }else if(msg.target!==tabId)return
+      GM_deleteValue(ACTIVATE)
+      if(!running())document.dispatchEvent(new Event('tab-dictation:request-mic'))
+    }
+    on(document,'tab-dictation:idle-names',event=>{
+      let prefs
+      try{prefs=JSON.parse(event.detail)}catch{return}
+      if(typeof prefs?.autoNames!=='boolean'||!['zh','en','kana'].includes(prefs.nameStyle))return
+      const old=idleNames()
+      if(prefs.autoNames!==old.autoNames || prefs.nameStyle!==old.nameStyle)
+        GM_setValue(IDLE_NAMES,{autoNames:prefs.autoNames,nameStyle:prefs.nameStyle})
+    })
+    GM_addValueChangeListener(PROBE,(_key,_old,msg)=>{
+      if(recent(msg,3000) && !hot?.signal.aborted && onMicPage() && document.documentElement.dataset.tabDictationHandoff==='1')
+        GM_setValue(REPLY,{ticket:msg.ticket,target:tabId})
+    })
+    GM_addValueChangeListener(ACTIVATE,(_key,_old,msg)=>{
+      if(msg?.target===tabId)consume(msg)
+    })
+    function dashboardReady(){
+      document.dispatchEvent(new Event('tab-dictation:request-idle-names'))
+      queueMicrotask(()=>consume(GM_getValue(ACTIVATE,null)))
+    }
+    on(document,'tab-dictation:ready',dashboardReady)
+    if(document.documentElement?.dataset.tabDictationHandoff==='1')dashboardReady()
+  }
+  syncWake = installWake({local,idleNames:()=>!running() && idleNames(),idleEligible,activateMic,liveState,previewDraft,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible:namedEligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),
@@ -3603,6 +3682,7 @@ SOFTWARE.
     beforeSend:text=>syncReading?.beforeSend?.(text),
     bindSelection:()=>syncReading?.bindSelection?.()})
   if(fresh(GM_getValue(TYPED,null)))syncTyped()
+  else if(!local)syncWake()
   /*__reading-client__*/
   // Remember manually submitted chat text only for the current local reader.
   // Ignore arbitrary Enter presses and protected editors.
