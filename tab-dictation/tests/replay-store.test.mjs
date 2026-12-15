@@ -39,6 +39,9 @@ test('replay storage in an isolated browser', { skip: !executablePath && 'Set CH
     OtojiReplayStore.put({ id, start: 1, end: 2, blob: new Blob(['replacement']) }), ids[0]))
   assert.deepEqual(await page.evaluate(to => OtojiReplayStore.list(0, to), midnight - 100), [])
   assert.equal(await page.evaluate(async id => (await OtojiReplayStore.read(id)).text(), ids[0]), 'wave')
+  const meta={start:midnight-100,end:midnight+100,model:'qwen',sourceKey:JSON.stringify(ids)}
+  await other.evaluate(meta=>OtojiReplayStore.putReview({...meta,text:'Both sessions'}),meta)
+  assert.deepEqual(await page.evaluate(()=>OtojiReplayStore.reviewed()),[meta])
   await other.close()
 
   const failed = await page.evaluate(async () => {
@@ -68,6 +71,9 @@ test('replay storage in an isolated browser', { skip: !executablePath && 'Set CH
   assert.equal(await page.evaluate(async () => (await (await (await showDirectoryPicker())
     .getFileHandle('unrelated')).getFile()).text()), 'wave')
   await page.evaluate(id => OtojiReplayStore.remove(id), ids[0])
+  assert.deepEqual(await page.evaluate(()=>OtojiReplayStore.reviewed()),[])
+  await assert.rejects(page.evaluate(meta=>OtojiReplayStore.putReview({...meta,text:'Late result'}),meta))
+  assert.deepEqual(await page.evaluate(()=>OtojiReplayStore.reviewed()),[])
   await page.evaluate(async () => {
     for await (const file of (await showDirectoryPicker()).values()) {
       if ((await file.getFile()).size !== 4 || file.name === 'unrelated') continue
@@ -80,4 +86,68 @@ test('replay storage in an isolated browser', { skip: !executablePath && 'Set CH
   assert.deepEqual(await page.evaluate(() => OtojiReplayStore.list()), [
     { id: ids[1], start: midnight - 100, end: midnight + 100, size: 4, external: true },
   ])
+})
+
+test('review on a local archive, with read-only history and overlapping deletion', {skip:!executablePath},async t=>{
+  const browser=await chromium.launch({executablePath,headless:true})
+  t.after(()=>browser.close())
+  const context=await browser.newContext({timezoneId:'Asia/Tokyo',viewport:{width:320,height:730}})
+  const html='<meta charset=utf-8><button id="open">Open</button>'
+  await context.route('**/*',r=>r.fulfill({contentType:'text/html',body:html}))
+  const page=await context.newPage()
+  page.setDefaultTimeout(3500)
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  const setup=async()=>{
+    await page.goto('https://replay.invalid/')
+    await page.addStyleTag({content:await readFile(new URL('../public/replay.css',import.meta.url),'utf8')})
+    await page.addScriptTag({content:source})
+    for(const name of ['replay-codec','replay','replay-ui']){
+      await page.addScriptTag({content:await readFile(new URL('../public/'+name+'.js',import.meta.url),'utf8')})
+    }
+    await page.evaluate(()=>{
+      window.at=+new Date(new Date().setHours(10,0,2,0))
+      window.archive=OtojiReplay.create(OtojiReplayStore,OtojiReplayCodec,()=>{})
+      window.OtojiReview={models:()=>[{id:'local',label:'Local',remote:false}],run:async options=>{
+        window.calls=(window.calls||0)+1
+        const frames=[]
+        for await(const pcm of options.chunks)frames.push(pcm.length)
+        return {text:'Manual '+frames.join(','),summary:'Test',method:'local'}
+      }}
+      OtojiReplayUI.mount(document.querySelector('#open'),archive,new AbortController().signal)
+    })
+  }
+  await setup()
+  const result=await page.evaluate(async()=>{
+    const pcm=new Int16Array(32000).fill(1700)
+    for(const [offset,model] of [[0,'lite'],[3600000,'qwen']]){
+      const start=at+offset,end=start+2000
+      const id=await OtojiReplayStore.put({start,end,blob:OtojiReplayCodec.encode(pcm)})
+      const metadata={start,end,model,sourceKey:JSON.stringify([id])}
+      await archive.review({...metadata,complete:true,text:'Long '+model,summary:'Short '+model,status:'Kept original notes'})
+    }
+    return archive.reviewed()
+  })
+  assert.equal(result.length,2)
+  assert.deepEqual(Object.keys(result[0]).sort(),['end','model','sourceKey','start'])
+  await setup()
+  const click=id=>page.locator('#'+id).click()
+  await click('open')
+  await page.locator('#rp-review').waitFor()
+  await page.locator('#rp-history summary').click()
+  await page.waitForFunction(()=>document.querySelector('#rp-history-text').textContent==='Long qwen')
+  assert.equal(await page.locator('#rp-entry-status').textContent(),'Kept original notes')
+  assert.equal(await page.locator('#rp-entries option').count(),2)
+  await click('rp-older')
+  await page.waitForFunction(()=>document.querySelector('#rp-history-text').textContent==='Long lite')
+  assert.equal(await page.evaluate(()=>window.calls||0),0)
+  await click('rp-run')
+  await page.waitForFunction(()=>document.querySelector('#rp-text').textContent==='Manual 32000')
+  assert.equal(await page.evaluate(()=>window.calls),1)
+  assert.ok(await page.locator('#replay-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  await page.evaluate(()=>archive.remove(at,at+2000))
+  assert.deepEqual(await page.evaluate(()=>archive.reviewed()),result.slice(1))
+  assert.equal(await page.locator('#rp-history-text').textContent(),'')
+  assert.equal(await page.locator('#rp-text').textContent(),'')
+  assert.deepEqual(errors,[])
 })
