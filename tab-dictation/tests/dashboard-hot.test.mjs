@@ -298,17 +298,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.38/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.39/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.38 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.39 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.38'
+  data.tabDictationVersion = '1.19.39'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.39'
+  data.tabDictationVersion = '1.19.40'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -323,7 +323,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.38'
+  data.tabDictationVersion = '1.19.39'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -944,6 +944,27 @@ test('resource pressure warns without closing the active socket or changing the 
   assert.equal(ws.readyState,1)
 })
 
+test('mic-off typed send checks popup lifetime, script capability, named consent and safe text',()=>{
+  const h=fixture({fresh:true}), popup=h.field('connect-popup')
+  const allowed=detail=>!h.document.dispatchEvent(new CustomEvent('tab-dictation:check-wake-send',{cancelable:true,detail}))
+  for(const id of ['capability-script','wake-enabled','wake-send','named-input','named-send'])h.field(id).checked=true
+  popup.matches=()=>!!popup.open
+  assert.equal(allowed('hello'),false)
+  popup.open=true
+  popup.dispatchEvent(new Event('toggle'))
+  assert.equal(allowed('hello'),true)
+  assert.equal(allowed('password 123456'),false)
+  for(const id of ['capability-script','wake-enabled','wake-send','named-input','named-send']){
+    h.field(id).checked=false
+    assert.equal(allowed('hello'),false,id)
+    h.field(id).checked=true
+  }
+  popup.open=false
+  assert.equal(allowed('hello'),false)
+  popup.dispatchEvent(new Event('toggle'))
+  assert.equal(h.sockets.length,0)
+})
+
 test('double wake sending needs live consent and a safe payload, reset when wake mode ends',async()=>{
   const h=fixture()
   await h.start()
@@ -1090,6 +1111,7 @@ test('interim previews update on revisions without dispatching a wake command',a
   const h=fixture(), actions=[], previews=[]
   h.field('wake-enabled').checked=true
   h.document.addEventListener('tab-dictation:prefix',e=>{
+    assert.equal(JSON.parse(e.detail).index,0)
     if(JSON.parse(e.detail).text.startsWith('小音小音'))h.document.dispatchEvent(
       new CustomEvent('tab-dictation:prefix-result',{detail:'语音指令'}))
   })

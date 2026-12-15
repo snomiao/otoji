@@ -363,10 +363,12 @@ footer > span:last-child { margin-inline-start:auto; }
 #wake-bindings button:hover { color:#88351a; background:#fff4ec; }
 
 #capabilities { grid-area:auto; background:none; box-shadow:none; }
-#capabilities label small { margin-right:21px; }
+#capabilities #installed { display:inline-grid; place-items:center; box-sizing:border-box; flex:0 0 16px; width:16px; height:16px; padding:0; font-size:0; }
+#capabilities #installed::before { content:"–"; font:700 12px/1 system-ui; }
+#capabilities #installed[data-ready="true"]::before { content:"✓"; }
+#capabilities #installed[data-status="outdated"]::before { content:"!"; }
 #capabilities #capability-trigger { grid-column:2; }
-#connection-status { padding:0; border:0; background:none; cursor:pointer; }
-#connection-status #installed { display:block; padding:6px 8px; white-space:nowrap; }
+#connection-status { grid-column:3; white-space:nowrap; }
 #connect-hint { color:#885119; }
 #connect-hint:empty { display:none; }
 #capability-list { padding:4px; background:#fff; border:1px solid #cadbd1; border-radius:10px; }
@@ -381,6 +383,17 @@ footer > span:last-child { margin-inline-start:auto; }
 }
 #connect-popup {position:fixed;inset:0;margin:auto;padding:20px;width:min(420px,90vw);max-height:85dvh;overflow:auto;background:white;border:1px solid #ceded5;border-radius:18px}
 #connect-popup::backdrop {background:#0c251e59}
+#typed-test {padding-block:12px; margin-bottom:12px; border-bottom:1px solid #dce3d9}
+#typed-label {font-size:14px;font-weight:650}
+#typed-test p,#typed-targets {margin:5px 0;line-height:1.45;overflow-wrap:anywhere}
+#typed-test .typed-row {display:flex;align-items:stretch;gap:6px;margin-top:8px}
+#typed-targets {max-height:5.8em;overflow:auto;white-space:pre-wrap;color:#17614a;font-size:13px}
+#typed-command {flex:1;min-width:0;font-size:16px;padding:7px 9px;border:1px solid #becfc7;border-radius:8px}
+#typed-submit {flex:none;background:#17614a;color:white;border:0;border-radius:8px;padding:6px 13px;font-size:14px}
+#typed-submit:disabled {opacity:.48;cursor:default}
+#typed-test #typed-warning {color:#805223;font-size:12px}
+#typed-status:empty,#typed-targets:empty {display:none}
+#typed-test #typed-status {color:#17614a}
 #connect-popup[data-ready="true"] .setup-tip {display:none}
 
 

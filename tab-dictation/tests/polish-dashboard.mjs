@@ -75,6 +75,11 @@ try {
     window.states=0
     document.addEventListener('tab-dictation:state',()=>window.states++)
   })
+  await standalone.locator('#connection-status').click()
+  await standalone.locator('#connect-popup').waitFor()
+  await standalone.waitForFunction(()=>document.querySelector('#typed-status').textContent.includes('安装'))
+  assert.ok(await standalone.locator('#typed-command').isDisabled())
+  await standalone.keyboard.press('Escape')
   await standalone.locator('#speaker-record').click()
   assert.ok(await standalone.locator('#speaker-start').isEnabled())
   assert.equal(await standalone.evaluate(()=>!!window.testTrack),false)
@@ -165,6 +170,42 @@ try {
   assert.ok(await page.locator('#asr-enabled').isEnabled())
   assert.ok(await page.locator('#asr-model').isEnabled())
   await page.setViewportSize({width:320,height:810})
+  await page.evaluate(()=>{
+    window.typed=[]
+    for(const event of ['typed-session','typed-command']){
+      document.addEventListener('tab-dictation:'+event,e=>{
+        window.typed.push([event,e.detail])
+        if(e.detail==='open')document.querySelector('#typed-targets').textContent='云雀明月'
+        if(event==='typed-command')document.dispatchEvent(new CustomEvent('tab-dictation:typed-status',{detail:'模拟指令已处理'}))
+      })
+    }
+  })
+  const typed=page.locator('#typed-command')
+  assert.equal(await page.locator('#connection-status').textContent(),'配置')
+  assert.ok(await page.locator('#capabilities label #installed[data-ready=true]').isVisible())
+  await page.locator('#connection-status').click()
+  await page.waitForFunction(()=>document.querySelector('#typed-targets').textContent==='云雀明月')
+  assert.ok(await page.locator('#connect-popup').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  assert.match(await page.locator('#typed-guide').textContent(),/小音小音.*立即执行/)
+  await typed.fill('小音小音帮助立即执行')
+  await page.locator('#typed-submit').evaluate(b=>b.click())
+  await typed.dispatchEvent('compositionstart')
+  await typed.press('Enter')
+  await typed.dispatchEvent('compositionend')
+  assert.equal(await page.evaluate(()=>window.typed.length),1)
+  await typed.press('Enter')
+  assert.equal(await page.locator('#typed-status').textContent(),'模拟指令已处理')
+  assert.equal(await typed.inputValue(),'')
+  await typed.fill('云雀明月 你好 完毕完毕')
+  await page.locator('#typed-submit').click()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(()=>window.typed.at(-1)?.[1]==='close')
+  assert.deepEqual(await page.evaluate(()=>window.typed),[
+    ['typed-session','open'],['typed-command','小音小音帮助立即执行'],
+    ['typed-command','云雀明月 你好 完毕完毕'],['typed-session','close']
+  ])
+  assert.equal(await page.evaluate(()=>!!window.testTrack),false)
+  assert.equal(await page.locator('#typed-targets').textContent(),'')
   for(const id of ['app','script','extension','mcp','webhooks']){
     await page.locator('#capability-trigger').click()
     await page.locator('[data-connect='+id+']').click()
@@ -240,6 +281,11 @@ try {
   assert.equal(await page.locator('#capability-list input:disabled').count(),4)
   await page.locator('#capability-script').uncheck()
   assert.match(await page.locator('#capability-trigger').textContent(),/关闭/)
+  await page.locator('#connection-status').click()
+  await page.waitForFunction(()=>document.querySelector('#typed-status').textContent.includes('勾选'))
+  assert.ok(await typed.isDisabled())
+  await page.keyboard.press('Escape')
+  await page.locator('#capability-trigger').click()
   await page.locator('#capability-script').check()
   await page.locator('#capability-trigger').click()
   for(const id of ['words-rule','sleep-mode','name-style','reply-mode','reply-priority','polish-range']){
