@@ -1,5 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
 import * as Y from 'yjs'
 import {notebook,quietNotes,mount} from '../notes.js'
 const words=(...values)=>values.map((text,i)=>({id:'id'+i,text}))
@@ -44,6 +46,23 @@ test('humming alone is omitted while answers and actual speech survive',()=>{
   }
   for(const text of ['嗯','嗯嗯。','嗯，我同意。','他说嗯嗯嗯嗯。'])
     assert.deepEqual(quietNotes(words(text)).texts,[text])
+})
+test('piano hallucinations disappear on the first punctuated article in notes and input',()=>{
+  const source=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const env={filterVoice:true}
+  const input=runInNewContext(source.slice(source.indexOf('  function quietVoice('),
+    source.indexOf('  function rememberOwned('))+'\nquietVoice',env)
+  for(const [raw,expected] of [
+    ['The.',''],[' THE。',''],['the?!',''],['The. The. The.',''],
+    ['The. The piano is playing. The.','The piano is playing.'],
+    ['the','the'],['The piano.','The piano.'],['Say the.','Say the.'],['“The.”','“The.”']
+  ]){
+    assert.equal(quietNotes(words(raw)).texts[0],expected)
+    assert.equal(input(raw),expected)
+  }
+  assert.deepEqual(quietNotes(words('The.','The.','The.')),{count:3,texts:['','','']})
+  env.filterVoice=false
+  assert.equal(input('The.'),'The.')
 })
 test('mixed short ASR loops drop across snapshots and within a single sentence',()=>{
   const {texts,count}=quietNotes(words('Yeah.','The.','Yeah.','嗯。','Yeah.','天气点样。','Yeah. Yeah. Okay. Yeah. 柳兔灯笼。','立即发送'))
@@ -216,6 +235,8 @@ test('another tab editing the snapshot vetoes a late review, even after hot remo
   first.sync([spoken('a',100,'Original.')])
   assert.equal(data.get('otoji.notes.v1'),'Original.')
   assert.equal(JSON.parse(data.get('otoji.notes.originals.v1'))[0].text,'Original.')
+  assert.equal(first.patch(100,1100,'The. The. The.'),false)
+  assert.equal(data.get('otoji.notes.v1'),'Original.')
   data.set('otoji.notes.v1','New text in another tab.')
   assert.equal(first.patch(100,1100,'Revised.'),false)
   assert.equal(init().patch(100,1100,'Revised.'),false)

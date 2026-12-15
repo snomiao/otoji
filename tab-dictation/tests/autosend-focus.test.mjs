@@ -41,7 +41,7 @@ function fixture({phrase=false,deferred=false}={}) {
     part('function focusControl(', 'function newGroup('),
     part('function locked(slice,l)', 'function toggleLock(event)'),
     part('function receipt(', 'function writeLease('),
-    part('function unsentOffset(', 'function render(group)')
+    part('function unsentOffset(', 'async function refineDraft(')
   ].join('\n'),env)
   if(phrase){
     const status={key,at:clock,autoInput:true,wake:true,ordinary:true,level:1,phraseSend:true,sendPhrase:'立即发送',focusSend:false,sendMode:'local'}

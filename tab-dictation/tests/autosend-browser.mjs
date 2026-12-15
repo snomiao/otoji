@@ -120,7 +120,7 @@ try {
     })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode&&!f.phrase})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,holdPolish:!!f.hold,level:f.level??4,autoSend:!!f.mode&&!f.phrase})}))
     f.nameAll=()=>{f.automatic=true;advertise()}
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
@@ -221,6 +221,11 @@ try {
     f.stream = ()=>remoteBadge?.querySelector('[aria-hidden=true]')?.textContent || ''
     f.destination = ()=>remoteBadge?.querySelector('[role=status]')?.textContent || ''
     f.raw = text=>{ f.text=text; f.version++ }
+    f.process = (raw,text,index=0,extra={})=>{
+      const h=f.processFocus
+      deliveryCandidate({target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],
+        raw,text,index,processed:true,...extra},'cloud')
+    }
     f.fresh = ()=>{f.text='';f.version=0;f.requests=[];f.fault=f.onPreview=''}
     f.reply = (raw,index=0,text=null,extra={})=>{
       const lock=store.get(LOCK)
@@ -330,6 +335,99 @@ try {
   await page.waitForTimeout(500)
   console.log('Stable pill throughout manual input and recovery')
   console.log('Floating preview stays out of unfocused inputs and only ongoing speech bridges into focus')
+  const processing=async(hold,phrase='')=>{
+    await field.blur()
+    await page.evaluate(([hold,phrase])=>{
+      const f=window.fixture
+      Object.assign(f,{hold,phrase,lastFocus:null,mockFocus:null,edits:[]})
+      f.fresh()
+      f.setting('cloud')
+      const el=document.getElementById('message')
+      el.value=''
+      el.oninput=e=>f.edits.push([e.inputType,e.data,el.value])
+    },[hold,phrase])
+    await field.focus()
+    await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+    await page.evaluate(()=>{
+      const f=window.fixture
+      f.processFocus=f.lastFocus
+      f.mockFocus=f.lastFocus['X-TD-Target']
+    })
+  }
+  const processText=(...args)=>page.evaluate(args=>window.fixture.process(...args),args)
+  const waitPoll=async()=>{
+    const previous=await page.evaluate(()=>window.fixture.requests.length)
+    await wait(n=>window.fixture.requests.length>=n+3,previous)
+  }
+  await processing(true)
+  await page.evaluate(()=>window.fixture.raw('Draft alpha. Draft beta.'))
+  await waitPoll()
+  assert.equal(await field.inputValue(),'')
+  await processText('Draft beta.','Second result.',1)
+  await processText('Draft alpha.','Wrong destination.',0,{page:'a'.repeat(32)})
+  await waitPoll()
+  assert.equal(await field.inputValue(),'')
+  await processText('Draft alpha.','First result.')
+  await value('First result. Second result.')
+  await wait(()=>window.fixture.requests.some(h=>h['X-TD-Length']===String(window.fixture.text.length)))
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits.map(e=>e[2])),['First result. Second result.'])
+  const boxes=await page.evaluate(()=>window.fixture.stored.filter(([k,v])=>k.startsWith('tab-dictation.out.edit-') && v))
+  assert.equal(boxes.length,3)
+  assert.ok(boxes.every(([,v])=>!!v.iv))
+  assert.doesNotMatch(JSON.stringify(boxes),/Draft alpha|Draft beta|First result|Second result/)
+  await processing(false,'立即发送')
+  await hear('Write blue today.')
+  await processText('Write blue today.','Write green today.')
+  await value('Write green today.')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits.slice(-2).map(e=>e.slice(0,2))),
+    [['deleteContentBackward',null],['insertText','green']])
+  await hear('Write blue today. Second draft.')
+  await value('Write green today. Second draft.')
+  await processText('Second draft.','Second revision.',1)
+  await value('Write green today. Second revision.')
+  assert.equal((await sent()).length,0)
+  await processing(true,'立即发送')
+  let transcript=''
+  for(const [i,word] of ['First','Second'].entries()){
+    const raw=word+' phrase 立即发送'
+    transcript+=(i?' ':'')+raw
+    await page.evaluate(t=>window.fixture.raw(t),transcript)
+    await waitPoll()
+    await processText(raw,word+' polished 立即发送',i)
+    await wait(n=>window.fixture.sent.length===n,i+1)
+    await value('')
+  }
+  assert.deepEqual(await sent(),['First polished','Second polished'])
+  await page.evaluate(()=>{window.fixture.sent.length=0;window.fixture.acks.length=0})
+  await processing(false)
+  await hear('Keep this draft.')
+  await field.fill('Manual edit')
+  await processText('Keep this draft.','Unwanted change.')
+  await page.waitForTimeout(650)
+  assert.equal(await field.inputValue(),'Manual edit')
+  await processing(true)
+  await page.evaluate(()=>window.fixture.raw('Previous field.'))
+  await waitPoll()
+  await page.locator('#second').focus()
+  await processText('Previous field.','Late correction.')
+  await page.waitForTimeout(550)
+  assert.equal(await field.inputValue(),'')
+  assert.equal(await page.locator('#second').inputValue(),'')
+  assert.equal((await sent()).length,0)
+  await page.evaluate(()=>{window.fixture.lastFocus=null})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Target'])
+  assert.equal(await field.inputValue(),'')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits),[])
+  await field.blur()
+  await page.evaluate(()=>{
+    const f=window.fixture
+    Object.assign(f,{hold:false,phrase:'',mockFocus:null})
+    document.getElementById('message').oninput=null
+    f.fresh()
+    f.setting('local')
+  })
+  console.log('Encrypted wait mode, ordered results and focused backspace revisions preserve ASR offsets and manual edits')
   await field.fill('')
   await field.blur()
   await page.evaluate(()=>{window.fixture.lastFocus=null})
