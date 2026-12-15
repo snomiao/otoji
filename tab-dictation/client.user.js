@@ -3496,7 +3496,12 @@ SOFTWARE.
     return previewDraft(el,id(),text,true,sending)
   }
   function previewDraft(el,token,text,final,sending=false){
-    const pending=previews.get(el)
+    let pending=previews.get(el)
+    if(pending && (pending.key!==routeKey() || pending.page!==pageId || pending.expected!==value(el))){
+      previews.delete(el)
+      if(pending.token===token)return false
+      pending=null
+    }
     if(pending && pending.token!==token)return false
     if(final)previews.delete(el)
     if(!pending && !text)return true
