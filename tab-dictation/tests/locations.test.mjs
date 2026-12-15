@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../public/locations.js',import.meta.url),'utf8')
-function fixture(url,browser=false,fetch) {
+function fixture(url,browser=false,fetch,localStorage) {
   const ids=new Map(),rows=[],opened=[],confirmed=[]
   let choice='',allow=false
   class Element {
@@ -52,7 +52,7 @@ function fixture(url,browser=false,fetch) {
     getElementById:id=>ids.get(id),createElement:()=>new Element()}
   const window={prompt:()=>choice,confirm:text=>{confirmed.push(text);return allow},
     alert(){},open:(...args)=>opened.push(args)}
-  runInNewContext(source,{AbortSignal,navigator:{},fetch,document,location:new URL(url),window,Option,URL})
+  runInNewContext(source,{AbortSignal,navigator:{},fetch,localStorage,document,location:new URL(url),window,Option,URL})
   function mount(){
     const ctrl=new AbortController()
     window.TabDictationLocations.mount(ctrl.signal,()=>{})
@@ -133,11 +133,43 @@ test('Metal discovery requires a trusted click and verifies the loopback service
   assert.match(h.ids.get('native-status').textContent,/无法连接/)
   data.service='otoji-native'
   await click({isTrusted:true})
-  assert.equal(requests[1].url,'http://127.0.0.1:17866/health')
+  assert.equal(requests[0].url,'http://127.0.0.1:17866/health')
+  assert.equal(requests[1].url,'http://127.0.0.1:17869/health')
   assert.equal(requests[1].init.redirect,'error')
   assert.equal(requests[1].init.credentials,'omit')
   assert.equal(options().length,1)
   assert.equal(options()[0].dataset.export,'Metal')
   assert.equal(h.ids.get('asr-model').value,'auto')
   h.signal.abort()
+})
+
+test('Metal independently restores verified models and hides stale routes without changing selection',async()=>{
+  const values=new Map()
+  const storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}
+  const models=new Map([['17869','Qwen3-ASR 0.6B']])
+  let calls=0
+  const setup=()=>fixture('https://otoji.org/',true,async url=>{
+    calls++
+    const model=models.get(new URL(url).port)
+    if(!model)throw Error()
+    return {ok:true,json:async()=>({ok:true,model,gpu:'Metal',service:'otoji-native'})}
+  },storage)
+  const click=h=>[...h.ids.get('native-connect').listeners.click][0]({isTrusted:true})
+  const visible=h=>h.ids.get('asr-model').options.filter(o=>o.value.startsWith('browser-native')&&!o.hidden).map(o=>o.value)
+  const h=setup()
+  await click(h)
+  assert.deepEqual(visible(h),['browser-native-qwen'])
+  models.set('17866','Whisper Small')
+  await click(h)
+  assert.equal(visible(h).length,2)
+  const fresh=setup()
+  assert.equal(calls,4)
+  assert.equal(visible(fresh).length,2)
+  const select=fresh.ids.get('asr-model')
+  select.value='browser-native-qwen'
+  models.delete('17869')
+  await click(fresh)
+  assert.deepEqual(visible(fresh),['browser-native'])
+  assert.equal(select.value,'browser-native-qwen')
+  assert.deepEqual(visible(setup()),['browser-native'])
 })

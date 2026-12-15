@@ -1,0 +1,25 @@
+# Qwen3-ASR on Apple Silicon
+
+From this directory, with Rust and the Xcode command line tools available, run
+`sh install-macos.sh https://dashboard.example` using the exact HTTPS origin
+of the trusted Otoji dashboard. Include any nonstandard port. Omit the path.
+
+The installer builds the locked Rust dependencies and checks SHA-256 hashes for
+the [Qwen3-ASR 0.6B weights and tokenizer](https://huggingface.co/Qwen/Qwen3-ASR-0.6B/tree/5eb144179a02acc5e5ba31e748d22b0cf3e303b0).
+Allow space for 1.88 GB of model data plus build artifacts. The login agent
+`org.otoji.native-qwen` loads the model into unified memory at login. Metal is
+required. This service runs independently of the Whisper agent.
+
+- `GET http://127.0.0.1:17869/health` reports the model after loading.
+- `POST /decode` accepts at most 16 seconds of 16 kHz mono signed little-endian
+  PCM16, with `Content-Type: application/octet-stream`. Languages are detected
+  automatically. Each request is independent. No hotword prompt is supported.
+- Both calls require the configured Origin. This limits access from other web
+  pages. Local programs can supply their own Origin header.
+
+For a temporary foreground run after building, use
+`target/release/otoji-native-qwen "$HOME/.local/share/otoji/models/qwen3-asr-0.6b" https://dashboard.example`
+with the agent stopped. To unload the login agent for the current login, use
+`launchctl bootout "gui/$(id -u)/org.otoji.native-qwen"`. To prevent it starting
+on later logins, also move `~/Library/LaunchAgents/org.otoji.native-qwen.plist`
+out of LaunchAgents.
