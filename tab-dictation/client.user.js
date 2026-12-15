@@ -921,12 +921,23 @@
     return !!hit && surface.contains(hit)
   }
 
-  function sendControl(el,routed = false,inspect = false) {
+  function sendControl(el,routed = false,inspect = false,namedRoute = false) {
     const fixed = routed || pinned(el)
     // Resolve again at dispatch time. Never guess from icon shape or button order.
-    if (!el || (deepFocus() !== el && !fixed) || !eligible(el,routed) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
+    if (!el || (deepFocus() !== el && !fixed) || !eligible(el,routed,false,false,namedRoute) || (el.tagName === 'INPUT' && el.type !== 'text')) return null
     if (location.hostname === 'app.slack.com') return slackButton(el,inspect)
     const form = el.closest('form')
+    // ChatGPT keeps dormant file inputs in its text composer even when
+    // there is no attachment. Match its form and editor on the exact origin
+    // before classifying those controls; other sites retain the generic rule.
+    const chatgpt = location.origin === 'https://chatgpt.com' &&
+      form?.hasAttribute('data-chatgpt-composer') && el.isContentEditable &&
+      el.hasAttribute('data-composer-markdown') && el.getAttribute('role') === 'textbox'
+    const dormantPicker = field => chatgpt && field.tagName === 'INPUT' && field.type === 'file' &&
+      field.form === form && getComputedStyle(field).display === 'none' && field.files?.length === 0
+    const chatgptPicker = button => chatgpt && button.tagName === 'BUTTON' && button.type === 'button' &&
+      button.hasAttribute('data-composer-navigation-target') &&
+      /^(?:add (?:files|photos)(?: and more)?|添加文件等内容)$/i.test(button.getAttribute('aria-label') || '')
     if ((!el.isContentEditable && el.form !== form) || (el.hasAttribute('form') && !form)) return null
     const buttons = 'button,[role="button"],input[type="submit"]'
     let scope = form || el.parentElement
@@ -958,7 +969,7 @@
         el.querySelector('img,video,audio,object,iframe,[contenteditable="false"]')) return null
     const fields = 'input,textarea,select,[contenteditable],[role="textbox"]'
     for (const field of scope.querySelectorAll(fields)) {
-      if (field !== el && !(field.tagName === 'INPUT' && field.type === 'submit')) return null
+      if (field !== el && !(field.tagName === 'INPUT' && field.type === 'submit') && !dormantPicker(field)) return null
     }
 
     const named = /^(?:send(?: (?:a )?message)?|发送(?:消息|信息)?|發送(?:消息|訊息)?|傳送(?:訊息|消息)?|(?:メッセージを)?送信)$/i
@@ -967,13 +978,21 @@
     const controls = scope.querySelectorAll(buttons)
     if (!form && controls.length !== 1) return null
     for (const button of controls) {
-      if (button === el || el.contains(button) || button.contains(el) || risky(button) ||
+      if (button === el || el.contains(button) || button.contains(el) ||
           (button.tagName === 'INPUT' && button.type !== 'submit') ||
           (button.form !== undefined && button.form !== form) || button.closest('form') !== form ||
           button.closest('a[href],[role="link"],[formaction],[formtarget],[formmethod],[popovertarget],[aria-haspopup]')) return null
       for (let parent = button.parentElement; parent && parent !== scope; parent = parent.parentElement) {
         if (risky(parent)) return null
       }
+      // Never select the attachment menu, even if it has a nearby Send
+      // button. If the menu is open or the control changes, fail closed.
+      if (chatgptPicker(button)) {
+        if (button.getAttribute('aria-expanded') !== 'false') return null
+        continue
+      }
+      if (risky(button) || (chatgpt &&
+          /(?:remove|cancel|移除|删除|取消|削除).*(?:file|attach|文件|附件|添付)/i.test(button.getAttribute('aria-label') || ''))) return null
       const names = [button.getAttribute('aria-label'), button.getAttribute('title'),
         button.tagName === 'INPUT' ? button.getAttribute('value') : button.innerText ?? button.textContent]
       const refs = button.getAttribute('aria-labelledby')?.trim()
@@ -992,7 +1011,8 @@
         if (!form || button.type === 'submit' || labels.some(unsafe)) return null
         continue
       }
-      if (result || labels.some(text => !named.test(text)) || button.isContentEditable) return null
+      if (result || labels.some(text => !named.test(text)) || button.isContentEditable ||
+          (chatgpt && (button.tagName !== 'BUTTON' || button.type !== 'submit' || !labels.length))) return null
       result = button
     }
     if (!result?.isConnected ||
@@ -3578,7 +3598,7 @@ SOFTWARE.
     },
     quietVoice, onDecision:publishDecision, onNames:()=>debug?.refreshCaption(),
     session:routeKey,owner:routeOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
-    sendButton:el=>routeKey() ? sendControl(el,true) : null,
+    sendButton:el=>routeKey() ? sendControl(el,true,false,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},
     beforeSend:text=>syncReading?.beforeSend?.(text),
     bindSelection:()=>syncReading?.bindSelection?.()})
