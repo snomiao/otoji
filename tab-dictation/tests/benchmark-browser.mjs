@@ -44,6 +44,20 @@ try {
   await p.waitForFunction(()=>document.querySelector('#asr-benchmark [role=status]').textContent.includes('已完成'))
     .catch(async e=>{console.log(errors,await dialog.innerText());throw e})
   assert.match(await dialog.innerText(),/100%/)
+  const cached=await p.evaluate(()=>localStorage.getItem('otoji.asrResults.v1'))
+  assert.ok(JSON.parse(cached)[0].tests.length)
+  assert.doesNotMatch(cached,/林小雨|https?:|deviceId/)
+  await p.reload()
+  await dialog.waitFor()
+  await dialog.locator('tbody').getByText('100%',{exact:true}).first().waitFor()
+  await p.evaluate(()=>{
+    const key='otoji.asrResults.v1',rows=JSON.parse(localStorage.getItem(key))
+    for(const row of rows)for(const score of row.tests||[])score.at-=7200000
+    localStorage.setItem(key,JSON.stringify(rows))
+  })
+  await p.reload()
+  await dialog.getByText('历史 · 需重测',{exact:false}).first().waitFor()
+  assert.match(await dialog.innerText(),/100%/)
   assert.equal((await p.evaluate(()=>OtojiReplayStore.list())).length,0)
   assert.equal(await p.locator('#notes').inputValue(),'')
   for(const width of [1280,375]){
