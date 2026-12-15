@@ -55,7 +55,7 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({controller,privateBrowser=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
+function fixture({controller,privateBrowser=false,fp16,metrics=false,fresh=false, host='unit.test', locations, activity, sessionStorage, navigation='navigate', storage, multiSession = false, dev = true, loader = false, browser = false, deferMedia = false, polish = false} = {}) {
   const location = new URL('https://'+host+'/dictation/')
   const state = {requests:[], sockets:[], nodes:[], timers:new Map(), loads:[], updates:[], ready:0, contexts:[]}
   state.copies = []
@@ -186,6 +186,14 @@ function fixture({controller,privateBrowser=false,fresh=false, host='unit.test',
     }
   })
 
+  if (fp16!==undefined) {
+    context.Float16Array=class {}
+    context.navigator.gpu={requestAdapter:async()=>({features:new Set(fp16?['shader-f16']:[])})}
+  }
+  if (metrics) context.window.TabDictationLatency={mount(options){
+    state.metrics=options
+    return {refresh(){},stop(){},log(){},best:ids=>ids.find(id=>JSON.parse(id)[0]===state.bestMode)}
+  }}
   if (locations) context.window.TabDictationLocations={mount:()=>locations}
   if (activity) context.window.TabDictationReading = {mount:()=>({activity,start(){},stop(){}})}
   if (polish) context.window.TabDictationPolish = module()
@@ -274,17 +282,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.33/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.34/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.33 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.34 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.33'
+  data.tabDictationVersion = '1.19.34'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.34'
+  data.tabDictationVersion = '1.19.35'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -299,7 +307,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.33'
+  data.tabDictationVersion = '1.19.34'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1287,6 +1295,66 @@ test('ASR off retains the track without delivering audio and reuses it on re-ena
   assert.equal(h.requests.length,1)
   assert.equal(h.sockets.length,2)
   h.emit('stop')
+})
+
+test('managed browser Qwen is separate from native Qwen, uses mirrored cache and relays only browser ASR',async()=>{
+  const h=fixture({privateBrowser:true,host:'remote.example',fp16:true,metrics:true})
+  h.document.documentElement.dataset.tabDictationBrowser='1'
+  h.document.documentElement.dataset.managed='true'
+  const states=[]
+  h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
+  const rows=h.metrics.paths()
+  assert.deepEqual(Array.from(rows.filter(p=>p.enabled),p=>p.mode),['qwen','lite'])
+  assert.match(rows.find(p=>p.mode==='qwen').label,/remote\.example/)
+  assert.equal(rows.find(p=>p.mode==='qwen').remote,true)
+  const qwen=rows.find(p=>p.mode==='browser-qwen')
+  assert.ok(qwen.browser && qwen.safe && !qwen.remote)
+  const model=h.field('asr-model')
+  model.value='browser-qwen'
+  model.dispatchEvent(new Event('change'))
+  assert.equal(h.workerURL,undefined)
+  assert.equal(h.requestedModel,undefined)
+  assert.deepEqual(Array.from(h.metrics.paths().filter(p=>p.enabled),p=>p.mode),['browser-qwen'])
+  await h.start()
+  const source=new URL(h.workerURL)
+  assert.equal(source.searchParams.get('v'),'mirror')
+  assert.equal(source.searchParams.get('model'),'qwen')
+  assert.equal(h.requestedModel,'qwen')
+  assert.equal(h.sockets[0].url,undefined)
+  assert.equal(h.metrics.current().mode,'browser-qwen')
+  assert.ok(states.some(s=>s.browserSession))
+  assert.equal(h.field('service-lan').hidden,true)
+  h.emit('stop')
+})
+
+test('missing FP16 blocks private browser Qwen before any model download or ASR fallback',async()=>{
+  const h=fixture({privateBrowser:true,fp16:false})
+  const model=h.field('asr-model')
+  model.value='browser-qwen'
+  model.dispatchEvent(new Event('change'))
+  h.field('toggle').click()
+  await flush()
+  assert.equal(h.workerURL,undefined)
+  assert.equal(h.requestedModel,undefined)
+  assert.equal(h.sockets.length,0)
+  assert.match(h.field('detail').textContent,/WebGPU/)
+  h.emit('stop')
+})
+
+test('auto considers a browser path only when checked, even with prior latency measurements',async()=>{
+  for(const optIn of [false,true]){
+    const locations={refresh(){},active(){},config(){},apiOnly(){return false},
+      allowed(key){return key==='asr' && optIn ? ['lite','browser-lite'] : undefined}}
+    const h=fixture({privateBrowser:true,locations,metrics:true})
+    h.bestMode='browser-lite'
+    await h.start()
+    if(optIn)assert.equal(h.requestedModel,'lite')
+    else {
+      assert.equal(h.workerURL,undefined)
+      assert.ok(h.sockets[0].url)
+    }
+    h.emit('stop')
+  }
 })
 
 test('private dashboard can select the browser worker without a native ASR connection',async()=>{

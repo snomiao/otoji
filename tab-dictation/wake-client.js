@@ -1,4 +1,4 @@
-function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
+function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
     eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
@@ -1009,7 +1009,7 @@ function installWake({local,on,hot,now,id,session,owner,tabId,pageId,active,deep
     if (!normalized.endsWith(suffix)) return status('正在听取 ' + task.name + '，说「立即发送」或「' + task.end + '」结束')
     if (finish) task.send=task.armed && maySend() && option('named-send')!==false && node('send')?.checked
     composing = null
-    const text = normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim()
+    const text = quietVoice(normalized.slice(0,-suffix.length).replace(/[\s，,、]+$/u,'').trim())
     const dest = bindings.get(task.name)
     if (dest!==task.dest) return status('目标已改变，已取消投送')
     if (!dest || !text) return status('没有需要写入的内容')
