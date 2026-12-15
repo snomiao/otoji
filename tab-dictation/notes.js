@@ -5,6 +5,7 @@ import * as Y from 'yjs'
 export function notebook(doc = new Y.Doc()) {
   const body=doc.getText('notes')
   const edited=doc.getMap('edited')
+  const generations=doc.getMap('generations')
   const manual={}
   const undo=new Y.UndoManager(body,{trackedOrigins:new Set([manual])})
   function runs(){
@@ -12,7 +13,10 @@ export function notebook(doc = new Y.Doc()) {
     return body.toDelta().map(({insert,attributes})=>{
       const from=pos
       pos+=insert.length
-      return {id:attributes?.source,from,to:pos,text:insert}
+      const source=attributes?.source
+      // Earlier, manually edited copies are plain notes, even after undo.
+      const id=source && attributes.generation===generations.get(source) ? source : undefined
+      return {id,from,to:pos,text:insert}
     })
   }
   function change(from,to,insert){
@@ -25,36 +29,76 @@ export function notebook(doc = new Y.Doc()) {
       if(insert)body.insert(from,insert,{source:null})
     },manual)
   }
-  const seen=new Map()
-  function revise(items){
-    if(seen.size>items.length) {
-      const ids=new Set(items.map(item=>item.id))
-      for(const key of seen.keys())if(!ids.has(key) && !edited.has(key)){
-        const part=runs().find(item=>item.id===key)
-        if(part)body.delete(part.from,part.to-part.from)
-        seen.delete(key)
+  const seen=new Map(), originals=new Map(), written=new Map()
+  function revise(items,spaceWords=false){
+    const current=new Map(),changes=new Map()
+    for(const {id,text,raw=text} of items){
+      current.set(id,text)
+      if(seen.get(id)!==text && (!edited.has(id) || (text && raw!==originals.get(id))))
+        changes.set(id,text)
+      if(text)originals.set(id,raw)
+    }
+    for(const id of seen.keys()){
+      if(!current.has(id)){
+        if(!edited.has(id))changes.set(id,'')
+        seen.delete(id)
       }
     }
-    const pending=items.filter(item=>seen.get(item.id)!==item.text && !edited.has(item.id))
-    if(!pending.length)return
+    if(!changes.size)return
+
+    // Snapshot order can change as late ASR intervals arrive. Only a revision
+    // may replace an existing run. New text always follows the actual Y.Text
+    // tail, including pasted text and any manually inserted line breaks.
+    function spaced(left,text){
+      return spaceWords && /[A-Za-z0-9.,!?:;%)\]]$/.test(left) && /^[A-Za-z0-9(\[]/.test(text)
+        ? ' '+text : text
+    }
+    const parts=runs()
+    const intact=new Set(parts.filter(r=>r.id && written.get(r.id)===r.text).map(r=>r.id))
     doc.transact(()=>{
-      const parts=runs()
-      const positions=new Map(parts.map(r=>[r.id,r]))
-      const changed=new Set(pending)
-      let anchor=body.length
-      for(let i=items.length-1;i>=0;i--){
-        const item=items[i], old=positions.get(item.id)
-        if(old)anchor=old.from
-        if(!changed.has(item))continue
-        if(old)body.delete(old.from,old.to-old.from)
-        if(item.text)body.insert(anchor,item.text,{source:item.id})
-        seen.set(item.id,item.text)
+      for(const [id,text] of changes){
+        if(!edited.has(id) && (!written.has(id) || intact.has(id)))continue
+        // Fork only on changed speech. Repainting, changing filters and
+        // repeated snapshots must never resurrect an edited sentence.
+        if(!text){changes.delete(id);continue}
+        generations.set(id,(generations.get(id)||0)+1)
+        edited.delete(id)
+        intact.delete(id)
+      }
+      const attributes=id=>({source:id,generation:generations.get(id)??null})
+      let left='',shift=0
+      for(const run of parts){
+        if(!changes.has(run.id) || !intact.has(run.id)){
+          left=run.text
+          continue
+        }
+        const from=run.from+shift
+        const text=spaced(left,changes.get(run.id))
+        body.delete(from,run.text.length)
+        if(text){
+          body.insert(from,text,attributes(run.id))
+          written.set(run.id,text)
+        }else written.delete(run.id)
+        shift+=text.length-run.text.length
+        if(text)left=text
+        changes.delete(run.id)
+      }
+      for(const [id,raw] of changes){
+        if(!raw)continue
+        const text=spaced(left,raw)
+        body.insert(body.length,text,attributes(id))
+        written.set(id,text)
+        left=text
       }
     },'speech')
+    seen.clear()
+    for(const [id,text] of current)seen.set(id,text)
   }
   function reset(){
-    doc.transact(()=>{body.delete(0,body.length);edited.clear()},'clear')
+    doc.transact(()=>{body.delete(0,body.length);edited.clear();generations.clear()},'clear')
     seen.clear()
+    originals.clear()
+    written.clear()
     undo.clear()
   }
   return {body,runs,change,revise,reset,undo}
@@ -215,9 +259,10 @@ export function mount(history,listen,signal){
     const value=book.body.toString()
     if(field.value!==value){
       const [from,to,text]=diff(field.value,value)
-      const pinned=field.scrollHeight-field.clientHeight-field.scrollTop<20 && document.activeElement!==field
+      const tail=field.selectionStart===field.value.length && field.selectionEnd===field.value.length
+      const pinned=field.scrollHeight-field.clientHeight-field.scrollTop<20 && (document.activeElement!==field || tail)
       const top=field.scrollTop
-      field.setRangeText(text,from,to,'preserve')
+      field.setRangeText(text,from,to,tail && to===field.value.length?'end':'preserve')
       field.scrollTop=pinned?field.scrollHeight:top
     }
     dirty=true
@@ -291,14 +336,13 @@ export function mount(history,listen,signal){
     waiting=null
     last=entries
     const items=[]
-    let previous=history.notePrefix||''
     labels.clear()
     for(const entry of entries){
       for(let i=0;i<entry.sentences.length;i++){
         const id=entry.key+'/'+i
         const raw=entry.sentences[i]
         labels.set(id,entry.tip)
-        items.push({id,text:raw,start:entry.start,session:entry.session})
+        items.push({id,text:raw,raw,start:entry.start,session:entry.session})
       }
     }
     if(enabled.checked){
@@ -306,13 +350,7 @@ export function mount(history,listen,signal){
       filter.textContent=count?'已过滤 '+count+' 处 · 笔记与输入':'笔记与语音输入'
       items.forEach((item,i)=>{item.text=texts[i]})
     }else filter.textContent='已关闭 · 笔记与输入'
-    for(const item of items){
-      if(!item.text)continue
-      const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(item.text)
-      if(gap)item.text=' '+item.text
-      previous=item.text
-    }
-    book.revise(items)
+    book.revise(items,true)
     paint()
   }
   mode()
