@@ -23,12 +23,12 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
   // Keep a short-lived comparison set in this page only. Never relay a
   // composer's value to the hub to determine whether a message is ours.
   const own = new Map()
-  let automatic = false, history, anchor, discovery
+  let automatic = false, history, anchor, discovery, loaded
   function resetDiscovery() {
     discovery?.()
     history?.observer.disconnect()
     clearTimeout(history?.timer)
-    anchor = history = null
+    loaded = anchor = history = null
   }
   const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'')
   function remember(text) {
@@ -113,13 +113,13 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
   }
   // Inspect text nodes, never innerHTML or form values. Skip protected subtrees
   // entirely and cap traversal even when a site streams an unbounded feed.
-  function snapshot(el, range) {
+  function snapshot(el, range, heading) {
     if (!safe(el)) return ''
     const stack = [el], parts = []
     let visited = 0, count = 0
     while (stack.length && visited++ < 900 && count < 12000) {
       const n = stack.pop()
-      if (range && !range.intersectsNode(n)) continue
+      if (n===heading || range && !range.intersectsNode(n)) continue
       if (n.nodeType === 3) {
         const start = n === range?.startContainer ? range.startOffset : 0
         const end = n === range?.endContainer ? range.endOffset : n.length
@@ -281,25 +281,102 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     }
     sync.remember = remember
     const canDiscover = () => automatic && !paused && available() && !manual && !watches.length
-    // A send receipt and a newly rendered, matching bubble are both required.
-    // Keep DOM references in this document only, never save inferred selectors.
-    function follow(feed, bubble, added) {
-      if (!canDiscover() || !safe(feed) || feed.matches('html,body,main,[role="main"],nav,aside,form') ||
-          feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')) return
-      let row = bubble
-      while (row && row.parentElement !== feed) row = row.parentElement
-      if (!row) return
-      resetDiscovery()
+    // Never persist a message, URL, actor or DOM reference. Index a small
+    // encrypted rule cache by the exact URL (including the SPA route).
+    const cacheName=config+'.automatic'
+    const validCSS=css=>typeof css==='string' && css.length<=256 &&
+      /^[a-z][a-z0-9-]*(?::nth-of-type\([1-9]\d*\))?(?:>[a-z][a-z0-9-]*(?::nth-of-type\([1-9]\d*\))?)*$/.test(css)
+    function unique(css) {
+      if(!validCSS(css))return null
+      const hits=document.querySelectorAll(css)
+      return hits.length===1 ? hits[0] : null
+    }
+    // Structural tags and sibling ordinals only: no dynamic IDs, user names
+    // or text pulled from the page can become part of a saved selector.
+    function selectorFor(feed) {
+      const path=[]
+      for(let el=feed;el && path.length<36;el=el.parentElement){
+        const tag=el.localName
+        if(!/^[a-z][a-z0-9-]*$/.test(tag))return ''
+        let ordinal=1
+        for(let s=el.previousElementSibling;s;s=s.previousElementSibling)if(s.localName===tag)ordinal++
+        const indexed=ordinal>1 || Array.from(el.parentElement?.children||[]).some(n=>n!==el && n.localName===tag)
+        path.unshift(indexed ? tag+':nth-of-type('+ordinal+')' : tag)
+        const css=path.join('>')
+        if(css.length>256)return ''
+        if(path.length>=3 || !el.parentElement)if(unique(css)===feed)return css
+      }
+      return ''
+    }
+    function loadRule() {
+      if(loaded && loaded.href===location.href)return loaded
+      const entry=loaded={href:location.href}
+      if(!entry.href)return entry
+      entry.ready=(async()=>{
+        const seedName=cacheName+'.seed'
+        if(!GM_getValue(seedName,null))GM_setValue(seedName,id())
+        const seed=GM_getValue(seedName,null)
+        if(!/^[a-f0-9]{32}$/.test(seed))return
+        const material=seed+'\n'+entry.href
+        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(material))
+        entry.slot=pack(digest).slice(0,24)
+        entry.key=await keyFor(cacheName+'\n'+material)
+        const box=GM_getValue(cacheName,null)?.[entry.slot]
+        if(!box || typeof box.data!=='string' || box.data.length>1024)return
+        const rule=await openBox(entry.key,cacheName,box)
+        if(validCSS(rule?.selector))entry.selector=rule.selector
+      })().catch(()=>{})
+      return entry
+    }
+    async function storeRule(entry,selector) {
+      entry.selector=selector
+      try {
+        await entry.ready
+        if(!entry.key || !entry.slot)return
+        const box=selector ? await seal(entry.key,cacheName,{selector}) : null
+        if(entry!==loaded || entry.href!==location.href || entry.selector!==selector || !canDiscover())return
+        const records=Object.entries(GM_getValue(cacheName,null)||{}).filter(([slot])=>slot!==entry.slot).slice(-31)
+        if(box)records.push([entry.slot,box])
+        GM_setValue(cacheName,Object.fromEntries(records))
+      } catch { /* Discovery can still work without persistent storage. */ }
+    }
+    const dot=()=>origin==='https://chatgpt.com' && /^\/dots\/[0-9a-f-]+~[0-9a-f]+\/?$/i.test(location.pathname)
+    const author='h4,[role="heading"][aria-level="4"]'
+    const selfName=/^(?:你|您|you|あなた)$/i
+    // Dot exposes an author heading for each message. Avoid matching the
+    // identical text in a transient live announcement instead of our row.
+    function ownRow(el) {
+      if(!dot())return el
+      for(let row=el,depth=0;row && depth<12;row=row.parentElement,depth++){
+        if(row.matches('html,body,main,[role="main"],nav,aside,form'))break
+        const heading=row.querySelector(author)
+        if(heading)return selfName.test(heading.textContent.trim()) && !heading.contains(el) ? row : null
+      }
+      return null
+    }
+    function rowIn(feed,bubble) {
+      let row=bubble
+      while(row && row.parentElement!==feed)row=row.parentElement
+      return row
+    }
+    function safeFeed(feed) {
+      return safe(feed) && !feed.matches('html,body,main,[role="main"],nav,aside,form,dialog,[role="dialog"]') &&
+        !feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')
+    }
+    function follow(feed,row,added,selector) {
+      if(!canDiscover() || !safeFeed(feed) || row?.parentElement!==feed)return false
+      anchor=null
       const url = location.href
       const rule = {id:'auto-'+id()}
       const prior = new Map()
       const seen = new Set()
-      const active = history = {feed,url,observer:new MutationObserver(()=>{
+      const active = history = {feed,url,selector,observer:new MutationObserver(()=>{
         if (active!==history || active.timer) return
         active.timer=setTimeout(()=>{
           active.timer=null
           if (active!==history) return
-          if (!canDiscover() || url!==location.href || !safe(feed) || row.parentElement!==feed) return resetDiscovery()
+          if (!canDiscover() || url!==location.href || !safeFeed(feed) || row.parentElement!==feed ||
+              selector && unique(selector)!==feed) return resetDiscovery()
           collect(true)
         },450)
       })}
@@ -307,7 +384,9 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         let item=row, steps=0
         while ((item=item.nextElementSibling) && ++steps<=100) {
           if (!smallRegion(item,true)) continue
-          const text=snapshot(item)
+          const heading=dot() && item.querySelector(author)
+          if(dot() && (!heading || selfName.test(heading.textContent.trim()))) continue
+          const text=snapshot(item,null,heading)
           if (!text) continue
           const last=prior.get(item)
           if (last===text) continue
@@ -327,29 +406,60 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       }
       collect(false)
       if (history===active) active.observer.observe(feed,{subtree:true,childList:true,characterData:true})
+      return history===active
     }
-    function matchBubble(el, added) {
+    function matchBubble(el,added,key,entry) {
       const previous=anchor
-      anchor={el,href:location.href,at:now()}
-      const known=el.closest('[role="log"],[data-message-list],.c-virtual_list__scroll_container,[data-qa="message_list"],[data-testid="conversation-turns"]')
-      if (known && known!==el) return follow(known,el,added)
-      if (!previous || previous.href!==location.href || now()-previous.at>300000 ||
-          !safe(previous.el) || previous.el===el || previous.el.contains(el)) return
+      if(entry.selector){
+        const feed=unique(entry.selector)
+        if(feed && follow(feed,rowIn(feed,el),added,entry.selector))return
+        void storeRule(entry,'')
+      }
+      anchor={el,key,href:location.href,at:now()}
+      if(!previous || previous.href!==location.href || now()-previous.at>300000 || previous.key===key ||
+          !safe(previous.el) || previous.el===el || previous.el.contains(el) || el.contains(previous.el))return
+      // Expand from two *different*, confirmed outgoing messages to their
+      // nearest common parent. Never promote an ancestor containing a composer.
       let feed=el.parentElement
-      while (feed && !feed.contains(previous.el)) feed=feed.parentElement
-      if (feed && feed!==previous.el) follow(feed,el)
+      while(feed && !feed.contains(previous.el))feed=feed.parentElement
+      if(!safeFeed(feed))return
+      const first=rowIn(feed,previous.el),second=rowIn(feed,el)
+      if(!first || !second || first===second)return
+      const selector=selectorFor(feed)
+      if(follow(feed,second,added,selector) && selector)void storeRule(entry,selector)
     }
     sync.beforeSend = text => {
       remember(text)
       if (!canDiscover() || !text || text.length>4096 || sensitive.test(text)) return
-      if (history && (!history.feed?.isConnected || history.url!==location.href)) resetDiscovery()
+      if (history && (!history.feed?.isConnected || history.url!==location.href ||
+          history.selector && unique(history.selector)!==history.feed)) resetDiscovery()
       if (history) return
       const key=normalize(text)
       if (!key || !own.has(key)) return
       discovery?.()
-      const href=location.href
-      let confirmed=false, bubble, expiry
+      const href=location.href,entry=loadRule()
+      let confirmed=false, bubble, expiry, retry
       const added=new Set()
+      function inspect(nodes) {
+        if(discovery!==cancel || href!==location.href || !canDiscover())return cancel()
+        if(bubble)return
+        let budget=200
+        for(const first of nodes) {
+          if(first?.nodeType!==1 || !safe(first))continue
+          const stack=[first]
+          while(stack.length && --budget>0) {
+            const el=stack.pop()
+            if(!safe(el))continue
+            if(el.childElementCount<=12 && normalize(el.textContent||'')===key && smallRegion(el) && ownRow(el)) {
+              bubble=el
+              if(confirmed)finish()
+              return
+            }
+            for(let c=el.lastElementChild;c && stack.length<160;c=c.previousElementSibling)stack.push(c)
+          }
+          if(budget<=0)return
+        }
+      }
       const probe=new MutationObserver(records=>{
         if (discovery!==cancel || href!==location.href || !canDiscover()) return cancel()
         for (const record of records) {
@@ -359,34 +469,30 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
           }
           if (added.size >= 160) break
         }
-        if (bubble) return
-        let budget=160
-        for (const record of records) for (const node of record.type==='characterData'?[record.target]:record.addedNodes) {
+        const rows=[]
+        for(const record of records)for(const node of record.type==='characterData'?[record.target]:record.addedNodes){
           const first=node.nodeType===3?node.parentElement:node
-          if (first?.nodeType!==1 || !safe(first)) continue
-          const stack=[first]
-          while (stack.length && --budget>0) {
-            const el=stack.pop()
-            if (!safe(el)) continue
-            if (el.childElementCount<=12 && normalize(el.textContent||'')===key && smallRegion(el)) {
-              bubble=el
-              if (confirmed) finish()
-              return
-            }
-            for(let c=el.lastElementChild; c && stack.length<160; c=c.previousElementSibling) stack.push(c)
-          }
-          if (budget<=0) return
+          if(first?.nodeType===1 && rows.length<160)rows.push(first)
         }
+        inspect(rows)
+        // Newly inserted bubbles may still be fading in or lack their
+        // heading. Recheck just these added nodes, never the existing feed.
+        if(!bubble && !retry)retry=setTimeout(()=>{
+          retry=null
+          inspect(Array.from(added).reverse())
+        },350)
       })
       function cancel(){
         clearTimeout(expiry)
+        clearTimeout(retry)
         probe.disconnect()
         if (discovery===cancel) discovery=null
       }
       function finish(){
         if (discovery!==cancel || !bubble) return
+        if(!safe(bubble)){bubble=null;return}
         cancel()
-        if (canDiscover() && location.href===href && safe(bubble)) matchBubble(bubble,added)
+        if (canDiscover() && location.href===href) matchBubble(bubble,added,key,entry)
       }
       discovery=cancel
       probe.observe(document,{subtree:true,childList:true,characterData:true})
