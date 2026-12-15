@@ -117,3 +117,130 @@ test('actions only select when stopped and never start or change an active mic',
   write()
   assert.doesNotMatch(root.text,/本次说完/)
 })
+
+// Fake only the browser APIs used by the isolated benchmark. No device or network.
+function bench() {
+  const root=new Node('div'), document=new EventTarget(), window={}
+  document.baseURI='https://local.invalid/otoji/'
+  document.createElement=tag=>new Node(tag)
+  const devices={mic:'first',noise:.002,workload:'normal'}
+  const paths=[
+    {id:'local',mode:'browser-lite',browser:true,label:'本地',enabled:true},
+    {id:'server',mode:'lite',remote:true,label:'jr',enabled:true},
+    {id:'unsafe',label:'低内存',enabled:true,safe:false},
+    {id:'off',label:'未选择',enabled:false}]
+  let clock=10000, streamCount=0, stopped=0, active=false, running=0, port
+  const controller=new AbortController(), calls=[]
+  const options={workload:devices,paths,results:[
+    {text:'明天上午九点林小雨在上海测试 OTOJI 语音识别',elapsedMs:900,memoryKind:'RSS',memoryBytes:10485760},
+    {text:'其他',elapsedMs:50,memoryKind:'RSS',memoryBytes:20971520}
+  ]}
+  class AudioContext {
+    audioWorklet={addModule:url=>assert.equal(url.pathname,'/otoji/meter.js')}
+    async resume(){}
+    async close(){this.state='closed'}
+    createMediaStreamSource(){return {connect(){}}}
+  }
+  class AudioWorkletNode {
+    constructor(){port=this.port={}}
+    connect(){}
+    disconnect(){}
+  }
+  const navigator={mediaDevices:{getUserMedia:async()=>{
+    streamCount++
+    const track={getSettings:()=>({deviceId:devices.mic}),stop(){stopped++}}
+    return {getAudioTracks:()=>[track],getTracks:()=>[track]}
+  }}}
+  runInNewContext(source,{window,document,Date:{now:()=>clock},performance:{now:()=>clock},
+    navigator,AudioContext,AudioWorkletNode,AbortController,URL,setTimeout,clearTimeout,Int16Array})
+  const api=window.TabDictationLatency.mount({root,signal:controller.signal,paths:()=>paths,current:()=>null,
+    canBenchmark:()=>!active,environment:()=>devices,benchmark:async(path,pcm,signal)=>{
+      assert.equal(stopped,streamCount)
+      assert.equal(running++,0)
+      assert.equal(signal.aborted,false)
+      assert.equal(pcm.length,320*30)
+      assert.equal(pcm[0],900)
+      calls.push({path,pcm})
+      await Promise.resolve()
+      running--
+      return options.results[paths.indexOf(path)]
+    }})
+  const panel=root.children[1]
+  const controls=panel.children.find(n=>n.tag==='div')
+  const [start,finish,cancel]=controls.children
+  const consent=root.find('input')
+  return {...options,api,root,controller,calls,start,finish,cancel,
+    consent(){consent.checked=true;consent.onchange()},
+    block:b=>{active=b}, streams:()=>streamCount, stopped:()=>stopped,
+    age:()=>{clock+=3600001},
+    async record() {
+      const done=start.onclick()
+      await new Promise(setImmediate)
+      assert.ok(api.busy())
+      const frame=new ArrayBuffer(648)
+      new Int16Array(frame,8).fill(900)
+      for(let i=0;i<30;i++) port.onmessage({data:{frame}})
+      finish.onclick()
+      await done
+    }}
+}
+
+test('benchmark requires fresh consent, serializes isolated PCM, excludes unchecked and unsafe paths',async()=>{
+  const h=bench()
+  h.block(true)
+  await h.start.onclick()
+  h.block(false)
+  await h.start.onclick()
+  assert.equal(h.streams(),0)
+  h.consent()
+  h.paths[1].label='other host'
+  await h.start.onclick()
+  assert.equal(h.streams(),0)
+  h.consent()
+  await h.record()
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local','server'])
+  assert.notEqual(h.calls[0].pcm,h.calls[1].pcm)
+  assert.ok(h.calls.every(c=>c.pcm.every(n=>n===0)))
+  assert.match(h.root.text,/100% 900 ms RSS 10 MiB/)
+  assert.doesNotMatch(h.root.text,/未选择/)
+  assert.equal(h.api.best(h.paths.map(p=>p.id)),'local')
+  await h.start.onclick()
+  assert.equal(h.streams(),1)
+  assert.equal(h.api.busy(),false)
+})
+
+test('quality ties rank real speed then comparable memory; device, noise, workload and elapsed time invalidate trials',async()=>{
+  const h=bench()
+  h.results[1].text=h.results[0].text
+  h.consent()
+  await h.record()
+  const best=()=>h.api.best(['local','server'])
+  assert.equal(best(),'server')
+  h.paths[1].enabled=false
+  assert.equal(best(),'local')
+  h.paths[1].enabled=true
+  for(const [k,v] of Object.entries({mic:'second',noise:.03,workload:'busy'})){
+    const old=h.workload[k]
+    h.workload[k]=v
+    assert.equal(best(),undefined)
+    h.workload[k]=old
+  }
+  h.age()
+  assert.equal(best(),undefined)
+  h.results[1].elapsedMs=h.results[0].elapsedMs
+  h.consent()
+  await h.record()
+  assert.equal(best(),'local')
+})
+
+test('cancelling a recording releases the mic and never calls a recognizer',async()=>{
+  const h=bench()
+  h.consent()
+  const done=h.start.onclick()
+  await new Promise(setImmediate)
+  h.cancel.onclick()
+  await done
+  assert.ok(h.stopped()>0)
+  assert.equal(h.calls.length,0)
+  assert.equal(h.api.busy(),false)
+})

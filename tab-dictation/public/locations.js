@@ -41,6 +41,7 @@
     const button=make('button','model-trigger'), panel=make('div','model-menu')
     const title=make('strong','',select.getAttribute('aria-label'))
     const hint=make('span','model-help','多选自动 · 不选即关闭')
+    if(stage==='asr')hint.textContent='按模型和处理位置选择'
     if(stage==='polish')hint.textContent='本机多选自动 · 云端需单独授权'
     const guide=make('div','model-guide','左侧勾选多项，点名称只选一项')
     const list=make('div','model-list')
@@ -56,13 +57,25 @@
     button.setAttribute('aria-expanded','false')
     button.popoverTargetElement=panel
     panel.append(title,hint,guide,list)
+    if(stage==='asr' && window.OtojiBenchmark){
+      const test=make('button','model-connect','测试已启用模型')
+      test.type='button'
+      test.id='asr-test'
+      test.addEventListener('click',event=>{
+        if(!event.isTrusted)return
+        panel.hidePopover()
+        document.querySelector('#latency > button')?.click()
+      })
+      guide.append(test)
+    }
     select.hidden=true
     select.after(button,panel)
     let picked, applying=false
     const options=()=>[...select.options].filter(o=>o.value!=='auto'&&!o.hidden)
     const link=value=>stage==='speaker'&&Object.hasOwn(places,value)
     const cloud=value=>value==='byok'||value==='api'
-    const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)).map(o=>o.value)
+    const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)&&
+      (stage!=='asr'||!o.value.startsWith('browser-'))).map(o=>o.value)
     const selected=()=>select.value==='auto'?picked||defaults():[select.value]
     const enabled=()=>gate.checked
     const open=()=>panel.matches(':popover-open')
@@ -71,12 +84,37 @@
       if(!open())return
       window.TabDictationScreen?.positionMenu?.(button,panel)
     }
+    const indicator=make('span','model-icon')
+    let previous=''
+    function liveCaption(){
+      const status=window.TabDictationLocations.liveStage?.(stage)
+      const key=JSON.stringify(status)
+      if(previous===key)return
+      previous=key
+      paint()
+    }
+    if(window.TabDictationLocations.liveStage && typeof setInterval==='function'){
+      const ticker=setInterval(liveCaption,250)
+      signal.addEventListener('abort',()=>clearInterval(ticker),{once:true})
+    }
     function paint(){
       const values=enabled()?selected():[]
       const names=values.map(v=>stage==='asr' && v==='byok' && entry.config ? 'API · '+entry.config.model : options().find(o=>o.value===v)?.textContent||v)
-      const caption=names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭')
+      const live=enabled() && window.TabDictationLocations.liveStage?.(stage)
+      const active=live && live.id!=='auto' && (cloud(live.id) && entry.config ? 'API · '+entry.config.model :
+        options().find(o=>o.value===live.id)?.textContent || live.id)
+      const caption=active || (names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭'))
       if(button.textContent!==caption)button.textContent=caption
-      button.title=names.join('、')||caption
+      if(live){
+        const label={running:'运行中',loading:'准备中',ready:'已就绪'}[live.state]
+        if(indicator.parentElement!==button)button.prepend(indicator)
+        icon(indicator,live.state==='ready'?'ready':'running',label)
+        button.title=caption+' · '+label+' · '+names.join('、')
+      }else{
+        if(indicator.parentElement===button)indicator.remove()
+        button.removeAttribute?.('aria-description')
+        button.title=names.join('、')||caption
+      }
       button.setAttribute('aria-label',title.textContent+' · '+caption)
       button.disabled=stage!=='speaker' && (select.disabled||gate.disabled)
       if(button.disabled&&open())panel.hidePopover()
@@ -218,7 +256,7 @@
         info.textContent='已安装 · 本机管理'
         icon(spinner,'saved','已安装')
       }
-      else if(['qwen','lite','campp','browser-lite'].includes(id)){
+      else if(['qwen','lite','campp','browser-lite','browser-qwen'].includes(id)){
         const action=make('button','model-action')
         action.type='button'
         action.hidden=true
@@ -246,7 +284,7 @@
               return
             }
             if(remove){
-              if(!await window.TabDictationBrowser.deleteModel(id==='browser-lite'?'lite':id)){
+              if(!await window.TabDictationBrowser.deleteModel(id.replace(/^browser-/,''))){
                 hint.textContent='模型正在使用或缓存不可访问。'
                 return
               }
@@ -288,12 +326,66 @@
       }
       list.append(group)
     }
+    // One selectable cell per real execution path. A remote dashboard's
+    // native engine is never the user's localhost app.
+    function asrMatrix(){
+      const scroll=make('div','asr-grid')
+      scroll.tabIndex=0
+      scroll.setAttribute('role','region')
+      scroll.setAttribute('aria-label','模型与处理位置')
+      const table=make('table','asr-matrix')
+      table.dataset.site=site
+      const head=table.createTHead().insertRow()
+      const body=table.createTBody()
+      const cells=new Map()
+      const columns=[
+        ['browser','浏览器'],...(site==='remote' ? [['remote',currentPlace]] : []),
+        ['app','本机 localhost'],['api','API'],['peer','WebRTC']
+      ]
+      for(const [key,text] of [['title','模型'],...columns]){
+        const th=make('th','',text)
+        th.scope='col'
+        th.dataset.place=key
+        if(key==='remote')th.title=location.hostname
+        head.append(th)
+      }
+      for(const [id,text] of [['qwen','Qwen3-ASR 0.6B'],['lite','SenseVoice Small'],['byok','自定义']]){
+        const row=body.insertRow()
+        const th=make('th','',text)
+        th.scope='row'
+        row.append(th)
+        for(const [place] of columns){
+          const unavailable=place==='peer'||(place==='app'&&site!=='app')
+          if(unavailable && id==='lite')continue
+          const cell=row.insertCell()
+          cell.dataset.place=place
+          let mode
+          if(id==='byok'){
+            if(place==='api')mode='byok'
+          }else if(place===site)mode=id
+          else if(place==='browser')mode='browser-'+id
+          if(mode)cells.set(mode,cell)
+          else if(unavailable && id==='qwen'){
+            cell.rowSpan=2
+            const disabled=make('button','asr-unavailable',place==='peer'?'未配对':'未连接')
+            disabled.type='button'
+            disabled.disabled=true
+            cell.append(disabled)
+          }else cell.textContent='—'
+        }
+      }
+      scroll.append(table)
+      list.append(scroll)
+      return cells
+    }
     function render(){
       inventory.clear()
       const active=document.activeElement
       const focused=list.contains(active)?active:null
       list.replaceChildren()
+      const matrix=stage==='asr' ? asrMatrix() : null
       for(const o of options()){
+        if(matrix && (o.value==='remote'||o.value==='app'&&site==='app'))continue
         if(o.value==='app'){
           const row=make('div','model-app-row')
           const connect=make('button','model-connect','连接')
@@ -322,7 +414,8 @@
         const spinner=make('span','model-icon')
         spinner.setAttribute('aria-hidden','true')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
-        const name=make('span','model-name',mb?o.textContent.slice(0,-mb[0].length):o.textContent)
+        const name=make('span','model-name',matrix ? o.textContent.split(' · ').at(-1) :
+          mb ? o.textContent.slice(0,-mb[0].length) : o.textContent)
         const description=o.dataset.export ? o.textContent+' · '+o.dataset.export : o.textContent
         if(o.dataset.export)name.append(make('span','model-export',o.dataset.export))
         const size=make('span','model-size',mb?mb[1]:'')
@@ -340,7 +433,8 @@
         label.append(input)
         row.append(label,only)
         inventoryRow(row,o,size,spinner)
-        list.append(row)
+        const host=matrix?.get(o.value)||list
+        host.append(row)
         if(stage==='asr' && o.value==='byok')asrPresets(o)
         only.addEventListener('click',e=>choose(e,true))
         input.addEventListener('change',e=>choose(e,false))
@@ -487,7 +581,7 @@
       for(const o of [...select.options]){
         if(o.dataset.added){o.remove();continue}
         if(['auto','api','byok'].includes(o.value)||o.dataset.named)continue
-        o.textContent=device+' · '+o.textContent
+        o.textContent=(stage==='asr'?currentPlace:device)+' · '+o.textContent
         o.dataset.named='1'
       }
       if(stage!=='polish')option(select,'byok','API · 自带密钥',false)
@@ -497,6 +591,8 @@
         }
       } else {
         if(!local && stage==='asr'){
+          option(select,'browser-qwen','浏览器 · Qwen3-ASR 0.6B')
+          select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · INT4' : '需要 WebGPU FP16'
           option(select,'browser-lite','浏览器 · SenseVoice Small')
           select.options[select.options.length-1].dataset.export='sherpa-onnx · INT8'
         }else if(!local)option(select,'browser',stage==='polish'?'浏览器 · 暂不支持':'浏览器 · 请用网页版',true)

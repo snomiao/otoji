@@ -280,3 +280,32 @@ Downloads use 1 MiB chunks. The browser checks both hashes before using the
 files. The native server's other checkpoints and dictionaries are not served.
 Browser inference also needs the browser runtime assets. The compute grant
 covers the native /live session, including recognition and local polishing.
+
+For browser Qwen3-ASR 0.6B, use the eight pinned files listed in
+public/offline-model.js under models/share/. Build the browser runtime
+with buildPrivateOffline from web/dictation.build.ts into .run/offline.
+Browser Qwen needs compatible WebGPU hardware. Check the ASR matrix
+for available paths. A benchmark records one reference sample separately,
+then tests enabled paths sequentially. Remote testing requires consent.
+Results expire after one hour or a change of device or environment.
+Page heap and process RSS are different metrics and exclude some GPU costs.
+
+### Local microphone history
+
+Local recording starts with the microphone by default. Disable 本地录音
+to stop saving. Replay history stays in this browser profile and origin
+unless you export it or grant folder access. Selecting a remote ASR
+provider still sends recognition audio to that provider. Active audio
+uses about 29 MB per hour (16 kHz mono IMA ADPCM). Mic-off gaps take
+no audio space. Abrupt exits can lose the last partial segment (up to
+30 seconds). Browser storage is limited and can be evicted.
+
+回放 lets you seek, export or delete by day or hour. Offload verifies
+each file before removing its IndexedDB audio. Keep site data for the
+index. Deletion can also delete the linked files. Choose a private
+folder outside cloud sync for local-only storage.
+
+Unprocessed recognition frames use a separate encrypted temporary
+IndexedDB queue with a session-only key. If storage fails, memory
+fallback holds at most five minutes. Wait for a backlog longer than
+five minutes to drain before applying an update.

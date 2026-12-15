@@ -1,0 +1,194 @@
+﻿// One explicit, consented PCM sample per run. No mic, delivery, vocabulary or notes.
+;(() => {
+  const rate = 16000
+  let tail = Promise.resolve()
+
+  function localURL(file) {
+    const url = new URL(file, document.baseURI)
+    if (url.origin !== location.origin || !['http:', 'https:'].includes(url.protocol) ||
+        url.username || url.password) throw Error('测试地址必须同源')
+    return url
+  }
+
+  function wave(sample) {
+    const buffer = new ArrayBuffer(44 + sample.byteLength)
+    const view = new DataView(buffer)
+    for (const [offset, text] of [[0,'RIFF'], [8,'WAVEfmt '], [36,'data']]) {
+      new Uint8Array(buffer, offset, text.length).set(new TextEncoder().encode(text))
+    }
+    for (const [offset, value] of [[4,buffer.byteLength - 8], [16,16], [24,rate], [28,rate * 2],
+      [40,sample.byteLength]]) view.setUint32(offset, value, true)
+    for (const [offset, value] of [[20,1], [22,1], [32,2], [34,16]]) view.setUint16(offset, value, true)
+    sample.forEach((value, i) => view.setInt16(44 + i * 2, value, true))
+    return new Blob([buffer], { type:'audio/wav' })
+  }
+
+  async function byok(sample, signal, api) {
+    const { endpoint, token, model } = api || {}
+    let url
+    try { url = new URL(endpoint) } catch {}
+    if (typeof endpoint !== 'string' || !/^https:\/\/[^/?#@]+(?:\/[^?#]*)?$/i.test(endpoint) ||
+        /[\s\\\u0000-\u001f]/u.test(endpoint) || url?.protocol !== 'https:' || url.username ||
+        url.password || !url.pathname.endsWith('/audio/transcriptions') ||
+        typeof token !== 'string' || !/^[!-~]{1,4096}$/.test(token) ||
+        typeof model !== 'string' || !/^[!-~]{1,256}$/.test(model)) {
+      throw Error('请确认 API 测试授权及 HTTPS 转写配置')
+    }
+    const body = new FormData()
+    body.append('model', model)
+    body.append('file', wave(sample), 'sample.wav')
+    try {
+      const response = await fetch(url.href, {
+        method:'POST', body, signal, headers:{ Authorization:'Bearer ' + token },
+        mode:'cors', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', cache:'no-store',
+      })
+      if (!response.ok) throw Error()
+      const result = await response.json()
+      if (typeof result?.text !== 'string') throw Error()
+      return { text:result.text.trim() }
+    } catch {
+      signal.throwIfAborted()
+      throw Error('转写 API 测试失败')
+    }
+  }
+
+  // Cleanup is synchronous on every completion path, including user cancellation.
+  function session(signal, source, receive, dispose) {
+    return new Promise((resolve, reject) => {
+      let done = false
+      function finish(result, error) {
+        if (done) return
+        done = true
+        signal.removeEventListener('abort', cancel)
+        source.onmessage = source.onerror = source.onmessageerror = source.onclose = null
+        try { dispose() } finally { error ? reject(error) : resolve(result) }
+      }
+      const fail = () => finish(null, Error('识别测试中断'))
+      const cancel = () => finish(null, signal.reason)
+      source.onmessage = ({ data }) => {
+        try { receive(data, finish) } catch { fail() }
+      }
+      source.onerror = source.onmessageerror = source.onclose = fail
+      if (signal.aborted) cancel()
+      else signal.addEventListener('abort', cancel, { once:true })
+    })
+  }
+
+  async function browser(mode, sample, signal, { cacheBrowserModel, engine, managed }) {
+    const heap = performance.memory
+    const gb = navigator.deviceMemory
+    if ((gb > 0 && gb <= (mode === 'qwen' ? 4 : 1)) ||
+        (heap?.jsHeapSizeLimit > 0 && heap.usedJSHeapSize >= heap.jsHeapSizeLimit * .85)) {
+      throw Error('可用内存不足，跳过浏览器测试')
+    }
+    if (mode === 'qwen') {
+      const adapter = await navigator.gpu?.requestAdapter()
+      signal.throwIfAborted()
+      if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') {
+        throw Error('此设备不支持 WebGPU FP16')
+      }
+    }
+    const source = localURL('./worker.js')
+    const models = await engine?.modelStatus?.()
+    signal.throwIfAborted()
+    if (!models?.[mode]?.downloaded) {
+      if (!cacheBrowserModel || (!managed && navigator.onLine === false)) throw Error('浏览器模型尚未下载')
+      await cacheBrowserModel(signal, () => {}, mode)
+      signal.throwIfAborted()
+    }
+    const worker = new Worker(source, { type:'module' })
+    const pending = session(signal, worker, (msg, finish) => {
+      if (msg.type === 'ready') {
+        const samples = Float32Array.from(sample, value => value / 32768)
+        worker.postMessage({ type:'decode', id:1, samples, final:true }, [samples.buffer])
+      } else if (msg.type === 'result' && msg.id === 1 && typeof msg.text === 'string') {
+        finish({ text:msg.text.trim() })
+      } else if (msg.type === 'error') finish(null, Error('浏览器模型测试失败'))
+    }, () => worker.terminate())
+    try { worker.postMessage({ type:'prepare', mode }) }
+    catch (cause) { worker.onerror?.(); await pending; throw cause }
+    return pending
+  }
+
+  function remote(mode, sample, signal) {
+    const url = localURL('live')
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    url.searchParams.set('model', mode)
+    const ws = new WebSocket(url)
+    const frames = Math.ceil(sample.length / 320)
+    let timer, ready = false, stamp = Date.now(), n = 0, memoryBytes
+    function memory(resources) {
+      if (Number.isSafeInteger(resources?.memoryBytes) && resources.memoryBytes > 0)
+        memoryBytes = Math.max(memoryBytes || 0, resources.memoryBytes)
+    }
+    // Unclaimed audio is routed to a private no-target log. A discontinuity after
+    // trailing silence seals that log. Silence probes let the server report async jobs.
+    function pump() {
+      try {
+        for (let i = 0; i < 10 && ws.bufferedAmount < 65536; i++, n++) {
+          if (n === frames + 30) stamp += 40
+          const packet = new ArrayBuffer(648)
+          const view = new DataView(packet)
+          view.setFloat64(0, stamp, true)
+          if (n < frames) {
+            sample.subarray(n * 320, n * 320 + 320).forEach((v, j) => view.setInt16(8 + j * 2, v, true))
+          }
+          ws.send(packet)
+          stamp += 20
+        }
+        timer = setTimeout(pump, n < frames + 110 ? 20 : 200)
+      } catch { ws.onerror?.() }
+    }
+    return session(signal, ws, (data, finish) => {
+      const msg = JSON.parse(data)
+      if (msg.type === 'model-error') return finish(null, Error('服务端模型不可用'))
+      if (msg.type === 'resources') memory(msg)
+      if (msg.type === 'ready' && !ready) {
+        if (msg.resources?.model && msg.resources.model !== mode) return finish(null, Error('服务端模型不匹配'))
+        memory(msg.resources)
+        ready = true
+        pump()
+      }
+      if (msg.type === 'log' && msg.reason === 'no-target' && msg.done && typeof msg.text === 'string') {
+        finish({ text:msg.text.trim(), ...(memoryBytes ? { memoryBytes, memoryKind:'服务进程' } : {}) })
+      }
+    }, () => {
+      clearTimeout(timer)
+      ws.close()
+    })
+  }
+
+  async function execute(mode, sample, parent, options) {
+    parent?.throwIfAborted()
+    const controller = new AbortController()
+    const signal = controller.signal
+    const cancel = () => controller.abort(parent.reason)
+    parent?.addEventListener('abort', cancel, { once:true })
+    const timer = setTimeout(() => controller.abort(Error('识别测试超时')), 120000)
+    const start = performance.now()
+    try {
+      let result
+      if (mode === 'byok') result = await byok(sample, signal, options.api)
+      else if (options.inBrowser || mode.startsWith('browser-'))
+        result = await browser(mode.replace(/^browser-/, ''), sample, signal, options)
+      else result = await remote(mode, sample, signal)
+      signal.throwIfAborted()
+      return { ...result, elapsedMs:performance.now() - start }
+    } finally {
+      clearTimeout(timer)
+      parent?.removeEventListener('abort', cancel)
+    }
+  }
+
+  async function run(path, sample, signal, options = {}) {
+    const mode = path?.mode
+    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen'].includes(mode) ||
+        !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
+      throw Error('请选择识别路径和最长 15 秒的测试录音')
+    }
+    const job = tail.then(() => execute(mode, sample, signal, options))
+    tail = job.catch(() => {})
+    return job
+  }
+  window.OtojiBenchmark = { run }
+})()

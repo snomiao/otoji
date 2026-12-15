@@ -207,7 +207,7 @@ test('terminal paste appends only finalized text in the same focused terminal', 
     DataTransfer:class { setData(type, text) { assert.equal(type, 'text/plain'); this.text = text } },
     ClipboardEvent:class { constructor(type, opts) { assert.equal(type, 'paste'); Object.assign(this,opts) } }
   }
-  runInNewContext(client.slice(begin,end), env)
+  runInNewContext(section('var filterVoice', 'function rememberOwned(')+client.slice(begin,end), env)
   const paste = () => env.terminalPaste(group)
   paste()
   assert.deepEqual(sent, [])
@@ -387,4 +387,19 @@ test('automatic lock cannot authorize a pending send once manager storage switch
   assert.equal(e.locked(f.slice,l),true)
   e.live.autoInput=false
   assert.equal(e.locked(f.slice,l),false)
+})
+
+test('short-loop filter suppresses final input while retaining unfiltered protocol offsets',()=>{
+  const f=fixture()
+  const text='Yeah. Yeah. Yeah. Finish the report.'
+  f.take('/tick').reply(200,{text,version:1,finalLength:text.length})
+  assert.equal(f.input.value,'Before Finish the report. after')
+  assert.equal(f.slice.text,text)
+  const off=fixture()
+  off.env.filterVoice=false
+  off.take('/tick').reply(200,{text,version:1,finalLength:text.length})
+  assert.equal(off.input.value,'Before '+text+' after')
+  const noise=fixture()
+  noise.take('/tick').reply(200,{text:'Yeah. Yeah. Yeah.',version:1,finalLength:17})
+  assert.equal(noise.input.value,'Before X after')
 })

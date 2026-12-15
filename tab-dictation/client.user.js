@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.33
+// @version      1.19.34
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -465,6 +465,7 @@
     if (!key || key !== session) transform = null
     sendDelay = delayMs(value?.sendDelay)
     focusTime = value?.focusTime !== false
+    filterVoice = value?.filterVoice !== false
     const enabled = value?.autoInput !== false
     const since = value?.inputSince || 0
     const switched = enabled !== autoInput || since !== inputSince
@@ -669,13 +670,13 @@
       }
       const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
         scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay), sendPhrase:status.sendPhrase,
-        focusTime:status.focusTime !== false, ...inputSettings(status,previous)}
+        focusTime:status.focusTime !== false, filterVoice:status.filterVoice !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
       if (!next.autoInput && next.key && GM_getValue(LOCK,null)?.tag === next.key.slice(0,12)) GM_deleteValue(LOCK)
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.33'
+      document.documentElement.dataset.tabDictationVersion = '1.19.34'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -831,7 +832,7 @@
     const previous = group.pasted || ''
     const text = slice.text
     const valid = text.startsWith(previous)
-    const suffix = valid ? text.slice(previous.length) : ''
+    const suffix = valid ? quietVoice(text.slice(previous.length)) : ''
     const safe = !!suffix.trim() && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(suffix)
     if (debug?.paste) {
       debug.paste.hidden = !safe
@@ -2704,6 +2705,7 @@ SOFTWARE.
   function preview(slice,l,reply) {
     const g = slice.group
     const skip = unsentOffset(slice.text,l.consumed)
+    if(skip>=0 && !quietVoice(withoutPhrase(slice.text.slice(skip),l)))return stopLock(l,'已过滤重复短句，不发送')
     const explicit=withoutPhrase(reply.raw,l)!==reply.raw
     const marker=!reply.batch && l.ready?.[1]
     const separate=!!marker && withoutPhrase(marker.raw,l)===''
@@ -2712,6 +2714,9 @@ SOFTWARE.
       if(!text || text===reply.text)return stopLock(l,'发送口令未能安全移除，请检查草稿')
       reply={...reply,text}
     }
+    const cleaned=quietVoice(reply.text)
+    if (!cleaned || !quietVoice(withoutPhrase(reply.raw,l))) return stopLock(l,'已过滤重复短句，不发送')
+    if(cleaned!==reply.text)reply={...reply,text:cleaned}
     const matches = () => !slice.paused && inScope() && locked(slice,l) && g.expected === value(l.el) &&
       skip >= 0 && slice.text.startsWith(reply.raw,skip) && slice.text.startsWith(l.consumed)
     if (!matches() || (!l.el.isContentEditable && l.el.maxLength >= 0 && reply.text.length > l.el.maxLength))
@@ -2827,6 +2832,84 @@ SOFTWARE.
   }
 
   const ownedDrafts = new WeakMap()
+  var filterVoice
+  function quietVoice(text) {
+    if (!text || filterVoice===false) return text
+    // GENERATED SHORT FILTER
+    const filler=/^(?:yeah|yea|yep|uh|um|umm|hmm|mm|oh|ah|the|okay|ok|and|嗯+|唔+|呃+|啊+|哦+|えー|あの)$/u
+    const affirmative=/^(?:yes|yeah|yep|yea)$/u
+    const fragment=/^(?:maybe|no|[a-z]|[mh]+|我|你|他|她|它)$/u
+    const protectedWord=/^(?:no|yes|stop|help|send|over|cancel|otoji|好|是|不|对|對|停|发送|發送|完毕|完畢)$/u
+    function quietNotes(items){
+      const window=[]
+      let count=0,previous
+      function omit(p){
+        if(!p.omit){p.omit=true;count++}
+      }
+      const rows=items.map(item=>{
+        if(previous && (previous.session!==item.session || item.start-previous.start>15000))window.length=0
+        previous=item
+        return item.text.split(/(?<=[。！？.!?\n])(?=[^。！？.!?\n])/u).map(text=>{
+          const part={text}
+          const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
+          if(!key)return part
+          if(/^(?:yeah|uh|um|okay|the|嗯)(?:[\s,，]+(?:yeah|uh|um|okay|the|嗯)){3,}$/u.test(key)){
+            omit(part)
+            return part
+          }
+          part.key=key
+          part.filler=filler.test(key)
+          // A repeated affirmative interleaved with fillers is a common
+          // hallucination. Only extend a confirmed run over adjacent fragments.
+          part.short=part.filler || affirmative.test(key) || fragment.test(key)
+          if(part.short){
+            const run=[part]
+            for(let i=window.length-1;i>=0 && run.length<6 && window[i].short;i--)run.unshift(window[i])
+            if(run.filter(w=>affirmative.test(w.key)).length>=4 && run.some(w=>w.filler && !affirmative.test(w.key))){
+              for(const w of run)omit(w)
+              part.tail=8
+            }else if(window.at(-1)?.tail){
+              omit(part)
+              part.tail=window.at(-1).tail-1
+            }
+          }
+          window.push(part)
+          if(window.length>10)window.shift()
+          // Three fillers in a tight burst, or an alternating loop among
+          // otherwise sparse speech. Do not blacklist an isolated answer.
+          if(part.filler){
+            let hits=0,repeats=0
+            for(let i=window.length-1;i>=0;i--){
+              const w=window[i]
+              if(w.filler)hits++
+              if(w.key===key)repeats++
+              const span=window.length-i
+              if((repeats>=3 && hits*2>span) || (hits>=4 && repeats>=2 && hits*3>=2*span)){
+                for(let j=i;j<window.length;j++)if(window[j].filler)omit(window[j])
+              }
+            }
+          }
+          // Unknown short loops retain the first occurrence. Protect names,
+          // numbers, confirmations and whole sentences from fuzzy deletion.
+          if(!part.filler && !protectedWord.test(key) && /^(?:[a-z]{1,6}|[\p{Script=Han}]{1,2})$/u.test(key)){
+            const same=window.filter(w=>w.key===key)
+            if(same.length>=4 && window.indexOf(same.at(-4))>=window.length-7)
+              for(const w of same.slice(-3))omit(w)
+          }
+          return part
+        })
+      })
+      const texts=rows.map((parts,i)=>{
+        if(!parts.some(p=>p.omit))return items[i].text
+        const kept=parts.filter(p=>!p.omit).map(p=>p.text).join('')
+        return parts[0].omit ? kept.trimStart() : kept
+      })
+      return {texts,count}
+    }
+    // END SHORT FILTER
+    const result=quietNotes([{text}])
+    return result.count ? result.texts[0].trim() : text
+  }
   function rememberOwned(el,before,next) {
     const old=ownedDrafts.get(el)
     if (!next || (before && (old?.key!==session || old.page!==pageId || old.text!==before))) {
@@ -2852,7 +2935,12 @@ SOFTWARE.
     const corrected = !group.lock && group.slices.some(s => s.edits?.size)
     if (corrected) spoken = combine(group.slices.map(displayed))
     if (!spoken) return
-    const adapted = !group.lock && transformDraft(el,spoken)
+    const cleaned=quietVoice(spoken)
+    // Never change a manual edit. Only replace the owned insertion between
+    // the original prefix and suffix, retaining the raw ASR receipt offsets.
+    if (!cleaned && !group.voiceWritten) return acknowledge(group,transcript.length)
+    spoken=cleaned
+    const adapted = spoken && !group.lock && transformDraft(el,spoken)
     if (adapted && adapted !== spoken) {
       if (value(el) !== group.expected || !eligible(el,late,late) || group.dead || !samePage()) return
       spoken = adapted
@@ -2878,6 +2966,7 @@ SOFTWARE.
     const cursor = group.prefix.length + insert.length
     const data = insert + tail
     replaceDraft(group,next,data,cursor,accepted,late)
+    if (!group.dead && group.expected===next) group.voiceWritten=!!spoken
   }
 
   function transformDraft(el,text) {
@@ -3370,7 +3459,7 @@ SOFTWARE.
         target,start,text:pending?'待确认 · '+pending+' → '+end:'',pending:true
       })}))
     },
-    onDecision:publishDecision, onNames:()=>debug?.refreshCaption(),
+    quietVoice, onDecision:publishDecision, onNames:()=>debug?.refreshCaption(),
     session:()=>inputAllowed() ? session : '',owner:()=>micOwner,tabId,pageId:()=>pageId,active:()=>active,insert:routeDraft,
     sendButton:el=>inputAllowed() ? sendControl(el,true) : null,
     enableTransform:nonce=>{transform={nonce,key:session,page:pageId}},

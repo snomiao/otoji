@@ -6,6 +6,23 @@ const file='public/screen.js'
 const source=readFileSync(file,'utf8').split(marker)[0].trimEnd()
 const build=await Bun.build({entrypoints:['notes.js'],target:'browser',format:'iife',minify:true})
 if(!build.success)throw new AggregateError(build.logs)
+const replay = await Bun.build({entrypoints:['replay-entry.js'],target:'browser',format:'iife',minify:true})
+if(!replay.success)throw new AggregateError(replay.logs)
+const styles='public/screen.css'
+const cssMarker='/* GENERATED REPLAY STYLES */'
+const base=readFileSync(styles,'utf8').split(cssMarker)[0].trimEnd()
+writeFileSync(styles,base+'\n\n'+cssMarker+'\n'+readFileSync('public/replay.css','utf8').trim()+'\n')
 const licenses=['yjs','lib0'].map(name=>readFileSync('node_modules/'+name+'/LICENSE','utf8')).join('\n')
-const bundle=(await build.outputs[0].text()).trimEnd()
+const bundle=(await build.outputs[0].text()).trimEnd()+'\n;'+(await replay.outputs[0].text()).trimEnd()
 writeFileSync(file,source+'\n\n'+marker+' · run bun run build:notes to regenerate\n/*\n'+licenses+'*/\n;'+bundle+'\n')
+
+// The userscript runs in isolated worlds. Inline the same pure classifier
+// used by Yjs without importing the notebook, storage or DOM modules.
+const notes=readFileSync('notes.js','utf8')
+const rules=notes.slice(notes.indexOf('const filler='),notes.indexOf('export function mount('))
+  .trimEnd().replace('export function quietNotes','function quietNotes')
+if(!rules.includes('function quietNotes('))throw Error('Missing short fragment classifier')
+const client=readFileSync('client.user.js','utf8')
+const updated=client.replace(/    \/\/ GENERATED SHORT FILTER[\s\S]*?    \/\/ END SHORT FILTER/,()=>
+  ['    // GENERATED SHORT FILTER',...rules.split(/\r?\n/).map(line=>line?'    '+line:''),'    // END SHORT FILTER'].join('\n'))
+if(updated!==client)writeFileSync('client.user.js',updated)

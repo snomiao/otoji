@@ -45,7 +45,7 @@
     <label>完整 HTTPS 地址<input type="url" autocomplete="off" id="provider-url" spellcheck="false"></label>
     <label>模型名称<input type="text" autocomplete="off" id="provider-model" spellcheck="false" maxlength="128"></label>
     <label>API 密钥<input type="password" id="provider-key" autocomplete="new-password" maxlength="2048"></label>
-    <p>请只使用可信服务，可能产生费用。密钥仅留在本次页面内存中，关麦时清除。浏览器需要接口允许跨域请求。</p>
+    <p>浏览器直连你配置的 API，数据不经 otoji.org 转发。费用由所选 API 服务商按你的账户计收。请只使用可信服务。密钥仅留在本次页面内存中，关麦时清除。浏览器需要接口允许跨域请求。</p>
     <label class="switch"><input type="checkbox" id="provider-consent" autocomplete="off">我同意将上述数据发送给此服务</label>
     <p id="provider-error" role="alert"></p>
     <div><button type="button" id="provider-cancel">取消</button><button type="button" id="provider-apply">确认使用</button></div>
@@ -166,7 +166,7 @@
       <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
       <div class="pipeline" data-no-dictation data-no-reading>
         <div id="asr-picker" class="step" hidden>
-          <label title="关闭后仅显示音量，不识别或缓存语音"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
+          <label title="关闭后不识别语音。本地录音单独控制。"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
           <select id="asr-model" aria-label="语音识别模型" data-no-dictation aria-describedby="asr-note">
             <option value="auto">自动 · 优先 Qwen3-ASR</option>
             <option value="qwen">Qwen3-ASR 0.6B</option>
@@ -209,7 +209,7 @@
         </div>
         <div class="step" id="repeat-settings">
           <label><small>2c</small><input type="checkbox" id="notes-auto" checked autocomplete="off">短句过滤</label>
-          <button type="button" id="notes-filter" popovertarget="notes-options" aria-label="重复短句过滤设置">重复短句 · 仅笔记</button>
+          <button type="button" id="notes-filter" popovertarget="notes-options" aria-label="重复短句过滤设置">笔记与语音输入</button>
         </div>
         <div class="step guide connect-row" id="capabilities">
           <label for="capability-trigger"><small>3</small>收发能力</label>
@@ -330,6 +330,8 @@
       <div class="line">
         <div class="log-heading"><h2 id="log-title">笔记</h2><span id="log-count">0 句</span></div>
         <div class="note-actions">
+          <label class="replay-save" title="开麦期间持续保存在此浏览器，包括休眠时的声音。关麦留空，取消勾选可停止保存。"><input id="replay-save" type="checkbox" checked autocomplete="off">本地录音</label>
+          <button type="button" id="replay-open" aria-haspopup="dialog">回放</button>
           <button type="button" id="notes-mode" aria-pressed="false">详情</button>
           <button type="button" id="notes-copy">复制</button>
           <button type="button" id="log-clear" disabled>清空</button>
@@ -337,7 +339,7 @@
       </div>
       <div id="notes-options" popover class="model-menu" data-no-dictation data-no-reading>
         <strong>重复短句过滤</strong>
-        <p>自动省略连续重复的短句，只影响笔记，独立于润稿模型。单独的简短回答保留，原始听写可在本次「详情」中查看。</p>
+        <p>笔记和语音输入会省略密集重复的短句。保留单独的简短回答，指令按原话识别。原始听写见「详情」，已发送的消息不变。</p>
         <button type="button" id="notes-clean" disabled>清理旧笔记</button>
         <small>清理后可在笔记中按 Ctrl / ⌘ + Z 撤销。</small>
       </div>
@@ -544,7 +546,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.33</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.34</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

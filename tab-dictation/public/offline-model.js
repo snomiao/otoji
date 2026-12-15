@@ -1,13 +1,27 @@
 // Explicit download only. No microphone, session, or user data enters this worker.
-const base = 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
-const files = [['tokens.txt',315894,'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc'],
+const params=new URL(self.location.href).searchParams
+const qwen=params.get('model')==='qwen'
+const base=qwen ? 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
+  : 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
+const files=qwen ? [
+  ['decoder_weights.q4f16.data',344670208,'898d0c82aad4cae494a4241639c73f9c8e79486fea3b4bac918883397b8f0bcc'],
+  ['embed_scales.f32.bin',607744,'acce138a5f06f1233faa4a8a359903b3c303efc0ce37818ad8cf0f9be11fc9b3'],
+  ['embed_tokens.int8.bin',155582464,'9ec07c97a15cb9defb675656edeed0370bc3e7b2c478d1eefe6f948fc6516513'],
+  ['mel_filters.json',132427,'dcdaf139353616855b4f85e304c075f5f3442573d40637ae0f031db705626181'],
+  ['prompt_config.json',2578,'282e0cba43d48f0799c665e2687bea950cbb090bc1def85578d6cdf369c08970'],
+  ['tokenizer.json',11429377,'bd2a97b55c8f7f9c328c73ee9b9178771037e9f566dfca8e238a063d41cbac92'],
+  ['decoder.gqa-q4f16.onnx',802318,'f6c367fcc529fc0442c9ac5e28bc127c260c5da8ad001ec180552dd1c744e9b9'],
+  ['encoder.int4f16.onnx',111369250,'e232d09d20982c6d450d08dfd1182b968104927937e55b008d04447a9968d579']
+] : [['tokens.txt',315894,'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc'],
   ['model.int8.onnx',239233841,'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51']]
 async function prepare(){
-  const store=await caches.open('otoji-models-v1')
+  const store=await caches.open(qwen?'otoji-qwen3-asr-v1':'otoji-models-v1')
+  const total=files.reduce((n,file)=>n+file[1],0)
+  let complete=0
   for(const [name,size,hash] of files){
     const url=base+name
-    if(await store.match(url))continue
-    const mirror=new URL(self.location.href).searchParams.get('v')==='mirror'
+    if(await store.match(url)){complete+=size;continue}
+    const mirror=params.get('v')==='mirror'
     const response=mirror ? new Response(new ReadableStream({
       async pull(controller){
         try{
@@ -32,12 +46,13 @@ async function prepare(){
       pos+=value.length
       if(pos-last>2000000){
         last=pos
-        postMessage({percent:Math.floor(100*pos/size)})
+        postMessage({percent:Math.floor(100*(complete+pos)/total)})
       }
     }
     if(pos!==size)throw Error()
     const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
     if(Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('')!==hash)throw Error()
+    complete+=size
     await store.put(url,new Response(bytes,{headers:{'Content-Length':String(size)}}))
   }
 }

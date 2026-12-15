@@ -69,7 +69,7 @@ function diff(before,after,caret=after.length){
   return [a,b,after.slice(a,c)]
 }
 
-// Work only on the notebook projection. Keep source IDs even for empty
+// Shared with the input projection. Keep source IDs even for empty
 // passages so a later ASR correction or disabling filtering restores order.
 const filler=/^(?:yeah|yea|yep|uh|um|umm|hmm|mm|oh|ah|the|okay|ok|and|嗯+|唔+|呃+|啊+|哦+|えー|あの)$/u
 const affirmative=/^(?:yes|yeah|yep|yea)$/u
@@ -178,9 +178,11 @@ export function mount(history,listen,signal){
   let old=history.notePrefix||''
   let prior=quietNotes([{text:old}])
   let last=[]
+  try {history.quietNotes??=localStorage.getItem('otoji.shortFilter')!=='off'}catch{}
   enabled.checked=history.quietNotes!==false
   listen(enabled,'change',()=>{
     history.quietNotes=enabled.checked
+    try {localStorage.setItem('otoji.shortFilter',enabled.checked?'on':'off')}catch{}
     sync(last)
   })
   listen(clean,'click',()=>{
@@ -288,9 +290,9 @@ export function mount(history,listen,signal){
     }
     if(enabled.checked){
       const {texts,count}=quietNotes(items)
-      filter.textContent=count?'已过滤 '+count+' 处 · 仅笔记':'重复短句 · 仅笔记'
+      filter.textContent=count?'已过滤 '+count+' 处 · 笔记与输入':'笔记与语音输入'
       items.forEach((item,i)=>{item.text=texts[i]})
-    }else filter.textContent='已关闭 · 仅笔记'
+    }else filter.textContent='已关闭 · 笔记与输入'
     for(const item of items){
       if(!item.text)continue
       const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(item.text)

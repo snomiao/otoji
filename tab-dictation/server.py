@@ -43,6 +43,25 @@ WARM_FLOOR = (1024 * MIB, 1800 * MIB)
 RESOURCE_PERIOD = 2.0
 
 
+def resident_bytes():
+    """Current shared process RSS, never attributed to a single session."""
+    try:
+        if sys.platform == "win32":
+            import ctypes as c
+            class Counters(c.Structure):
+                _fields_ = [("cb", c.c_uint32), ("faults", c.c_uint32),
+                            ("peak", c.c_size_t), ("working", c.c_size_t),
+                            ("other", c.c_size_t * 6)]
+            info = Counters(cb=c.sizeof(Counters))
+            if c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1), c.byref(info), info.cb):
+                return info.working
+        elif sys.platform.startswith("linux"):
+            return int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    return None
+
+
 def resource_sample():
     """Return local available RAM, commit and cumulative (idle, total) CPU ticks."""
     if sys.platform == "win32":
@@ -114,6 +133,25 @@ class Resources:
 
 
 ORIGIN = f"http://{HOST}:{PORT}"
+BROWSER_RUNTIME = {
+    "/worker.js": "text/javascript",
+    "/speaker-worker.js": "text/javascript",
+    "/ort-wasm-simd-threaded.mjs": "text/javascript",
+    "/ort-wasm-simd-threaded.asyncify.mjs": "text/javascript",
+    "/ort-wasm-simd-threaded.wasm": "application/wasm",
+    "/qwen-runtime.bin": "application/octet-stream",
+}
+SHARED_WEIGHTS = {
+    "tokens.txt", "model.int8.onnx",
+    "decoder_weights.q4f16.data",
+    "embed_scales.f32.bin",
+    "embed_tokens.int8.bin",
+    "mel_filters.json",
+    "prompt_config.json",
+    "tokenizer.json",
+    "decoder.gqa-q4f16.onnx",
+    "encoder.int4f16.onnx",
+}
 PUBLIC = {
     "/": ("index.html", "text/html"),
     "/latency.js": ("latency.js", "text/javascript"),
@@ -156,7 +194,7 @@ SHARED_HEADERS = {
 def reply(status, body, content_type="application/json"):
     if not isinstance(body, bytes):
         body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-    headers = Headers({**SHARED_HEADERS, "Content-Type": content_type if content_type == "image/png" else content_type + "; charset=utf-8",
+    headers = Headers({**SHARED_HEADERS, "Content-Type": content_type if content_type in ("image/png", "application/wasm", "application/octet-stream") else content_type + "; charset=utf-8",
                        "Content-Length": str(len(body)), "Connection": "close"})
     return Response(status, {200: "OK", 400: "Bad Request", 403: "Forbidden",
                              404: "Not Found", 410: "Gone"}[status], headers, body)
@@ -673,8 +711,8 @@ class Hub:
             if path.startswith("/weights/"):
                 if not allowed("download"):
                     return reply(403, {"error": "download restricted"})
-                match = re.fullmatch(r"/weights/(tokens\.txt|model\.int8\.onnx)/([0-9]{1,4})", path)
-                if not match:
+                match = re.fullmatch(r"/weights/([a-z0-9_.-]+)/([0-9]{1,4})", path)
+                if not match or match[1] not in SHARED_WEIGHTS:
                     return reply(404, {"error": "unknown model file"})
                 # Never serve arbitrary paths, server checkpoints or private word lists.
                 file = ROOT / "models" / "share" / match[1]
@@ -700,6 +738,16 @@ class Hub:
                                                        "model=lite&speaker=1", "model=qwen&speaker=1"):
                 return reply(400, {"error": "unknown model"})
             return None
+        if path in BROWSER_RUNTIME:
+            asset = ROOT / ".run" / "offline" / path[1:]
+            if not asset.is_file():
+                return reply(404, {"error": "browser runtime not installed"})
+            response = reply(200, await asyncio.to_thread(asset.read_bytes), BROWSER_RUNTIME[path])
+            del response.headers["Content-Security-Policy"]
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; "
+                "worker-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'")
+            return response
         if path in PUBLIC:
             name, mime = PUBLIC[path]
             loader = name == "tab-dictation.dev.user.js"
@@ -858,8 +906,13 @@ class Hub:
                     logging.exception("Cannot prepare speech models")
                     await ws.send(json.dumps({"type": "model-error"}))
                     return
+            # Snapshot RSS at session start so minor fluctuations do not flood the status stream.
+            rss = resident_bytes()
             def resources():
-                return {**self.pressure(), "model": "qwen" if models.precise else "lite"}
+                result = {**self.pressure(), "model": "qwen" if models.precise else "lite"}
+                if rss:
+                    result["memoryBytes"] = rss
+                return result
 
             session = Session(models, resources, self.model_lock)
             session.speaker_required = speaker
