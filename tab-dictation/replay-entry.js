@@ -12,3 +12,7 @@ import './public/browser-polish.js'
 import './public/translation.js'
 
 import './public/second-pass.js'
+import './public/voice-rules.js'
+import './public/voice-private.js'
+import './public/voice-router.js'
+import './public/vad-compare.js'

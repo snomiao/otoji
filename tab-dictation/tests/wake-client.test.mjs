@@ -911,6 +911,25 @@ function streamingFixture(options={}){
 }
 
 const dotPath='/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
+test('routed block retracts an open composer; dictate bypasses commands, names and radio',async()=>{
+  const decisions=[]
+  const {first,preview,log,sent}=streamingFixture({wakeSend:true,onDecision:(_,i,v)=>decisions.push([i,v])})
+  let sends=0
+  first.ui.button={click(){sends++}}
+  first.el.value=''
+  await first.sync.manage('bind','小林',first.el)
+  await preview('小林，明天')
+  assert.equal(first.el.value,'明天')
+  const sentences=['','小林，马上立即发送','小音小音发送草稿立即执行','普通内容']
+  const flags={voiceFlags:['block','dictate','dictate',''],radioIndices:[1]}
+  log(sentences,flags)
+  log(sentences,flags)
+  await sleep(30)
+  assert.deepEqual(decisions,[[0,true],[1,false],[2,false],[3,false]])
+  assert.equal(first.el.value,'')
+  assert.equal(sends,0)
+  assert.doesNotMatch(sent.join(''),/小林|明天|草稿/)
+})
 test('leaving Dot in the same tab restores live named previews without remounting',async()=>{
   const {first,preview}=streamingFixture({initialPath:dotPath})
   first.location.pathname='/'

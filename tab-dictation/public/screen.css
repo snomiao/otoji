@@ -765,18 +765,35 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #second-model-trigger {grid-column:2}
 #second-options label {display:flex;justify-content:space-between;margin:8px 0;gap:5px}
 #second-options input {max-width:6em}
-#second-pass[data-busy] :is(#second-model-trigger,#second-model-menu [aria-selected=true])::before {
-  content:"";display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #b1d7c9;border-top-color:#197757;animation:otoji-spin .85s linear infinite;margin-right:6px;
-}
+.model-app-row .model-icon,.single-menu .model-icon,#translate-menu .model-icon,#capability-trigger .model-icon {display:inline-flex;width:15px;height:15px;vertical-align:-2px;margin-right:5px;color:#16754c}
 #second-options::backdrop,#translate-menu::backdrop {background:#102d2766}
 #translate-menu .translation-pair {display:flex;gap:6px;margin:10px 0}
 #translate-menu select {min-width:0;flex:1}
 #translate-menu button {padding:5px 12px}
 #translate-apply {margin-top:10px}
-.translation-spinner:not([hidden]) {display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #b1d7c9;border-top-color:#197757;animation:otoji-spin .85s linear infinite}
+.translation-spinner:not(.model-icon):not([hidden]) {display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #b1d7c9;border-top-color:#197757;animation:otoji-spin .85s linear infinite}
 #translation-pane:not([hidden]) {border-top:1px solid #c5d7ce;overflow:auto;flex:1 1 0;min-height:44px;padding:6px 2px;color:#13563e;font:15px/1.55 system-ui;white-space:pre-wrap;overflow-wrap:anywhere}
 #translation-copy {float:right;margin-left:8px;font-size:12px}
 .log-panel.details #translation-pane {display:none}
+
+#routing-settings :is(button,input,select) {font:inherit;max-width:100%;min-width:0}
+#routing-settings [hidden],#routing-live[hidden],#routing-live button[hidden] {display:none!important}
+#routing-live {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#routing-live button,#routing-settings button {padding:3px 7px}
+#routing-hold {touch-action:none;user-select:none}
+#routing-hold[aria-pressed=true] {background:#176546;color:white}
+#routing-extras {display:flex;flex-wrap:wrap;gap:10px;font-size:12px}
+#routing-catalog {margin:8px 0}
+#routing-count {cursor:pointer;font-weight:600;margin-bottom:6px}
+#routing-settings #routing-seconds {width:5em}
+#routing-settings #routing-search {width:min(225px,45%);margin:4px 0}
+#routing-rows {max-height:36vh;overflow:auto;overscroll-behavior:contain}
+#routing-rows .route-rule {display:grid;grid-template-columns:18px minmax(50px,1fr) minmax(70px,95px) 56px 27px;align-items:center;gap:4px;margin:4px 0;font-size:12px}
+#routing-rows .route-rule :is(input,select,button) {min-width:0;padding:4px;box-sizing:border-box}
+#routing-rows .route-rule :is(input:not([type=checkbox]),select) {width:100%}
+#vad-compare table {width:100%;font-size:12px;font-variant-numeric:tabular-nums;text-align:left}
+#vad-compare :is(th,td){text-align:left;padding:3px 2px}
+#vad-compare .line{margin-top:8px;flex-wrap:wrap;gap:6px}
 
 /* GENERATED REPLAY STYLES */
 #replay-dialog {

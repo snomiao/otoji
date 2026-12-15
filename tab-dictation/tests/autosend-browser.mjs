@@ -120,7 +120,21 @@ try {
     })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,holdPolish:!!f.hold,level:f.level??4,autoSend:!!f.mode&&!f.phrase})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,holdPolish:!!f.hold,level:f.level??4,autoSend:!!f.mode&&!f.phrase,
+        voicePTT:f.ptt,voiceRoute:f.route,voiceRouting:!!f.route})}))
+    f.holds=[]
+    hub.addEventListener('tab-dictation:route-ptt',e=>f.holds.push(JSON.parse(e.detail)))
+    f.routed=()=>{
+      const h=f.lastFocus
+      f.mockFocus=h['X-TD-Target']
+      f.text='Ignored. Dictate approved.'
+      f.version=2
+      const detail=JSON.stringify({sentences:['','approved.'],finalized:2,
+        voiceFlags:['block','dictate'],voiceOriginal:['','Dictate approved.'],voiceLength:f.text.length,
+        target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],start:+h['X-TD-Start'],version:2,
+        origin:h['X-TD-Origin'],field:'textarea'})
+      hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
+    }
     f.nameAll=()=>{f.automatic=true;advertise()}
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
@@ -689,6 +703,27 @@ try {
   await wait(()=>window.fixture.sent.length===6)
   assert.equal((await sent()).at(-1),'Just a sentence.')
   await field.blur()
+  await page.evaluate(()=>{
+    const f=window.fixture
+    f.fresh(); f.sent.pop(); f.lastFocus=null; f.ptt='F8'; f.route='Paused'; f.setting('local')
+    window.dispatchEvent(new KeyboardEvent('keydown',{code:'F8'}))
+  })
+  await page.keyboard.down('F8')
+  await wait(()=>window.fixture.holds.length>=2)
+  await page.keyboard.up('F8')
+  await wait(()=>window.fixture.holds.at(-1)?.held===false)
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  await wait(()=>window.fixture.rootFor('#td-pill')?.querySelector('#td-pill')?.textContent.includes('Paused'))
+  const holds=await page.evaluate(()=>window.fixture.holds)
+  assert.ok(holds.every(h=>h.tab===holds[0].tab && Object.keys(h).length===2))
+  await page.keyboard.press('F8')
+  await page.evaluate(()=>window.fixture.routed())
+  await wait(()=>window.fixture.sent.length===6)
+  assert.equal((await sent()).at(-1),'approved.')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.holds),holds)
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.route='';window.fixture.ptt=''})
   await page.evaluate(()=>{const f=window.fixture;f.sent.pop();f.mockFocus=null;f.focusSend=false;f.lastFocus=null;f.setting('')})
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
