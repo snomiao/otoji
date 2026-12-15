@@ -1885,7 +1885,7 @@ test('lost JR socket switches to cached ASR without recapturing, replaying sent 
   h.emit('stop')
 })
 test('offline uses connected Metal first then cached browser ASR if the local connector disappears',async()=>{
-  const locations={nativeKnown:new Set(['browser-native-qwen']),apiOnly:()=>false,config:()=>null,refresh(){},active(){}}
+  const locations={nativeKnown:new Set(['browser-native-qwen']),allowed:()=>['lite','browser-native-qwen'],apiOnly:()=>false,config:()=>null,refresh(){},active(){}}
   const h=fixture({privateBrowser:true,locations})
   h.document.documentElement.dataset.tabDictationBrowser='1'
   h.cached={lite:{downloaded:true}}
@@ -1955,5 +1955,21 @@ test('continuous writes without JR status trigger local handoff, isolated pauses
   assert.equal(h.requestedModel,'lite')
   h.sockets[1].message('ready')
   assert.deepEqual(packets(h.sockets[1]),[8])
+  h.emit('stop')
+})
+
+test('default backup prefers lightweight Metal and escalates on local decode failure',async()=>{
+  const locations={nativeKnown:new Set(['browser-native','browser-native-qwen']),apiOnly:()=>false,config:()=>null,refresh(){},active(){}}
+  const h=fixture({privateBrowser:true,locations})
+  await h.start()
+  h.sockets[0].close()
+  await flush()
+  assert.equal(h.requestedModel,'native')
+  h.sockets[1].message('ready')
+  h.sockets[1].onerror()
+  await flush()
+  assert.equal(h.requestedModel,'native-qwen')
+  assert.equal(h.sockets[2].url,undefined)
+  assert.equal(h.requests.length,1)
   h.emit('stop')
 })

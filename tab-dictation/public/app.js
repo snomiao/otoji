@@ -2980,8 +2980,9 @@
           try{cached=await runtime.modelStatus?.()||{}}catch{}
           const known=locations?.nativeKnown
           const preferred=locations?.allowed?.('asr') || []
-          const modes=['browser-native-qwen','browser-native','browser-qwen','browser-lite',
-            'browser-whisper-base','browser-whisper-tiny',whisperGPU].filter(mode=>{
+          // Within a preference tier, try smaller local decoders first.
+          const modes=['browser-native','browser-whisper-tiny','browser-whisper-base','browser-lite',
+            'browser-native-qwen','browser-qwen',whisperGPU].filter(mode=>{
               if(mode===s.choice || s.unavailable?.has(mode))return false
               if(isMetal(mode))return !!known?.has(mode)
               if(!cached[decoderMode(mode)]?.downloaded)return false
