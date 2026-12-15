@@ -165,6 +165,7 @@ function bench() {
       running--
       return options.results[paths.indexOf(path)]
     }})
+  window.otojiDemoAudio=async()=>Array.from({length:options.results[0].clipCount||1},()=>({label:'demo',reference:options.results[0].text,pcm:new Int16Array(9600).fill(900)}))
   const panel=root.children[1]
   const controls=panel.children.find(n=>n.tag==='div')
   const [start,finish,cancel]=controls.children
@@ -189,23 +190,26 @@ test('benchmark requires fresh consent, serializes isolated PCM, excludes unchec
   const h=bench()
   h.block(true)
   await h.start.onclick()
-  h.block(false)
-  await h.start.onclick()
   assert.equal(h.streams(),0)
+  h.block(false)
+  h.paths[0].enabled=false
   h.consent()
   h.paths[1].label='other host'
   await h.start.onclick()
   assert.equal(h.streams(),0)
+  h.paths[0].enabled=true
   h.consent()
   await h.record()
   assert.deepEqual(h.calls.map(c=>c.path.id),['local','server'])
   assert.notEqual(h.calls[0].pcm,h.calls[1].pcm)
   assert.ok(h.calls.every(c=>c.pcm.every(n=>n===0)))
-  assert.match(h.root.text,/100% 900 ms RSS 10 MiB/)
+  assert.match(h.root.text,/100% 900 ms .*0.67×.*延迟 900 ms.*RSS 10 MiB/)
   assert.doesNotMatch(h.root.text,/未选择/)
-  assert.equal(h.api.best(h.paths.map(p=>p.id)),'local')
-  await h.start.onclick()
-  assert.equal(h.streams(),1)
+  assert.equal(h.api.best(h.paths.map(p=>p.id)),undefined)
+  assert.equal(h.api.best(h.paths.map(p=>p.id),true),'local')
+  await h.record()
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local','server','local'])
+  assert.equal(h.streams(),2)
   assert.equal(h.api.busy(),false)
 })
 
@@ -214,7 +218,7 @@ test('quality ties rank real speed then comparable memory; device, noise, worklo
   h.results[1].text=h.results[0].text
   h.consent()
   await h.record()
-  const best=()=>h.api.best(['local','server'])
+  const best=()=>h.api.best(['local','server'],true)
   assert.equal(best(),'server')
   h.paths[1].enabled=false
   assert.equal(best(),'local')
@@ -253,7 +257,7 @@ test('equivalent time, reference numbers and amounts match without losing real e
   await h.record()
   assert.match(h.root.text,/100% 900 ms/)
   assert.match(h.root.text,/原始/)
-  assert.equal(h.api.best(['local','server']),'local')
+  assert.equal(h.api.best(['local','server'],true),'local')
 })
 
 test('speed is route-specific and keeps 30 real-time ratios until expiration',()=>{
@@ -269,4 +273,34 @@ test('speed is route-specific and keeps 30 real-time ratios until expiration',()
   at(31*86400000)
   assert.equal(api.speed('lite'),null)
   controller.abort()
+})
+
+test('demo consent is optional for local paths and tied to the destination',async()=>{
+  const h=bench()
+  const panel=h.root.children[1]
+  const button=panel.find('section').children.find(n=>n.textContent==='测试样音')
+  const checkbox=panel.children.filter(n=>n.tag==='label').at(-1).find('input')
+  assert.ok(button && checkbox)
+  await button.onclick({isTrusted:true})
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local'])
+  checkbox.checked=true
+  checkbox.onchange({isTrusted:true})
+  h.paths[1].label='changed'
+  await button.onclick({isTrusted:true})
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local','local'])
+  checkbox.checked=true
+  checkbox.onchange({isTrusted:true})
+  await button.onclick({isTrusted:true})
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local','local','local','server'])
+})
+
+test('multi-clip tests separate latency from total time and qualify for routing',async()=>{
+  const h=bench()
+  h.results[0].clipCount=2
+  h.paths[1].enabled=false
+  h.results[0].latencyMs=130
+  const button=h.root.children[1].find('section').children.find(n=>n.textContent==='测试样音')
+  await button.onclick({isTrusted:true})
+  assert.match(h.root.text,/0.67× · 延迟 130 ms.*2 段/)
+  assert.equal(h.api.best(['local']),'local')
 })

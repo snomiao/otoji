@@ -201,8 +201,8 @@
     async function saveResults(id){
       const key=await digest(id)
       if(!key || closed)return
-      const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})=>
-        ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})
+      const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})=>
+        ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})
       const row={key,at:Date.now(),rates:rates.get(id)?.map(({rate,at,source,workload})=>({rate,at,source,workload})),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
       try{localStorage.setItem(resultKey,JSON.stringify([row,...readCache().filter(r=>r.key!==key)].slice(0,48)))}catch{}
     }
@@ -232,6 +232,7 @@
     const matrix=()=>paths().filter(enabled)
     const eligible=()=>matrix().filter(p=>p.safe!==false)
     const key=list=>JSON.stringify(list.filter(remote).map(p=>[p.id,p.label]))
+    const ratio=(audio,elapsed)=>elapsed>0 && audio>0?(audio/elapsed).toFixed(2)+'×':'—'
     function add(parent,tag,text='') {
       const node = document.createElement(tag)
       node.textContent = text
@@ -475,7 +476,8 @@
     if (benchmark) {
       hint=add(panel,'p')
       prompt=add(panel,'strong',reference)
-      add(panel,'small','不同设备并行，同一设备依次测试。可能下载模型。')
+      add(panel,'small','不同设备并行，同一设备依次测试。可能下载模型。建议选多段真人样音，单段结果仅供参考。')
+      add(panel,'small','速度＝音频时长 ÷ 含准备的总耗时，1× 为实时。延迟为模型就绪后提交音频到返回结果的中位数。页面 JS 堆不含完整 WASM 和显存，服务进程为共享占用。')
       const label=add(panel,'label')
       label.style.display='block'
       consent=add(label,'input')
@@ -546,14 +548,14 @@
     } else add(panel,'p','用同一句话逐条实测。只统计成功写入，润稿路径等待润稿完成。')
     const table = add(modal ? add(panel,'div') : panel,'table')
     const header = add(add(table,'thead'),'tr')
-    for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','识别耗时','内存','状态']:['操作'])]) add(header,'th',label)
+    for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','速度与延迟','内存范围','状态']:['操作'])]) add(header,'th',label)
     const body = add(table,'tbody')
     add(panel,'small','写入耗时取最近 31 次成功输出的中位数，含已启用的润稿，缺少写入事件时使用回执。只保留当前页最近一小时、环境相近的测量。')
     if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。测试指标仅缓存在本机，保留 30 天。超过 1 小时或环境明显变化后需重测。')
     function live(map,id,context) {
       return (map.get(id)||[]).filter(s=>fresh(s,context))
     }
-    function best(ids) {
+    function best(ids,preview=false) {
       if (closed) return
       const context=env()
       const candidates=eligible().filter(p=>ids.includes(p.id) && !failures.has(p.id))
@@ -561,13 +563,14 @@
       const scores=candidates.map(p=>{
         const values=live(samples,p.id,context)
         const tests=live(trials,p.id,context)
-        return {id:p.id,sample:tests.at(-1)?.sample,delay:values.length?median(values.map(v=>v.delay)):undefined,
+        return {id:p.id,covered:tests.some(t=>t.clipCount>=2),sample:tests.at(-1)?.sample,delay:values.length?median(values.map(v=>v.delay)):undefined,
           quality:tests.length?median(tests.map(t=>t.quality)):undefined,
           speed:tests.length?median(tests.map(t=>t.speed)):undefined,memory:tests.at(-1)?.memory,
           kind:tests.at(-1)?.kind}
       })
       if (scores.every(s=>s.quality!==undefined && s.sample===scores[0].sample)) {
-        const compareMemory=scores.every(s=>s.memory && s.kind===scores[0].kind)
+        if(!preview && !scores.every(s=>s.covered || s.delay!==undefined))return
+        const compareMemory=scores.every(s=>s.memory && s.kind!=='页面 JS 堆' && s.kind===scores[0].kind)
         const useWrites=scores.every(s=>s.delay!==undefined)
         scores.sort((a,b)=>b.quality-a.quality || (useWrites?a.delay-b.delay:a.speed-b.speed) ||
           (compareMemory?a.memory-b.memory:0))
@@ -591,14 +594,16 @@
     }
     async function testAll(demo=false) {
       if (closed || run || !canBenchmark()) return
-      const list=eligible()
-      const approved=key(list)
-      if (list.some(remote) && (demo ? !demoConsent.checked || demoKey!==approved : !consent.checked || consentKey!==approved)) {
-        message=demo?'请先确认样音发送范围。':'请先确认录音发送范围。'
+      const available=eligible()
+      const approved=key(available)
+      const authorized=demo ? demoConsent.checked && demoKey===approved : consent.checked && consentKey===approved
+      const list=available.filter(p=>!remote(p)||authorized)
+      const skipped=available.length-list.length
+      if (!list.length) {
+        message=skipped?'请授权远端测试，或启用本地模型。':'没有可测试的模型。'
         refresh()
         return
       }
-      if (!list.length) return
       interrupt()
       const controller=run=new AbortController()
       consent.checked=false
@@ -641,7 +646,7 @@
         const check=p=>{
           controller.signal.throwIfAborted()
           const allowed=eligible()
-          if (!canBenchmark() || !allowed.some(item=>item.id===p.id) || key(allowed)!==approved) {
+          if (!canBenchmark() || !allowed.some(item=>item.id===p.id && remote(item)===remote(p)) || (remote(p) && key(allowed)!==approved)) {
             changed=true
             controller.abort()
             controller.signal.throwIfAborted()
@@ -668,8 +673,10 @@
                 const raw=accuracy(result.text,clip.reference)
                 const quality=accuracy(numbers(result.text.slice(0,512)),numbers(clip.reference))
                 const delta=quality===raw?'':'（原始 '+Math.round(raw*100)+'%）'
-                scores.push({audioMs:clip.pcm.length/16,quality,raw,speed,memory,kind})
-                add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'%'+delta+' · '+ms(speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
+                const latencyMs=Number.isFinite(result.latencyMs)&&result.latencyMs>0?result.latencyMs:speed
+                const audioMs=clip.pcm.length/16
+                scores.push({audioMs,latencyMs,quality,raw,speed,memory,kind})
+                add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'%'+delta+' · 音频 '+ms(audioMs)+' · 总耗时 '+ms(speed)+' · 延迟 '+ms(latencyMs)+' · '+ratio(audioMs,speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
               } catch {
                 controller.signal.throwIfAborted()
                 add(report,'p',p.label+' · '+clip.label+' · 测试失败')
@@ -685,10 +692,13 @@
             const sample=demo?source.value:'mic'
             const values=(trials.get(p.id)||[]).filter(v=>v.sample===sample)
             const peak=scores.reduce((a,b)=>(a.memory||0)>(b.memory||0)?a:b)
-            values.push({...env(),at:Date.now(),sample,basis,raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
+            const audioMs=scores.reduce((n,r)=>n+r.audioMs,0)
+            const elapsedMs=scores.reduce((n,r)=>n+r.speed,0)
+            values.push({...env(),at:Date.now(),sample,basis,clipCount:scores.length,audioMs,elapsedMs,latencyMs:median(scores.map(r=>r.latencyMs)),raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
               speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
-            recordRate(p.id,scores.reduce((n,r)=>n+r.audioMs,0),scores.reduce((n,r)=>n+r.speed,0),'test')
+            if(elapsedMs>0)recordRate(p.id,audioMs,elapsedMs,'test')
+            else saveResults(p.id)
             failures.delete(p.id)
             completed++
             refresh()
@@ -698,7 +708,7 @@
         if(changed){message='配置已改变，测试已停止。';return}
         controller.signal.throwIfAborted()
         if(settled.some(r=>r.status==='rejected'))throw Error()
-        message='已完成 '+completed+' / '+list.length+' 条路径。'
+        message='已完成 '+completed+' / '+list.length+' 条路径。'+(skipped?'未授权，跳过 '+skipped+' 条远端路径。':'')
       } catch {
         message=controller.signal.aborted?'已取消测试。':demo?'样音测试无法完成。':'无法录音，请检查麦克风权限。'
       } finally {
@@ -724,9 +734,10 @@
         demoConsent.disabled=!!run
         demoConsent.hidden=demoDest.hidden=!remotePaths.length
         hint.textContent='请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读和外放的试听内容都可能被写入或发送，建议戴耳机。':'测试录音不存档，不写入聊天框。')
+        const optional=available.length>remotePaths.length?'不勾选只测本地。':''
         const hosts=remotePaths.map(p=>p.label).join('、')
-        destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'
-        demoDest.textContent='同意将所选样音（'+(sizes[source.value]||1)+' 段）发给 '+hosts+'，可能收费。'
+        destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'+optional
+        demoDest.textContent='同意将所选样音（'+(sizes[source.value]||1)+' 段）发给 '+hosts+'，可能收费。'+optional
         start.hidden=!!run
         start.disabled=!canBenchmark() || !available.length
         finish.hidden=!finishCapture
@@ -738,6 +749,7 @@
       const ids=list.map(p=>p.id)
       const route=recommend(ids)
       const winner=enabledSmart()?route:(benchmark?best(ids):undefined)
+      const provisional=benchmark && !winner && !enabledSmart()?best(ids,true):undefined
       if(smart){
         const state=JSON.stringify(ids)
         if(snapshot!==state){if(snapshot && enabledSmart())schedule(12000);snapshot=state;interrupt();status=''}
@@ -759,11 +771,18 @@
           const last=records.at(-1)
           const score=add(tr,'td',last ? Math.round(100*median(records.map(r=>r.quality)))+'%' : '—')
           if(last)score.title=last.basis+' · 原始字准确率 '+Math.round(100*median(records.map(r=>r.raw)))+'%'
-          add(tr,'td',last ? ms(median(records.map(r=>r.speed))) : '—')
-          add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
+          const duration=add(tr,'td',last ? ms(last.speed) : '—')
+          if(last?.audioMs>0 && last?.elapsedMs>0 && Number.isFinite(last.latencyMs)){
+            const detail=add(duration,'small',ratio(last.audioMs,last.elapsedMs)+' · 延迟 '+ms(last.latencyMs))
+            detail.style.display='block'
+            add(duration,'small',last.clipCount+' 段 · '+ms(last.audioMs)+' 音频').style.display='block'
+            duration.title='上次测试每段中位耗时 · 总耗时 '+ms(last.elapsedMs)
+          }
+          const memoryCell=add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
+          if(last?.kind==='页面 JS 堆' && last.memory)add(memoryCell,'small','仅页面堆 · 不含显存').style.display='block'
           const estimate=enabledSmart()?posterior(historyFor(path).filter(v=>fresh(v,context))):null
-          const state=add(tr,'td',path.safe===false?'暂不可用':failures.has(path.id)?'测试失败':
-            last && !recent.length?'历史 · 需重测':path.id===winner?'推荐':last?'已测试':'待测试')
+          const state=add(tr,'td',path.safe===false?(path.unavailableReason||'暂不可用'):failures.has(path.id)?'测试失败':
+            last && !recent.length?'历史 · 需重测':path.id===winner?'推荐':path.id===provisional?'单段领先':last?'已测试':'待测试')
           if(last){
             const time=add(state,'small',new Intl.DateTimeFormat(undefined,{dateStyle:'short',timeStyle:'short'}).format(last.at))
             time.style.display='block'
