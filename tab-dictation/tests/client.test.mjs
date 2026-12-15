@@ -54,3 +54,40 @@ for (const rate of [16000, 44100, 48000, 96000]) {
     })
   })
 }
+
+test('a named preview records its own focused caret move instead of cancelling speech', () => {
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const start=src.indexOf('  const previews=new WeakMap()')
+  const end=src.indexOf('\n  panelSession =',start)
+  class Textarea {
+    get value(){return this.text || ''}
+    set value(value){this.text=value;this.selectionStart=this.selectionEnd=value.length}
+    dispatchEvent(){return true}
+  }
+  const el=Object.assign(new Textarea(),{tagName:'TEXTAREA',maxLength:-1,selectionStart:0,selectionEnd:0})
+  const group={el,expected:'',points:[0,0]}
+  const context={active:{group},HTMLTextAreaElement:Textarea,InputEvent:class{},
+    namedEligible:()=>true,routeKey:()=>'key',samePage:()=>true,terminalScreen:()=>false,
+    value:el=>el.value,selection:el=>[el.selectionStart,el.selectionEnd],
+    slackEditor:()=>false,space:()=>'',rendering:false,pageId:'page'}
+  const preview=runInNewContext(src.slice(start,end)+'\npreviewDraft',context)
+  assert.equal(preview(el,'token','语音测试',false),true)
+  assert.equal(group.expected,'语音测试')
+  assert.deepEqual(group.points,[4,4])
+})
+
+test('closing the typed surface during disposal leaves route snapshotting to the wake client', () => {
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const start=src.indexOf('  function closeTyped()')
+  const end=src.indexOf('\n  if(local){',start)
+  let repairs=0
+  const signal={aborted:true}
+  const ctx={hot:{signal},clearTimeout(){},typedTimer:0,typedOwner:'',
+    syncWake(){repairs++}}
+  const close=runInNewContext(src.slice(start,end)+'\ncloseTyped',ctx)
+  close()
+  assert.equal(repairs,0)
+  signal.aborted=false
+  close()
+  assert.equal(repairs,1)
+})

@@ -3485,7 +3485,9 @@ SOFTWARE.
     clearTimeout(typedTimer)
     if(typedOwner && GM_getValue(TYPED,null)?.key===typedOwner)GM_deleteValue(TYPED)
     typedOwner=''
-    syncWake?.()
+    // The wake client snapshots its live routes during its own disposal.
+    // Closing this optional surface must not erase them first.
+    if(!hot?.signal.aborted)syncWake?.()
   }
   if(local){
     const control=name=>document.getElementById(name)
@@ -3571,9 +3573,14 @@ SOFTWARE.
           Object.getOwnPropertyDescriptor(proto,'value').set.call(el,next)
         }
         draft.expected=next
-        if(active?.group.el===el)active.group.expected=next
+        const group=active?.group.el===el ? active.group : null
+        if(group)group.expected=next
         el.dispatchEvent(new InputEvent('input',props))
         if(!valid())return false
+        // A native setter may move the focused cursor. Capture its owned
+        // selection so the delayed selectionchange isn't mistaken for an
+        // edit that cancels the still-streaming spoken command.
+        if(group && active?.group===group)group.points=selection(el)
       }
       if(!final)previews.set(el,draft)
       else if(text){
