@@ -149,7 +149,7 @@
     })
   }
   function mount({root,signal,idle,adopt,canProbe=()=>true,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
-    const samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
+    const rates=new Map(), samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
     let armed, message='', closed=false, run, finishCapture, consentKey='', lastMic='', lastNoise
     // The route may contain a private endpoint. Keep only a digest and numeric metrics.
     const resultKey='otoji.asrResults.v1', cacheKeys=new Map(), restored=new Set()
@@ -180,12 +180,30 @@
       }
       return micTags.get(id)
     }
+    function recordRate(id,audioMs,elapsedMs,source){
+      const rate=audioMs/elapsedMs
+      if(!(audioMs>0 && elapsedMs>0 && rate>0 && Number.isFinite(rate)))return
+      const {workload}=env()
+      const point={at:Date.now(),rate,source,workload}
+      rates.set(id,[...(rates.get(id)||[]),point].slice(-30))
+      saveResults(id)
+    }
+    function speed(mode){
+      const route=paths().find(p=>p.mode===mode)
+      const points=rates.get(route?.id)?.filter(p=>Date.now()-p.at<30*86400000)
+      const latest=points?.at(-1)
+      return latest?{...latest,points,stale:!fresh(latest,env())}:null
+    }
+    function usage(mode,audioMs,elapsedMs){
+      const route=paths().find(p=>p.mode===mode)
+      if(route)recordRate(route.id,audioMs,elapsedMs,'usage')
+    }
     async function saveResults(id){
       const key=await digest(id)
       if(!key || closed)return
       const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})=>
         ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})
-      const row={key,at:Date.now(),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
+      const row={key,at:Date.now(),rates:rates.get(id)?.map(({rate,at,source,workload})=>({rate,at,source,workload})),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
       try{localStorage.setItem(resultKey,JSON.stringify([row,...readCache().filter(r=>r.key!==key)].slice(0,48)))}catch{}
     }
     async function restoreResults(id){
@@ -201,6 +219,7 @@
         const rows=values.slice(-limit).filter(v=>v && valid(v.at) && v.at<=Date.now() && check(v))
         if(rows.length)map.set(id,rows)
       }
+      load(rates,row.rates,30,v=>valid(v.rate)&&v.rate>0&&['test','usage','probe'].includes(v.source))
       load(trials,row.tests,5,v=>valid(v.speed)&&valid(v.raw)&&v.raw<=1&&valid(v.quality)&&v.quality<=1 &&
         typeof v.sample==='string'&&typeof v.basis==='string'&&(!v.memory||valid(v.memory)&&typeof v.kind==='string'))
       load(samples,row.writes,31,v=>valid(v.total)&&valid(v.delay)&&v.total>=v.delay)
@@ -343,7 +362,8 @@
               if(!valid() || signal.aborted)return
               if(typeof result?.text!=='string' || !Number.isFinite(result.elapsedMs))throw Error()
               const quality=accuracy(numbers(result.text.slice(0,512)),numbers(sample.reference))
-              observe(path,result.elapsedMs,quality,pcm.length/16000)
+              observe(path,result.elapsedMs,quality,sample.pcm.length/16000)
+              recordRate(path.id,sample.pcm.length/16,result.elapsedMs,'probe')
               ok++
               if(worker && quality>=.6 && valid()){
                 const rows=estimates(list)
@@ -648,7 +668,7 @@
                 const raw=accuracy(result.text,clip.reference)
                 const quality=accuracy(numbers(result.text.slice(0,512)),numbers(clip.reference))
                 const delta=quality===raw?'':'（原始 '+Math.round(raw*100)+'%）'
-                scores.push({quality,raw,speed,memory,kind})
+                scores.push({audioMs:clip.pcm.length/16,quality,raw,speed,memory,kind})
                 add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'%'+delta+' · '+ms(speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
               } catch {
                 controller.signal.throwIfAborted()
@@ -668,7 +688,7 @@
             values.push({...env(),at:Date.now(),sample,basis,raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
               speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
-            saveResults(p.id)
+            recordRate(p.id,scores.reduce((n,r)=>n+r.audioMs,0),scores.reduce((n,r)=>n+r.speed,0),'test')
             failures.delete(p.id)
             completed++
             refresh()
@@ -691,7 +711,7 @@
       if (closed) return
       toggle.disabled=!!run
       const active=current(), context=env(), list=matrix()
-      if(benchmark)for(const path of list)restoreResults(path.id)
+      if(benchmark)for(const path of paths())restoreResults(path.id)
       if (benchmark) {
         const available=list.filter(p=>p.safe!==false)
         const remotePaths=available.filter(remote)
@@ -866,7 +886,7 @@
     if (signal?.aborted) dispose()
     else signal?.addEventListener('abort',dispose,{once:true})
     refresh()
-    return {log,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
+    return {log,speed,usage,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
   }
   window.TabDictationLatency = {mount}
 })()

@@ -16,7 +16,7 @@ function setup() {
   const root = new Node('div'), document = new EventTarget(), window = {}
   document.createElement = tag=>new Node(tag)
   let now = 10000, active = 0
-  const paths = [{id:'a',label:'A',polish:false},{id:'b',label:'B',polish:true}]
+  const paths = [{id:'a',mode:'lite',label:'A',polish:false},{id:'b',label:'B',polish:true}]
   const controller = new AbortController(), choices = []
   runInNewContext(source,{window,document,Date:{now:()=>now}})
   const api = window.TabDictationLatency.mount({root,signal:controller.signal,
@@ -254,4 +254,19 @@ test('equivalent time, reference numbers and amounts match without losing real e
   assert.match(h.root.text,/100% 900 ms/)
   assert.match(h.root.text,/原始/)
   assert.equal(h.api.best(['local','server']),'local')
+})
+
+test('speed is route-specific and keeps 30 real-time ratios until expiration',()=>{
+  const {api,at,controller}=setup()
+  for(let i=1;i<=32;i++)api.usage('lite',i*100,1000)
+  api.usage('lite',80,0)
+  assert.equal(api.speed('lite').points.length,30)
+  assert.equal(api.speed('lite').rate,3.2)
+  assert.equal(api.speed('lite').stale,false)
+  assert.equal(api.speed('qwen'),null)
+  at(3700000)
+  assert.equal(api.speed('lite').stale,true)
+  at(31*86400000)
+  assert.equal(api.speed('lite'),null)
+  controller.abort()
 })

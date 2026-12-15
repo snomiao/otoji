@@ -367,6 +367,10 @@
       }
       const packet={type:'decode',id:++this.id,samples,final}
       if(!this.remote && job.names?.length)packet.names=job.names
+      if(final){
+        job.decodeAt=globalThis.performance?.now()
+        job.audioMs=samples.length/16
+      }
       this.worker.postMessage(packet,[samples.buffer])
     }
 
@@ -389,19 +393,21 @@
     result({ id, text }) {
       const job = this.busy
       if (!job || id !== this.id || job.decoded) return
+      job.elapsedMs=globalThis.performance?.now()-job.decodeAt
       job.decoded = true
       if (job.allowed !== false) job.text = text
       if (!this.speaker || job.allowed !== undefined) this.complete()
     }
 
     complete() {
-      const { target, index, words, final, rolling, speech, text, allowed } = this.busy
+      const { target, index, words, final, rolling, speech, text, allowed, audioMs, elapsedMs } = this.busy
       this.busy = null
       target.jobs--
       // Drain both workers before advancing so even rapid failures cannot
       // build up unbounded decodes. Rejections must not repeat an earlier log.
       if (this.speaker && !allowed) return this.next()
       if ((text || final) && !target.discarded) {
+        if(final && text && elapsedMs>0)this.emit({type:'local-speed',audioMs,elapsedMs})
         // Even an empty final supersedes the preview. Never promote draft
         // words rejected by the full decode into an automatic send.
         const recognized = restore(text || '', words)

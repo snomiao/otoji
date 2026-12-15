@@ -646,11 +646,22 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 .model-matrix th { font-weight:600; background:#f0f5f1; line-height:1.35; }
 .model-matrix th:first-child {position:sticky;left:0;z-index:1;box-shadow:1px 0 #d7e3dc}
 .model-matrix th[scope=row] { max-width:86px; overflow-wrap:anywhere; }
+.asr-matrix th button.model-connect { display:block; margin-top:3px; padding:3px 5px; font-size:11px; }
+.model-icon[data-state=download] { color:#536d7c; }
 .model-matrix th[scope=col] { text-align:center; padding-block:6px; white-space:nowrap; }
 .model-matrix td { text-align:center; color:#607568; background:#f8faf8; }
 .model-matrix .model-option { text-align:left; color:#224b3b; }
 .model-matrix .model-check { flex-basis:26px; }
 .model-matrix .model-only { padding:4px 3px; gap:3px; }
+.asr-matrix .model-only { flex-wrap:wrap; row-gap:0; }
+.asr-matrix .model-speed {
+  display:flex; flex:0 0 100%; align-items:center; gap:4px; height:18px; min-width:0;
+  white-space:nowrap; font:500 11px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#32624b;
+}
+.model-speed[data-stale=true] { color:#546674; }
+.model-speed[data-slow=true] { color:#a13818; font-weight:650; }
+.model-speed svg { flex:0 1 72px; min-width:0; height:18px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round; }
+.model-speed path:first-child { stroke-dasharray:3 2; stroke-width:1; opacity:.65; }
 .model-matrix .model-icon:empty { display:none; }
 .model-matrix .model-only .model-size { font-size:11px; }
 .model-matrix .model-resources { padding:0 4px 4px 10px; }

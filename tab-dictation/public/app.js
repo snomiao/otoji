@@ -2015,6 +2015,7 @@
           })
         })
       })
+      if(window.TabDictationLocations)window.TabDictationLocations.speed=id=>latency?.speed(id)
       listen(document,'change',()=>{latency.refresh(); speakerStatus(current?.key?'逐句验证':'待登记')})
     }
     function resolveChoice() {
@@ -2170,7 +2171,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.60', latestLoader = '1.4.4'
+    const latestClient = '1.19.61', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3071,6 +3072,7 @@
             if (s !== current || s.ws!==ws || s.switching) return
             s.waitingSince=null
             const msg = JSON.parse(e.data)
+            if(useBrowser && msg.type==='local-speed')return latency?.usage?.(s.actual,msg.audioMs,msg.elapsedMs)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()
               if (!useBrowser && msg.type === 'speaker-ready') return enrolled()
