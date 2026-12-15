@@ -297,7 +297,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       const path=[]
       for(let el=feed;el && path.length<36;el=el.parentElement){
         const tag=el.localName
-        if(!/^[a-z][a-z0-9-]*$/.test(tag))return ''
+        if(typeof tag!=='string' || !/^[a-z][a-z0-9-]*$/.test(tag))return ''
         let ordinal=1
         for(let s=el.previousElementSibling;s;s=s.previousElementSibling)if(s.localName===tag)ordinal++
         const indexed=ordinal>1 || Array.from(el.parentElement?.children||[]).some(n=>n!==el && n.localName===tag)
@@ -313,6 +313,8 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       const entry=loaded={href:location.href}
       if(!entry.href)return entry
       entry.ready=(async()=>{
+        const boxes=GM_getValue(cacheName,null)
+        entry.waitForSaved=!!boxes
         const seedName=cacheName+'.seed'
         if(!GM_getValue(seedName,null))GM_setValue(seedName,id())
         const seed=GM_getValue(seedName,null)
@@ -321,11 +323,11 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(material))
         entry.slot=pack(digest).slice(0,24)
         entry.key=await keyFor(cacheName+'\n'+material)
-        const box=GM_getValue(cacheName,null)?.[entry.slot]
+        const box=boxes?.[entry.slot]
         if(!box || typeof box.data!=='string' || box.data.length>1024)return
         const rule=await openBox(entry.key,cacheName,box)
         if(validCSS(rule?.selector))entry.selector=rule.selector
-      })().catch(()=>{})
+      })().catch(()=>{}).finally(()=>{entry.waitForSaved=false})
       return entry
     }
     async function storeRule(entry,selector) {
@@ -340,7 +342,8 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         GM_setValue(cacheName,Object.fromEntries(records))
       } catch { /* Discovery can still work without persistent storage. */ }
     }
-    const dot=()=>origin==='https://chatgpt.com' && /^\/dots\/[0-9a-f-]+~[0-9a-f]+\/?$/i.test(location.pathname)
+    const dot=()=>origin==='https://chatgpt.com' &&
+      /^\/dots\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}~[a-f\d]{32}\/?$/i.test(location.pathname)
     const author='h4,[role="heading"][aria-level="4"]'
     const selfName=/^(?:你|您|you|あなた)$/i
     // Dot exposes an author heading for each message. Avoid matching the
@@ -385,7 +388,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         while ((item=item.nextElementSibling) && ++steps<=100) {
           if (!smallRegion(item,true)) continue
           const heading=dot() && item.querySelector(author)
-          if(dot() && (!heading || selfName.test(heading.textContent.trim()))) continue
+          if(dot() && (!heading?.textContent?.trim() || selfName.test(heading.textContent.trim()))) continue
           const text=snapshot(item,null,heading)
           if (!text) continue
           const last=prior.get(item)
@@ -438,7 +441,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       if (!key || !own.has(key)) return
       discovery?.()
       const href=location.href,entry=loadRule()
-      let confirmed=false, bubble, expiry, retry
+      let confirmed=false, bubble, expiry, retry, waiting=false
       const added=new Set()
       function inspect(nodes) {
         if(discovery!==cancel || href!==location.href || !canDiscover())return cancel()
@@ -489,8 +492,19 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
         if (discovery===cancel) discovery=null
       }
       function finish(){
-        if (discovery!==cancel || !bubble) return
-        if(!safe(bubble)){bubble=null;return}
+        if (discovery!==cancel || !bubble || waiting) return
+        // A synchronous send/DOM update may beat asynchronous decryption.
+        // Keep collecting inserted rows (including fast replies) until the
+        // saved lookup settles or this bounded probe is cancelled.
+        if(entry.waitForSaved){
+          waiting=true
+          entry.ready.then(()=>{waiting=false;finish()})
+          return
+        }
+        if(!safe(bubble) || !smallRegion(bubble) || normalize(bubble.textContent||'')!==key || !ownRow(bubble)){
+          bubble=null
+          return
+        }
         cancel()
         if (canDiscover() && location.href===href) matchBubble(bubble,added,key,entry)
       }

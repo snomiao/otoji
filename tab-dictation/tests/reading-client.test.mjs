@@ -361,13 +361,11 @@ test('expand only after two distinct confirmed messages; persist a scoped select
   const reopened=tab(false)
   const same=conversation(reopened)
   await until(()=>reopened.sync.beforeSend('Fresh test'))
-  await new Promise(r=>setTimeout(r,20))
   assert.equal(reopened.sync.monitoring(),false)
   same.send('Reopened reply')
-  assert.equal(reopened.sync.monitoring(),true)
   same.append('Only new text','Other')
-  reopened.mutate()
-  reopened.scans.shift()()
+  reopened.mutate([{addedNodes:[same.feed.childNodes.at(-1)]}])
+  await until(()=>reopened.sync.monitoring())
   await until(()=>hub.messages.length===1)
   assert.equal(hub.messages[0].text,'Only new text')
   reopened.select=()=>[same.feed,element()]
@@ -376,6 +374,23 @@ test('expand only after two distinct confirmed messages; persist a scoped select
   assert.equal(reopened.sync.monitoring(),false)
   same.send('Start discovery again')
   assert.equal(reopened.sync.monitoring(),false)
+})
+
+test('a bubble changed before the receipt cannot count as a discovery anchor',async()=>{
+  const {tab,key}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const {send,append}=conversation(page)
+  hub.configure([],true,true)
+  let confirm
+  await until(()=>{confirm=page.sync.beforeSend('First');return !!confirm})
+  const changed=append('First')
+  page.mutate([{addedNodes:[changed]}])
+  changed.textContent='Different text'
+  confirm()
+  send('Second')
+  assert.equal(page.sync.monitoring(),false)
+  send('Third')
+  assert.equal(page.sync.monitoring(),true)
 })
 
 test('Dot expands from two nested outgoing bubbles and excludes author headings and other user rows',async()=>{
