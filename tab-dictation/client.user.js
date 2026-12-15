@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.55
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 智能路由可在空闲时抽测已选识别模型。
+// @version      1.19.56
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 修复定时关闭时的口令发送，支持按名发送听写草稿。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -188,7 +188,11 @@
       try {
         const result = JSON.parse(event.detail)
         const {target,tab,page,index,mode} = result
-        if (lock?.draft || lock?.paused || (lock && !autoSend)) return
+        if (lock?.draft || lock?.paused) return
+        if (lock && !autoSend) {
+          const live=GM_getValue(STATE,null)
+          if (!lock.phraseOnly || !live?.phraseOnly || live.focusSince!==lock.since || live.level!==lock.level) return
+        }
         if (!lock) {
           // A focus-bound result is addressed only to its random interval.
           // No destination lease, title, focus beacon or background authority.
@@ -496,13 +500,16 @@
       if (!value?.focusSend || value.focusSince !== l.since || sendMode !== l.mode) release(true)
     } else if (active?.group.lock && key === session && key) {
       const l = active.group.lock
-      if (!level || (l.busy && previousRule !== level + '/' + autoSend) || (l.mode !== sendMode && previousRule === level + '/' + autoSend)) release(true)
+      if (!level || (l.phraseOnly && (!value.phraseOnly || value.focusSince!==l.since)) ||
+          (l.busy && previousRule !== level + '/' + autoSend) || (l.mode !== sendMode && previousRule === level + '/' + autoSend)) release(true)
       else if (previousRule !== level + '/' + autoSend) {
         pausePin(active,l)
         if (active?.group.lock === l) {
           l.mode = sendMode
           l.phrase=value.sendPhrase
-          l.draft = !autoSend || !sendMode || !l.chat || !!active.group.expected
+          l.phraseOnly=!!value.phraseOnly
+          l.since=value.focusSince
+          l.draft = (!autoSend && !l.phraseOnly) || !sendMode || !l.chat || !!active.group.expected
           writeLease(l)
         }
       }
@@ -688,7 +695,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.55'
+      document.documentElement.dataset.tabDictationVersion = '1.19.56'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -1092,7 +1099,12 @@
     const state = GM_getValue(STATE,null)
     if (!inputAllowed(state) || state.focusSend !== true || (state.wake && !state.ordinary) || state.sendMode !== sendMode) return
     const button = sendControl(el,false,true)
-    if (button) return {button,since:state.focusSince,phraseOnly:state.phraseOnly,phrase:state.sendPhrase}
+    // Some chat apps mount Send only after the first edit. Only an explicit
+    // phrase can use this path. Never grant a timer permission to a future button.
+    const deferred = !button && state.phraseOnly && !!state.sendPhrase &&
+      (el.closest?.('form,[data-qa="message_input"],[data-chatgpt-composer]') ||
+        /^(?:message|消息|訊息|メッセージ)$/i.test(el.getAttribute('aria-label')||''))
+    if (button || deferred) return {button,since:state.focusSince,phraseOnly:state.phraseOnly,phrase:state.sendPhrase}
   }
 
   function newGroup(el) {
@@ -2439,8 +2451,9 @@ SOFTWARE.
     }
     const renewed = g.lock = {...l, target:next.id, index:0, nonce:id(), consumed:'', mode:sendMode,
       paused:false, busy:false, reading:false, waiting:0, ready:[], checkPreview:null, sealedTitle:null, clicked:false, preview:0,
-      draft:!!g.expected || !autoSend || !sendMode || !l.chat}
+      indices:undefined,draft:!!g.expected || (!autoSend && !l.phraseOnly) || !sendMode || !l.chat}
     active = next
+    if(wakeMode && ordinary){next.classified=true;intervals.set(next.id,next)}
     beginLease(renewed)
     poll(next)
   }
@@ -2520,9 +2533,9 @@ SOFTWARE.
     if (!debug) return
     const l = active?.group.lock
     const target = currentLock()
-    const message = l?.focusOnly ? (l.busy ? '发送预览 · Esc 取消' : '聚焦自动发送 · Esc 取消') :
+    const message = l?.focusOnly ? (l.busy ? '发送预览 · Esc 取消' : l.phraseOnly ? '口令发送 · Esc 取消' : '聚焦自动发送 · Esc 取消') :
       target ? '语音 → ' + (l?.title || remoteTitle || '已锁定的聊天框') +
-      (target.paused ? ' · 已暂停' : target.draft ? ' · 仅写入' : l?.busy ? ' · 预览中' : ' · 逐句发送') + ' · Esc 取消' :
+      (target.paused ? ' · 已暂停' : target.draft ? ' · 仅写入' : l?.busy ? ' · 预览中' : target.phraseOnly ? ' · 口令发送' : ' · 逐句发送') + ' · Esc 取消' :
       lockNoticeUntil > now() ? lockNotice : ''
     if (debug.lock.textContent === message) return
     debug.lock.textContent = message
@@ -2545,7 +2558,7 @@ SOFTWARE.
   function writeLease(l) {
     l.until = now() + 6000
     GM_setValue(LOCK,{nonce:l.nonce,mode:l.mode,target:l.target,tab:tabId,page:pageId,
-      tag:l.key.slice(0,12),until:l.until,title:l.sealedTitle,draft:l.draft,paused:!!l.paused,level})
+      tag:l.key.slice(0,12),until:l.until,title:l.sealedTitle,draft:l.draft,paused:!!l.paused,level,phraseOnly:!!l.phraseOnly,since:l.since||0})
   }
 
   function endLock(group,cause) {
@@ -2629,6 +2642,8 @@ SOFTWARE.
     if (l.focusOnly) return state.focusSend === true && state.focusSince === l.since && (!state.wake || state.ordinary) &&
       !currentLock() && foreground() && !composing && !rendering && deepFocus() === l.el &&
       l.el.getAttribute('aria-label') === slice.group.label
+    if (l.phraseOnly && !l.draft) return currentLock()?.nonce===l.nonce && state.phraseOnly===true &&
+      state.focusSend===true && state.focusSince===l.since && l.phrase===state.sendPhrase && state.level===level
     return currentLock()?.nonce === l.nonce && (l.draft || (state.autoSend === true && autoSend && state.level === level))
   }
 
@@ -2649,7 +2664,7 @@ SOFTWARE.
     }
     if (event.key === 'Enter' && active?.group.lock?.focusOnly && !(event.shiftKey && (event.ctrlKey || event.metaKey)))
       return stopLock(active.group.lock)
-    if (wakeMode || local || window !== window.top || !inputAllowed() || !level) return
+    if ((wakeMode && !ordinary) || local || window !== window.top || !inputAllowed() || !level) return
     if (event.type === 'dblclick' && (!active || active.mode) && editing && deepFocus() === editing &&
         event.composedPath().includes(editing) && value(editing) === '') {
       editing = null
@@ -2683,9 +2698,12 @@ SOFTWARE.
         slice.group.slices.length !== 1) return
     const l = slice.group.lock = {nonce:id(), target:slice.id, mode:sendMode, key:session,
       el, parent:el.parentElement, form:el.form, index:0, consumed:'', busy:false, clicked:false}
-    l.chat = !double || !!slackEditor(el) || !!sendControl(el)
-    l.phrase=GM_getValue(STATE,null)?.sendPhrase
-    l.draft = !autoSend || !sendMode || !l.chat
+    const state=GM_getValue(STATE,null)
+    l.phrase=state?.sendPhrase
+    l.phraseOnly=!!state?.phraseOnly
+    l.since=state?.focusSince
+    l.chat = !double || !!slackEditor(el) || !!slice.group.focusControl || !!sendControl(el,false,true)
+    l.draft = (!autoSend && !l.phraseOnly) || !sendMode || !l.chat
     l.title = (document.title.trim() || location.hostname).slice(0,100)
     beginLease(l)
   }
@@ -2756,7 +2774,8 @@ SOFTWARE.
         [...phrase.replaceAll(' ','')].length<4)return text
     const pattern=[...phrase.replaceAll(' ','')].join('\\s*').replace(/[发發]/g,'[发發]')
     const boundary=/^[a-z0-9]/i.test(phrase)?'(?<![a-z0-9])':''
-    return text.replace(new RegExp(boundary+pattern+'[\\s，。！？、,.!?]*$','iu'),'').trimEnd()
+    const match=new RegExp(boundary+pattern+'[\\s，。！？、,.!?]*$','iu').exec(text)
+    return match ? text.slice(0,match.index).replace(/[\s，、,]+$/u,'') : text
   }
   function sendQuiet(slice) {
     const info = slice.info
@@ -2787,6 +2806,7 @@ SOFTWARE.
     if (!matches() || (!l.el.isContentEditable && l.el.maxLength >= 0 && reply.text.length > l.el.maxLength))
       return stopLock(l,'润稿未通过检查，保留草稿')
     const button = sendControl(l.el)
+    if (l.focusOnly && !l.button && l.phraseOnly && explicit) l.button=button
     if (!button || (l.focusOnly && l.button !== button) || typeof button.click !== 'function') return stopLock(l,'找不到唯一安全的发送按钮，请手动发送')
     l.busy = true
     displayLock()

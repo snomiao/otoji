@@ -285,7 +285,7 @@
           <label class="timing send-phrase">口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
           <label><small>4c3</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">延时发送</label>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
-          <small id="send-phrase-note">句末说出口令即可发送，口令不会写入</small>
+          <small id="send-phrase-note">句末说出口令即可发送。指名发送已听写的草稿时，说「输入框名＋立即发送」。近音只提示，不发送。</small>
         </div>
         <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
         <hr class="reply-divider">
@@ -600,7 +600,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.55</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.56</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

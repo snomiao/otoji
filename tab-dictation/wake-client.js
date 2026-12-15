@@ -76,6 +76,14 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     // isolated alias (or a spoken pause rendered as punctuation), not just
     // the beginning of an ordinary phrase. Never send on this fallback.
     if (!soundsAlike) return null
+    // A four-Han address followed directly by the explicit terminator
+    // may be misheard. Suggest a unique pronunciation, never dispatch it.
+    const address=/^([\p{Script=Han}]{4})[\s，、,:：]*立即[发發]送$/u.exec(line)?.[1]
+    if(address){
+      const near=names.filter(name=>/^\p{Script=Han}{4}$/u.test(name) &&
+        [...name].filter((c,i)=>!soundsAlike(c,[...address][i])).length<=1)
+      if(near.length)return {name:near[0],length:address.length,approximate:true,suggestion:true,ambiguous:near.length>1}
+    }
     const spoken=/^([\p{Script=Han}]{4,24})(?=$|[，、,:：。！？!?；;])/u.exec(line)?.[1]
     if (!spoken) return null
     const candidates=names.filter(name=>/^\p{Script=Han}{4,24}$/u.test(name) && soundsAlike(spoken,name))
@@ -654,6 +662,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       }
       return true
     }
+    if(msg.namedDraft && !maySend())return false
     if (msg.action==='clear-draft' || msg.action==='send-draft') {
       if (!valid(n) || !current() || msg.tab!==tabId || !titleMatches(msg)) return false
       const dest = msg.ref ? fields.get(msg.ref) : null
@@ -1289,6 +1298,11 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     }
     // 5b can receive only text not claimed by a command above.
     if (!namedOn()) { composing = null; return }
+    if(match?.suggestion){
+      await retract(n)
+      return status(match.ambiguous?'有多个近音输入框，未发送。请核对名字':
+        '可能是「'+name+'」，近音未发送。请说「'+name+'立即发送」')
+    }
     const fresh=!composing
     if (!composing) {
       if (!name) return
@@ -1329,6 +1343,13 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     const dest = bindings.get(task.name)
     if(streaming && streaming.dest!==dest)await retract(n)
     if(!valid(n))return
+    if(!text && !trim(normalized.slice(0,-suffix.length)) && !streaming && !msg.typed &&
+       finish && /^立/u.test(finish[0]) && !task.match?.approximate && dest && dest===task.dest){
+      if(!task.send || !task.armed || !maySend())return status('指名发送未开启，未发送')
+      const sent=await call({...dest,name:task.name,action:'send-draft',namedDraft:true},n)
+      if(valid(n))status(sent?'已请求发送 '+task.name+' 的草稿':'没有可安全发送的听写草稿，请检查 '+task.name)
+      return
+    }
     if(dest!==task.dest || !dest || !text || streaming?.failed){
       await retract(n)
       return status(!text?'没有需要写入的内容':'目标已改变，已取消投送')

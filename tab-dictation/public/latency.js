@@ -41,6 +41,7 @@
     const age=Date.now()-sample.at
     return age>=0 && age<60*60*1000 &&
       (!env.mic || !sample.mic || env.mic===sample.mic) &&
+      (!env.mic || !sample.micHash || env.micHash===sample.micHash) &&
       (!env.workload || !sample.workload || env.workload===sample.workload) &&
       !(Number.isFinite(env.noise) && Number.isFinite(sample.noise) &&
         Math.abs(Math.log2((env.noise+.0005)/(sample.noise+.0005)))>=2)
@@ -150,9 +151,64 @@
   function mount({root,signal,idle,adopt,canProbe=()=>true,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
     const samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
     let armed, message='', closed=false, run, finishCapture, consentKey='', lastMic='', lastNoise
+    // The route may contain a private endpoint. Keep only a digest and numeric metrics.
+    const resultKey='otoji.asrResults.v1', cacheKeys=new Map(), restored=new Set()
+    function digest(id){
+      if(!cacheKeys.has(id))cacheKeys.set(id,(async()=>{
+        const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id))
+        return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
+      })().catch(()=>null))
+      return cacheKeys.get(id)
+    }
+    function readCache(){
+      try{
+        const data=JSON.parse(localStorage.getItem(resultKey))
+        if(Array.isArray(data))return data.filter(r=>r && Number.isFinite(r.at) &&
+          r.at<=Date.now() && r.at>Date.now()-30*86400000).slice(0,48)
+      }catch{}
+      return []
+    }
+    const micTags=new Map()
+    function micTag(id){
+      if(!id)return
+      if(!micTags.has(id)){
+        micTags.set(id,null)
+        digest('mic/'+id).then(tag=>{
+          micTags.set(id,tag)
+          if(!closed)refresh()
+        })
+      }
+      return micTags.get(id)
+    }
+    async function saveResults(id){
+      const key=await digest(id)
+      if(!key || closed)return
+      const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})=>
+        ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,basis,sample})
+      const row={key,at:Date.now(),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
+      try{localStorage.setItem(resultKey,JSON.stringify([row,...readCache().filter(r=>r.key!==key)].slice(0,48)))}catch{}
+    }
+    async function restoreResults(id){
+      if(restored.has(id))return
+      restored.add(id)
+      const key=await digest(id)
+      if(!key || closed)return
+      const row=readCache().find(r=>r.key===key)
+      if(!row)return
+      const valid=n=>Number.isFinite(n)&&n>=0
+      function load(map,values,limit,check){
+        if(map.has(id)||!Array.isArray(values))return
+        const rows=values.slice(-limit).filter(v=>v && valid(v.at) && v.at<=Date.now() && check(v))
+        if(rows.length)map.set(id,rows)
+      }
+      load(trials,row.tests,5,v=>valid(v.speed)&&valid(v.raw)&&v.raw<=1&&valid(v.quality)&&v.quality<=1 &&
+        typeof v.sample==='string'&&typeof v.basis==='string'&&(!v.memory||valid(v.memory)&&typeof v.kind==='string'))
+      load(samples,row.writes,31,v=>valid(v.total)&&valid(v.delay)&&v.total>=v.delay)
+      refresh()
+    }
     function env() {
       const {mic,noise,workload}=environment()||{}
-      return {mic:mic||lastMic,noise:Number.isFinite(noise)?noise:lastNoise,workload}
+      return {mic:mic||lastMic,micHash:micTag(mic||lastMic),noise:Number.isFinite(noise)?noise:lastNoise,workload}
     }
     const matrix=()=>paths().filter(enabled)
     const eligible=()=>matrix().filter(p=>p.safe!==false)
@@ -473,7 +529,7 @@
     for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','识别耗时','内存','状态']:['操作'])]) add(header,'th',label)
     const body = add(table,'tbody')
     add(panel,'small','写入耗时取最近 31 次成功输出的中位数，含已启用的润稿，缺少写入事件时使用回执。只保留当前页最近一小时、环境相近的测量。')
-    if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。麦克风、噪声或负载明显改变后请重测。')
+    if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。测试指标仅缓存在本机，保留 30 天。超过 1 小时或环境明显变化后需重测。')
     function live(map,id,context) {
       return (map.get(id)||[]).filter(s=>fresh(s,context))
     }
@@ -612,6 +668,7 @@
             values.push({...env(),at:Date.now(),sample,basis,raw:scores.reduce((n,r)=>n+r.raw,0)/scores.length,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
               speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
+            saveResults(p.id)
             failures.delete(p.id)
             completed++
             refresh()
@@ -634,6 +691,7 @@
       if (closed) return
       toggle.disabled=!!run
       const active=current(), context=env(), list=matrix()
+      if(benchmark)for(const path of list)restoreResults(path.id)
       if (benchmark) {
         const available=list.filter(p=>p.safe!==false)
         const remotePaths=available.filter(remote)
@@ -670,12 +728,14 @@
       for (const path of list) {
         const tr=add(body,'tr')
         add(tr,'td',path.label)
-        const values=live(samples,path.id,context)
-        add(tr,'td',String(values.length))
+        const currentWrites=live(samples,path.id,context)
+        const values=currentWrites.length?currentWrites:samples.get(path.id)||[]
+        add(tr,'td',String(values.length)+(values.length && !currentWrites.length?' · 历史':''))
         for (const k of ['delay','total'])
           add(tr,'td',values.length ? ms(median(values.map(v=>v[k]))) : '—')
         if (benchmark) {
-          const records=live(trials,path.id,context)
+          const recent=live(trials,path.id,context)
+          const records=recent.length?recent:trials.get(path.id)||[]
           const last=records.at(-1)
           const score=add(tr,'td',last ? Math.round(100*median(records.map(r=>r.quality)))+'%' : '—')
           if(last)score.title=last.basis+' · 原始字准确率 '+Math.round(100*median(records.map(r=>r.raw)))+'%'
@@ -683,7 +743,11 @@
           add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
           const estimate=enabledSmart()?posterior(historyFor(path).filter(v=>fresh(v,context))):null
           const state=add(tr,'td',path.safe===false?'暂不可用':failures.has(path.id)?'测试失败':
-            path.id===winner?'推荐':last?'已测试':trials.has(path.id)?'需重测':'待测试')
+            last && !recent.length?'历史 · 需重测':path.id===winner?'推荐':last?'已测试':'待测试')
+          if(last){
+            const time=add(state,'small',new Intl.DateTimeFormat(undefined,{dateStyle:'short',timeStyle:'short'}).format(last.at))
+            time.style.display='block'
+          }
           if(estimate){
             const detail=add(state,'small','估计 '+ms(estimate.ms))
             detail.style.display='block'
@@ -733,6 +797,7 @@
       failures.delete(row.id)
       if (values.length > 31) values.shift()
       samples.set(row.id,values)
+      saveResults(row.id)
       if (armed?.id === row.id && row.end >= armed.at) {
         message = '本次说完到输出 ' + ms(delay) + '，开口到输出 ' + ms(total) + '。'
         armed = undefined
