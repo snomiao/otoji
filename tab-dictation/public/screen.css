@@ -707,6 +707,13 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #radio-dialog[data-joined=true] #radio-messages {max-height:18dvh}
 #radio-dialog[data-joined=true] #radio-messages:empty::after {display:block;padding:10px;color:#50695d;content:'消息仅保留到退出电波'}
 
+#sleep-dialog .sleep-detector-row {display:flex;align-items:center;justify-content:space-between;gap:8px;flex:1 0 100%;font-size:13px}
+#sleep-vad {flex:1;max-width:78%}
+#sleep-vad-status {color:#206548;overflow-wrap:anywhere}
+#sleep-dialog #sleep-vad-info {flex:1 0 100%;margin:0}
+#sleep-dialog #sleep-threshold-row:not([hidden]) {flex:1 0 100%}
+#sleep-dialog #sleep-current {width:auto;min-width:4ch;text-align:right}
+
 /* GENERATED REPLAY STYLES */
 #replay-dialog {
   --ink:#163e34;

@@ -81,10 +81,16 @@
     <fieldset id="sleep-detector">
       <legend>语音活动检测 · VAD</legend>
       <div class="sleep-options">
-        <label>检测方式<select id="sleep-vad" autocomplete="off">
-          <option value="auto">自动</option><option value="energy">固定音量</option>
+        <label class="sleep-detector-row">检测模型<select id="sleep-vad" autocomplete="off" aria-describedby="sleep-vad-info">
+          <option value="auto">自动 · 优先 Silero</option>
+          <option value="silero">Silero VAD v4 · 浏览器</option>
+          <option value="webrtc">WebRTC VAD · 浏览器</option>
+          <option value="adaptive">自适应音量</option>
+          <option value="energy">固定音量</option>
         </select></label>
-        <label>音量阈值<input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output><span class="sleep-live">当前 <span id="sleep-current" aria-live="off">—</span></span></label>
+        <div class="sleep-detector-row"><span id="sleep-vad-status" role="status">未开麦</span><span class="sleep-live">当前 <span id="sleep-current" aria-live="off">—</span></span></div>
+        <p id="sleep-vad-info" class="hint"></p>
+        <label id="sleep-threshold-row"><span id="sleep-threshold-title">人声阈值</span><input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output></label>
         <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
         <label>后缓冲<input id="sleep-post" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
       </div>
@@ -577,7 +583,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.35</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.36</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>
