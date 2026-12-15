@@ -129,6 +129,8 @@
       close.onclick=()=>panel.close()
       toggle.setAttribute('aria-haspopup','dialog')
       panel.onclose=()=>{
+        stopPreview()
+        demoConsent.checked=false
         run?.abort()
         panel.hidden=true
         consent.checked=false
@@ -141,12 +143,42 @@
     const note = add(panel,'p')
     note.setAttribute('role','status')
     let source, prompt, hint, report, consent, destinations, start, finish, cancel
+    const clips=window.otojiDemoClips || []
+    let preview, play, testDemo, caption, demoConsent, demoDest, demoKey='', recordingRun=false
+    function stopPreview(){
+      if(!preview)return
+      preview.close().catch(()=>{})
+      preview=null
+      play.textContent='▶ 试听'
+      caption.textContent=clips[source.value]?.reference || ''
+    }
+    async function listen(){
+      if(preview)return stopPreview()
+      const ctx=preview=new AudioContext()
+      play.textContent='■ 停止'
+      try {
+        await ctx.resume()
+        if(ctx!==preview)return
+        for(const clip of await window.otojiDemoAudio(source.value)){
+          if(ctx!==preview)return
+          caption.textContent=clip.label+' · '+clip.reference
+          const node=ctx.createBufferSource()
+          node.buffer=ctx.createBuffer(1,clip.pcm.length,16000)
+          node.buffer.copyToChannel(Float32Array.from(clip.pcm,x=>x/32768),0)
+          node.connect(ctx.destination)
+          await new Promise(resolve=>{
+            node.onended=resolve
+            ctx.onstatechange=()=>{if(ctx.state==='closed')resolve()}
+            node.start()
+          })
+        }
+      } catch {
+        if(ctx===preview){message='试听失败，请检查音频输出。';refresh()}
+      } finally {
+        if(ctx===preview)stopPreview()
+      }
+    }
     if (benchmark) {
-      source=add(panel,'select')
-      source.setAttribute('aria-label','测试音频')
-      add(source,'option','我的声音').value='mic'
-      add(source,'option','多语言样音 · 中 / 英 / 西 / 法').value='demo'
-      source.onchange=()=>{consent.checked=false; consentKey=''; message=''; refresh()}
       hint=add(panel,'p')
       prompt=add(panel,'strong',reference)
       add(panel,'small','不同设备并行，同一设备依次测试。可能下载模型。')
@@ -164,6 +196,35 @@
       finish=add(controls,'button','结束录音')
       cancel=add(controls,'button','取消')
       for(const btn of [start,finish,cancel]) btn.type='button'
+      const row=add(panel,'section')
+      row.className='sample-row'
+      source=add(row,'select')
+      source.setAttribute('aria-label','选择样音')
+      add(source,'option','全部样音 · '+clips.length+' 段').value='all'
+      clips.forEach(({label},i)=>{add(source,'option',label).value=String(i)})
+      play=add(row,'button','▶ 试听')
+      play.type='button'
+      play.onclick=listen
+      testDemo=add(row,'button','测试样音')
+      testDemo.type='button'
+      testDemo.onclick=e=>{if(e.isTrusted)return testAll(true)}
+      caption=add(panel,'p')
+      source.onchange=()=>{
+        stopPreview()
+        caption.textContent=clips[source.value]?.reference || ''
+        demoConsent.checked=false
+        message=''
+        refresh()
+      }
+      const labelDemo=add(panel,'label')
+      labelDemo.style.display='block'
+      demoConsent=add(labelDemo,'input')
+      demoConsent.type='checkbox'
+      demoDest=add(labelDemo,'span')
+      demoConsent.onchange=e=>{
+        if(!e.isTrusted)demoConsent.checked=false
+        demoKey=demoConsent.checked?key(eligible()):''
+      }
       report=add(panel,'details')
       report.hidden=true
       start.onclick=event=>{if (!event || event.isTrusted) return testAll()}
@@ -215,12 +276,12 @@
       }
       refresh()
     }
-    async function testAll() {
+    async function testAll(demo=false) {
       if (closed || run || !canBenchmark()) return
       const list=eligible()
       const approved=key(list)
-      if (list.some(remote) && (!consent.checked || consentKey!==approved)) {
-        message='请先确认录音发送范围。'
+      if (list.some(remote) && (demo ? !demoConsent.checked || demoKey!==approved : !consent.checked || consentKey!==approved)) {
+        message=demo?'请先确认样音发送范围。':'请先确认录音发送范围。'
         refresh()
         return
       }
@@ -228,14 +289,16 @@
       const controller=run=new AbortController()
       consent.checked=false
       consentKey=''
-      const demo=source.value==='demo'
+      stopPreview()
+      demoConsent.checked=false
+      recordingRun=!demo
       message=demo?'正在解码样音…':'正在准备麦克风…'
       report.replaceChildren()
       report.hidden=true
       refresh()
       let clips=[]
       try {
-        if(demo) clips=await window.otojiDemoAudio()
+        if(demo) clips=await window.otojiDemoAudio(source.value)
         else {
           const recording=await capture(controller.signal,finish=>{
             finishCapture=finish
@@ -302,9 +365,10 @@
               trials.delete(p.id)
               continue
             }
-            const values=(trials.get(p.id)||[]).filter(v=>v.demo===demo)
+            const sample=demo?source.value:'mic'
+            const values=(trials.get(p.id)||[]).filter(v=>v.sample===sample)
             const peak=scores.reduce((a,b)=>(a.memory||0)>(b.memory||0)?a:b)
-            values.push({...env(),at:Date.now(),demo,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
+            values.push({...env(),at:Date.now(),sample,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
               speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
             failures.delete(p.id)
@@ -335,13 +399,15 @@
         if (key(available)!==consentKey) consent.checked=false
         consent.disabled=!!run
         consent.hidden=destinations.hidden=!remotePaths.length
-        const demo=source.value==='demo'
-        source.disabled=!!run
-        start.textContent=demo?'测试全部样音':'录音并测试'
-        prompt.hidden=demo
-        hint.textContent=demo?'4 段合成语音，不使用麦克风，不外放。按语言平均评分。':
-          '请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读内容也可能被记录、写入或发送。':'测试录音不存档，不写入聊天框。')
-        destinations.textContent=remotePaths.length?'同意将'+(demo?'4 段样音':'这次录音')+'发给 '+remotePaths.map(p=>p.label).join('、')+' 进行识别。服务商可能留存录音并收费。':''
+        source.disabled=play.disabled=!!run
+        testDemo.disabled=!canBenchmark() || !available.length || !!run
+        if(key(available)!==demoKey)demoConsent.checked=false
+        demoConsent.disabled=!!run
+        demoConsent.hidden=demoDest.hidden=!remotePaths.length
+        hint.textContent='请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读和外放的试听内容都可能被写入或发送，建议戴耳机。':'测试录音不存档，不写入聊天框。')
+        const hosts=remotePaths.map(p=>p.label).join('、')
+        destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'
+        demoDest.textContent='同意将所选样音（'+(source.value==='all'?clips.length:1)+' 段）发给 '+hosts+'，可能收费。'
         start.hidden=!!run
         start.disabled=!canBenchmark() || !available.length
         finish.hidden=!finishCapture
@@ -455,7 +521,7 @@
       complete(row)
     }
     function stop() {
-      if(source && source.value!=='demo')run?.abort()
+      if(recordingRun)run?.abort()
       pending.clear()
       armed = undefined
       message = ''
@@ -463,6 +529,7 @@
     }
     function dispose() {
       closed = true
+      stopPreview()
       run?.abort()
       trials.clear()
       failures.clear()
