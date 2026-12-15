@@ -18,7 +18,7 @@ const page='<!doctype html><html lang="zh-Hans"><meta charset="utf-8"><meta name
 export async function onRequest({request,env}){
   const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
     'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"}
-  const reply=status=>Response.json({ok:status===200},{status,headers})
+  const reply=status=>Response.json({ok:status===200,...(headers['X-Feedback-Error']?{code:headers['X-Feedback-Error']}:{})},{status,headers})
   const url=new URL(request.url)
   if(url.origin!==origin||url.search||!/^\/feedback\/?$/.test(url.pathname))return reply(404)
   if(request.method==='HEAD'&&!env.OTOJI_FEEDBACK_WEBHOOK)return reply(503)
@@ -59,9 +59,9 @@ export async function onRequest({request,env}){
     // Never include the webhook URL, raw upstream response, or feedback.
     const known=['invalid_payload','invalid_blocks','no_service','no_active_hooks','channel_not_found','action_prohibited','no_team','channel_is_archived','no_text','too_many_attachments','team_disabled','invalid_token','posting_to_general_channel_denied']
     headers['X-Feedback-Error']=known.includes(result)?result:'upstream-'+response.status
-    return reply(502)
+    return reply(424)
   }catch{
     headers['X-Feedback-Error']=controller.signal.aborted?'timeout':'transport'
-    return reply(controller.signal.aborted?504:502)
+    return reply(424)
   }finally{clearTimeout(timer)}
 }
