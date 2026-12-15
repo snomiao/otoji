@@ -6,11 +6,11 @@ import {runInNewContext} from 'node:vm'
 
 const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
 const sensitive = client.match(/^[ \t]*const sensitive = .+$/m)?.[0]
-const resolver = client.match(/^([ \t]*)function sendControl\(el,routed = false,inspect = false\) \{[\s\S]*?^\1\}/m)?.[0]
+const resolver = client.match(/^([ \t]*)function sendControl\(el,routed = false,inspect = false,namedRoute = false\) \{[\s\S]*?^\1\}/m)?.[0]
 assert.ok(sensitive && resolver, 'client.user.js must define sensitive and sendControl(el)')
 
-function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send'} = {}) {
-  const doc = {hasFocus:() => true, visibilityState:'visible', baseURI:'https://chat.example.test/room'}
+function fixture({form = true, depth = 0, field = 'textarea', button = 'button', attrs = {}, name = 'Send', url = 'https://chat.example.test/room'} = {}) {
+  const doc = {hasFocus:() => true, visibilityState:'visible', baseURI:url}
   const env = {document:doc, location:new URL(doc.baseURI), URL, innerWidth:900, innerHeight:600,
     pinned:()=>false, deepFocus:() => doc.focused, eligible:el => el.isConnected && !el.blocked,
     getComputedStyle:node => node.style}
@@ -122,6 +122,45 @@ test('excludes extra fields, files, mail, payment and password contexts', () => 
     const f = fixture()
     change(f)
     assert.equal(f.check(), null, String(change))
+  }
+})
+
+function chatgptComposer(url='https://chatgpt.com/') {
+  const f=fixture({url,field:'div',name:'',attrs:{type:'submit','aria-label':'发送'}})
+  f.scope.attrs['data-chatgpt-composer']=''
+  f.input.attrs['data-composer-markdown']=''
+  f.input.attrs.role='textbox'
+  const file=f.node('input',f.scope,{type:'file'})
+  file.style.display='none'
+  file.files=[]
+  const add=f.node('button',f.scope,{type:'button','aria-label':'添加文件等内容',
+    'aria-expanded':'false','data-composer-navigation-target':''})
+  f.node('button',f.scope,{type:'button','aria-label':'听写'})
+  return {f,file,add}
+}
+
+test('recognizes the live ChatGPT composer with an empty dormant picker and a closed attachment menu',()=>{
+  const {f}=chatgptComposer()
+  assert.equal(f.check(),f.send)
+})
+
+test('the ChatGPT exception never applies to uploads, an open menu, another origin or another editor',()=>{
+  for(const mutate of [
+    ({f})=>{f.env.location=new URL('https://chatgpt.com.example.test/')},
+    ({f})=>{delete f.scope.attrs['data-chatgpt-composer']},
+    ({f})=>{delete f.input.attrs['data-composer-markdown']},
+    ({file})=>{file.files=[{}]},
+    ({file})=>{file.style.display='block'},
+    ({add})=>{add.attrs['aria-expanded']='true'},
+    ({add})=>{add.attrs.formaction='/upload'},
+    ({f})=>f.node('div',f.scope,{'data-file-id':'test-file'}),
+    ({f})=>f.node('button',f.scope,{type:'button','aria-label':'移除文件'}),
+    ({f})=>f.node('button',f.scope,{type:'submit','aria-label':'发送'}),
+    ({f})=>f.node('div',f.scope,{role:'textbox'})
+  ]){
+    const x=chatgptComposer()
+    mutate(x)
+    assert.equal(x.f.check(),null,String(mutate))
   }
 })
 
