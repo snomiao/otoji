@@ -47,11 +47,21 @@ export async function onRequest({request,env}){
   const hook=env.OTOJI_FEEDBACK_WEBHOOK
   if(!/^https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9_-]+$/.test(hook))return reply(503)
   if(limited(request.headers.get('cf-connecting-ip')||'unknown',Date.now()))return reply(429)
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),6500)
   try{
-    const response=await fetch(hook,{method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
-      headers:{'Content-Type':'application/json'},
+    const response=await fetch(hook,{method:'POST',redirect:'error',signal:controller.signal,
+      headers:{'Content-Type':'application/json; charset=utf-8','User-Agent':'OtojiFeedback/1.0 (+https://otoji.org/feedback)'},
       body:JSON.stringify({text:'Otoji 用户反馈',unfurl_links:false,unfurl_media:false,
         blocks:[{type:'section',text:{type:'plain_text',emoji:false,text}}]})})
-    return reply(response.ok && (await response.text()).trim()==='ok'?200:502)
-  }catch{return reply(502)}
+    const result=(await response.text()).trim()
+    if(response.ok && result==='ok')return reply(200)
+    // Never include the webhook URL, raw upstream response, or feedback.
+    const known=['invalid_payload','invalid_blocks','no_service','no_active_hooks','channel_not_found','action_prohibited','no_team','channel_is_archived','no_text','too_many_attachments','team_disabled','invalid_token','posting_to_general_channel_denied']
+    headers['X-Feedback-Error']=known.includes(result)?result:'upstream-'+response.status
+    return reply(502)
+  }catch{
+    headers['X-Feedback-Error']=controller.signal.aborted?'timeout':'transport'
+    return reply(controller.signal.aborted?504:502)
+  }finally{clearTimeout(timer)}
 }
