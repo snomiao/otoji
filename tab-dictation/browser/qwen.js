@@ -47,7 +47,7 @@ function spectrumTables() {
 
 export function logMel(samples, filters) {
   const frames = Math.floor(samples.length / 160)
-  const values = new Float32Array(128 * frames)
+  const values = new Float32Array(filters.length * frames)
   const power = new Float32Array(201)
   const frame = new Float32Array(400)
   let peak = -10
@@ -65,7 +65,7 @@ export function logMel(samples, filters) {
       }
       power[k] = real * real + imag * imag
     }
-    for (let m = 0; m < 128; m++) {
+    for (let m = 0; m < filters.length; m++) {
       let sum = 0
       for (let k = 0; k <= 200; k++) sum += power[k] * filters[m][k]
       const value = Math.log10(Math.max(1e-10, sum))

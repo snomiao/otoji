@@ -23,7 +23,17 @@ try {
   assert.match(await p.locator('#asr-model-trigger').innerText(),/SenseVoice/)
   await p.evaluate(()=>{TabDictationLocations.liveStage=()=>null})
   await p.locator('#asr-model-trigger').click()
-  assert.equal(await p.locator('.asr-matrix [data-place=browser] input').count(),2)
+  await p.locator('.asr-matrix input[value=browser-whisper-base]').waitFor({state:'attached'})
+  assert.equal(await p.locator('.asr-matrix [data-place=browser] input').count(),4)
+  for(const id of ['tiny','base']){
+    const mode='browser-whisper-'+id
+    assert.equal(await p.locator('.asr-matrix input[value="'+mode+'"]').isChecked(),false)
+    await p.locator('.asr-matrix button[value="'+mode+'"]').click()
+    assert.equal(await p.locator('#asr-model').inputValue(),mode)
+    await p.locator('#asr-model-trigger').click()
+  }
+  await p.locator('.asr-matrix button[value="lite"]').click()
+  await p.locator('#asr-model-trigger').click()
   await p.locator('#asr-test').click()
   const dialog=p.locator('#asr-benchmark')
   await dialog.waitFor()

@@ -191,13 +191,13 @@
         if (this.voiced < RATE * .04) return
         this.live = true
         this.results.push('')
-        this.nextDraft = this.length + RATE * .28
+        this.nextDraft = this.length + RATE * (queue.draftInterval || .28)
       }
       this.silent = voiced ? 0 : this.silent + samples.length
       if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
         this.finish(queue)
       } else if (!queue.remote && !queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
-        this.nextDraft = this.length + RATE * .6
+        this.nextDraft = this.length + RATE * (queue.draftInterval || .6)
         queue.push(this, false)
       }
     }
@@ -749,7 +749,14 @@
   // weights. Keep these exact paths in sync with the three worker loaders.
   const qwenRoot = 'https://huggingface.co/kaptionai/qwen3-asr-web/resolve/bdd2056418e91a341c4a4915472e1aafc8e09ede/'
   const senseRoot = 'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/'
+  const whisperSpec=(name,mb,revision)=>({
+    mb,cache:'otoji-'+name+'-v1',
+    urls:['tokenizer.json','onnx/encoder_model_quantized.onnx','onnx/decoder_model_merged_quantized.onnx']
+      .map(file=>'https://huggingface.co/Xenova/'+name+'/resolve/'+revision+'/'+file)
+  })
   const models = {
+    'whisper-tiny':whisperSpec('whisper-tiny',41,'5332fcc35e32a33b86612b9a57a89be7906102b1'),
+    'whisper-base':whisperSpec('whisper-base',76,'64da57285918e20ea79ea5c88eed7197933abaa8'),
     qwen:{mb:624, cache:'otoji-qwen3-asr-v1', urls:[
       'decoder_weights.q4f16.data','embed_scales.f32.bin','embed_tokens.int8.bin',
       'mel_filters.json','prompt_config.json','tokenizer.json','decoder.gqa-q4f16.onnx','encoder.int4f16.onnx'
@@ -799,7 +806,7 @@
   }
 
   async function prepare(progress = () => {}, signal, model = 'auto') {
-    if (model === 'qwen' || model === 'lite') return startWorker(progress, signal, model)
+    if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base') return startWorker(progress, signal, model)
     if (model === 'auto') {
       if (memoryConstrained()) {
         progress('可用内存可能不足，自动选择 SenseVoice 轻量模型…')
@@ -1011,6 +1018,8 @@
         if (relayEnabled) allowRequest=relayEnabled
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
         timeline = new Timeline(new Queue(worker,speaker,emit), emit)
+        // Whisper encodes a full 30-second window even for a short draft.
+        if (mode.startsWith('whisper-')) timeline.queue.draftInterval = 4
         socket = { readyState:1, bufferedAmount:0, send, close:abort,
           running:()=>!!timeline?.queue.busy, busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
         if (!api) Object.assign(socket,{sleep,wake})

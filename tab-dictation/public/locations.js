@@ -263,7 +263,7 @@
           icon(spinner,'saved','已安装')
         }
       }
-      else if(['qwen','lite','campp','browser-lite','browser-qwen'].includes(id)){
+      else if(['qwen','lite','campp','browser-lite','browser-qwen','browser-whisper-tiny','browser-whisper-base'].includes(id)){
         const action=make('button','model-action')
         action.type='button'
         action.hidden=true
@@ -375,6 +375,10 @@
       if(!polish)for(const [id,text] of [['qwen','Qwen3-ASR 0.6B'],['lite','SenseVoice Small']]){
         add(id,site,id,text)
         if(site!=='browser')add('browser-'+id,'browser',id,text)
+      }
+      if(!polish)for(const id of ['Tiny','Base']){
+        const key='whisper-'+id.toLowerCase()
+        add('browser-'+key,'browser',key,'Whisper '+id)
       }
       if(nano)add('browser','browser','browser','Gemini Nano')
       if(site!=='browser' && (!polish || items.some(o=>/^qwen/i.test(o.value)&&!o.disabled))){
@@ -670,6 +674,10 @@
           select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · INT4' : '需要 WebGPU FP16'
           option(select,'browser-lite','浏览器 · SenseVoice Small')
           select.options[select.options.length-1].dataset.export='sherpa-onnx · INT8'
+        }
+        if(stage==='asr')for(const id of ['Tiny','Base']){
+          option(select,'browser-whisper-'+id.toLowerCase(),'浏览器 · Whisper '+id)
+          select.options[select.options.length-1].dataset.export='WASM · INT8'
         }
         option(select,'app','本机 Otoji App · 即将推出',true)
         option(select,'remote','远端 Otoji Server · 即将推出',true)
