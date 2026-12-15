@@ -209,7 +209,7 @@ body.td-screen.td-short { --gap: 5px; }
   align-items:center; gap:4px; margin:0; padding:4px 0; border:0; font:inherit;
 }
 .pipeline .step > label { display:flex; align-items:center; gap:5px; min-width:0; font-weight:600; }
-.pipeline .step small { width:1.6em; font:600 11px/1.5 ui-monospace,monospace; color:#527467; }
+.pipeline .step label > small { width:1.6em; font:600 11px/1.5 ui-monospace,monospace; color:#527467; }
 .pipeline .step input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:#1d6551; }
 .pipeline label[for=polish-range] { grid-column:1; }
 .pipeline label[for=polish-range] small { margin-right:21px; }
@@ -315,7 +315,7 @@ footer > span:last-child { margin-inline-start:auto; }
 #about button { position:absolute; top:6px; right:10px; font-size:20px; }
 #about p { margin:8px 0 14px; font-size:14px; }
 
-.pipeline .step .model-trigger, #polish-picker .model-trigger {
+.pipeline .step .model-trigger, #polish-picker .model-trigger, .pipeline #notes-filter {
   position:relative; grid-column:2/-1; grid-row:1; width:100%; min-width:0; text-align:left;
   border:1px solid #bfd2c7; border-radius:7px; background:white; color:#153d32;
   padding:6px 24px 6px 9px; font:inherit; line-height:1.4; cursor:pointer;
@@ -462,8 +462,9 @@ footer > span:last-child { margin-inline-start:auto; }
 #sleep-dialog #sleep-wake { color:white; background:#185841; }
 
 .model-option:has(.model-resources) { flex-wrap:wrap; }
-.model-resources { flex:1 0 100%; box-sizing:border-box; padding:0 6px 6px 42px; display:flex; flex-wrap:wrap; align-items:center; gap:3px; color:#50665d; font:11px/1.35 system-ui,sans-serif; }
+.model-resources { flex:1 0 100%; box-sizing:border-box; padding:0 10px 6px 66px; display:flex; flex-wrap:wrap; align-items:center; gap:3px; color:#50665d; font:11px/1.35 system-ui,sans-serif; }
 .model-resources > span:first-child { flex:1; }
+.pipeline #notes-filter:hover { border-color:#34856a; }
 .model-menu .model-resources button { border:1px solid #b7cdc0; background:transparent; color:#18614c; font:inherit; padding:3px 5px; min-height:24px; border-radius:6px; }
 .model-menu .model-resources button:disabled { opacity:.5; }
 .model-action-hint:not(:empty) { flex-basis:100%; color:#305047; padding-top:3px; }
@@ -480,7 +481,7 @@ footer > span:last-child { margin-inline-start:auto; }
 @keyframes otoji-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .model-icon[data-state=running] svg { animation:none; } }
 .model-app-row { display:flex; align-items:center; justify-content:space-between; padding:6px 8px; }
-.model-menu button.model-connect { font:inherit; padding:4px 10px; color:#166747; background:#ecf6ef; border:1px solid #bfd4c8; border-radius:6px; }
+.model-menu button.model-connect { white-space:nowrap; flex:none; font:inherit; padding:4px 10px; color:#166747; background:#ecf6ef; border:1px solid #bfd4c8; border-radius:6px; }
 
 
 #capability-list .capability-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px; }
@@ -583,9 +584,9 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 .model-option:has(.model-action:not([hidden])) .model-size { cursor:pointer; }
 
 .asr-presets { border-block:1px solid #e1ebe6; padding:6px 0; }
-.model-menu .asr-preset { display:flex; justify-content:space-between; align-items:center; width:100%; gap:6px; padding:6px 8px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; font:inherit; }
+.model-menu .asr-preset { display:flex; min-height:36px; justify-content:space-between; align-items:center; width:100%; gap:6px; padding:6px 8px; border:0; border-radius:7px; background:transparent; color:inherit; text-align:left; font:inherit; }
 .asr-preset span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.asr-preset small { flex:none; color:#18614c; }
+.asr-preset small { flex:none; width:auto; white-space:nowrap; color:#18614c; font:500 12px/1.4 system-ui,sans-serif; }
 .model-menu .asr-preset:enabled:is(:hover,:focus-visible) { background:#e7f5ec; }
 .model-menu .asr-preset:disabled, .asr-preset:disabled small { cursor:default; color:#65766d; opacity:1; }
 

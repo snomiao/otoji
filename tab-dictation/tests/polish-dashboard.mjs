@@ -170,6 +170,9 @@ try {
   await page.locator('#asr-model-trigger').click()
   const modelMenu=page.locator('#asr-model-menu')
   await modelMenu.getByRole('button',{name:'查看权限 ↗'}).waitFor()
+  assert.equal(await modelMenu.locator('.asr-preset small').count(),3)
+  assert.ok(await modelMenu.locator('.asr-preset small').evaluateAll(items=>items.every(el=>
+    el.getBoundingClientRect().height<24 && el.scrollWidth<=el.clientWidth+1)))
   await modelMenu.getByRole('button',{name:'连接',exact:true}).click()
   await page.locator('[data-guide=app]').waitFor()
   await page.keyboard.press('Escape')
