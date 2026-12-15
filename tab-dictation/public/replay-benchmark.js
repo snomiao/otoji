@@ -81,7 +81,7 @@
         (heap?.jsHeapSizeLimit > 0 && heap.usedJSHeapSize >= heap.jsHeapSizeLimit * .85)) {
       throw Error('可用内存不足，跳过浏览器测试')
     }
-    if (mode === 'qwen') {
+    if (mode === 'qwen' || mode === 'whisper-tiny-gpu') {
       const adapter = await navigator.gpu?.requestAdapter()
       signal.throwIfAborted()
       if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') {
@@ -182,7 +182,7 @@
 
   async function run(path, sample, signal, options = {}) {
     const mode = path?.mode
-    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen', 'browser-whisper-tiny', 'browser-whisper-base'].includes(mode) ||
+    if (!['byok', 'lite', 'qwen', 'browser-lite', 'browser-qwen', 'browser-whisper-tiny', 'browser-whisper-base', 'browser-whisper-tiny-gpu'].includes(mode) ||
         !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
       throw Error('请选择识别路径和最长 15 秒的测试录音')
     }
