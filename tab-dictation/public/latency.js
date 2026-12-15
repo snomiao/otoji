@@ -218,7 +218,7 @@
       clips.forEach(({label},i)=>{add(source,'option',(label.startsWith('真人')?'':'合成 · ')+label).value=String(i)})
       const sampleKey='otoji.asr.demo.v2'
       try {
-        const saved=sessionStorage.getItem(sampleKey)
+        const saved=localStorage.getItem(sampleKey)
         if(saved && Array.from(source.options).some(o=>o.value===saved))source.value=saved
       } catch {}
       play=add(row,'button','▶ 试听')
@@ -241,7 +241,7 @@
       }
       add(credit,'span','已调整响度并转为 MP3。SenseVoice 支持中、英、日、韩、粤语。')
       source.onchange=()=>{
-        try {sessionStorage.setItem(sampleKey,source.value)} catch {}
+        try {localStorage.setItem(sampleKey,source.value)} catch {}
         stopPreview()
         caption.textContent=clips[source.value]?.reference || ''
         demoConsent.checked=false

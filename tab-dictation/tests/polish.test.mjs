@@ -13,7 +13,7 @@ const token = randomBytes(32).toString('base64url')
 const now = 120000
 
 function load(bindings = {}) {
-  const window = {}
+  const window = bindings.window || {}
   runInNewContext(source, {
     URL, window, crypto, AbortController, TextEncoder, TextDecoder, Date: { now: () => now }, ...bindings,
   })
@@ -979,4 +979,120 @@ test('origin shares a queue and complete traces across tabs while scheme, port a
   assert.ok(!JSON.stringify(s.reports).includes(token))
   assert.equal(s.events.at(-1).tab,second.tab)
   s.close()
+})
+
+// Simulate fresh documents on the same origin. No request runs until mic ready.
+function mountedPreference(store,{models=async()=>[{name:'qwen3:4b',size:1024}],browser=false,nano}={}) {
+  const h=dashboardUI(), requests=[]
+  h.ui.document.documentElement={dataset:{browser:String(browser)}}
+  const {mount}=load({
+    window:{OtojiBrowserPolish:nano},localStorage:store,document:h.ui.document,setTimeout,clearTimeout,
+    fetch:()=>assert.fail('unexpected API request')
+  })
+  const dashboard=mount({...h.ui,localModels:models,
+    localRequest:async body=>{requests.push(body);return {text:'Hello.'}}})
+  const field=id=>h.byId.get('polish-'+id)
+  return {...h,requests,dashboard,field}
+}
+
+test('persist only local polish model, enabled intent and range; restore after inventory and gate on mic readiness',async()=>{
+  const data=new Map()
+  const store={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)}
+  const first=mountedPreference(store)
+  await flush()
+  first.field('model').value='qwen3:4b'
+  first.field('model').change()
+  first.field('range').value='sentence'
+  first.field('range').change()
+  first.field('enabled').checked=true
+  first.field('enabled').change()
+  first.dashboard.stop()
+  first.dashboard.dispose()
+  assert.deepEqual([...data.keys()],['otoji.polish.v1'])
+  assert.deepEqual(JSON.parse(data.get('otoji.polish.v1')),{model:'qwen3:4b',range:'sentence',enabled:true})
+  const next=mountedPreference(store)
+  assert.equal(next.dashboard.isEnabled(),false)
+  await flush()
+  assert.equal(next.dashboard.activeModel(),'qwen3:4b')
+  assert.equal(next.field('enabled').checked,true)
+  assert.equal(next.field('range').value,'sentence')
+  next.dashboard.update(log('early'),next.node(),'early')
+  await flush()
+  assert.deepEqual(next.sent,[])
+  assert.deepEqual(next.requests,[])
+  next.dashboard.ready()
+  next.dashboard.update(log('hello'),next.node(),'turn')
+  await flush()
+  assert.equal(next.requests.length,1)
+  assert.equal(next.requests[0].model,'qwen3:4b')
+  assert.equal(next.requests[0].includeContext,false)
+  next.dashboard.stop()
+  next.dashboard.ready()
+  assert.equal(next.dashboard.activeModel(),'qwen3:4b')
+  next.field('enabled').checked=false
+  next.field('enabled').change()
+  next.dashboard.dispose()
+  const off=mountedPreference(store)
+  await flush()
+  assert.equal(off.field('model').value,'qwen3:4b')
+  assert.equal(off.dashboard.isEnabled(),false)
+  off.dashboard.dispose()
+})
+
+test('local preferences never authorize cloud, leak API details or fallback when missing',async()=>{
+  let raw=JSON.stringify({model:'qwen3:4b',range:'page',enabled:true})
+  const store={getItem:()=>raw,setItem:(_,v)=>{raw=v}}
+  for(const options of [{models:async()=>[]},{browser:true}]){
+    const h=mountedPreference(store,options)
+    await flush()
+    assert.equal(h.dashboard.isEnabled(),false)
+    assert.equal(h.field('range').value,'page')
+    h.dashboard.dispose()
+  }
+  const gate=Promise.withResolvers()
+  const h=mountedPreference(store,{models:()=>gate.promise})
+  h.field('model').value='byok'
+  h.field('model').change()
+  h.field('byok-url').value='https://chat.example.test/v1/chat/completions'
+  h.field('byok-model').value='family/test:small'
+  h.field('byok-key').value=token
+  h.field('byok-consent').checked=true
+  h.field('byok-consent').change()
+  h.field('toggle').click()
+  gate.resolve([{name:'qwen3:4b',size:1024}])
+  await flush()
+  assert.equal(h.dashboard.activeModel(),'byok:family/test:small')
+  h.dashboard.dispose()
+  assert.deepEqual(JSON.parse(raw),{model:'auto',range:'sentence',enabled:false})
+  for(const value of [raw,'{','{"model":"api","enabled":true}','{"model":"byok","enabled":true}']){
+    raw=value
+    const next=mountedPreference(store)
+    await flush()
+    assert.equal(next.dashboard.isEnabled(),false)
+    assert.equal(next.field('byok-key').value||'','')
+    assert.equal(next.field('byok-consent').checked||false,false)
+    next.dashboard.dispose()
+  }
+})
+
+test('saved Gemini Nano only prepares on a local request and never downloads or switches providers',async()=>{
+  let prepared=0,requested=0
+  const nano={available:async()=>true,async prepare(){prepared++},async request(){requested++;return {text:'Hello.'}}}
+  const store={getItem:()=>JSON.stringify({model:'browser',range:'page',enabled:true})}
+  const h=mountedPreference(store,{browser:true,nano})
+  await flush()
+  assert.equal(h.dashboard.activeModel(),'browser')
+  assert.equal(prepared,0)
+  h.dashboard.ready()
+  assert.equal(prepared,0)
+  h.dashboard.update(log('hello'),h.node(),'sample')
+  await flush()
+  assert.equal(prepared,1)
+  assert.equal(requested,1)
+  assert.deepEqual(h.requests,[])
+  h.dashboard.dispose()
+  const next=mountedPreference(store,{nano:{...nano,available:async()=>false}})
+  await flush()
+  assert.equal(next.dashboard.isEnabled(),false)
+  next.dashboard.dispose()
 })
