@@ -274,6 +274,10 @@
       const info=make('span','','')
       bar.append(info)
       if(cloud(id)) apiRow(id,bar,info,spinner)
+      else if(id==='browser-native'){
+        info.textContent='127.0.0.1'
+        if(entry.nativeReady)icon(spinner,'ready','本机 App 已连接')
+      }
       else if(stage==='wake') {
         info.textContent='复用语音识别'
         size.textContent='0 MB'
@@ -409,6 +413,10 @@
         add('browser-'+key,'browser',key,'Whisper '+id)
       }
       if(!polish)add('browser-whisper-tiny-gpu','browser','whisper-tiny-gpu','Whisper Tiny GPU')
+      if(!polish && items.some(o=>o.value==='browser-native')){
+        columns.set('native','本机 App')
+        add('browser-native','native','native','Whisper Small')
+      }
       if(nano)add('browser','browser','browser','Gemini Nano')
       if(site!=='browser' && (!polish || items.some(o=>/^qwen/i.test(o.value)&&!o.disabled))){
         columns.set(site,site==='app'?'本机 localhost':currentPlace)
@@ -488,7 +496,9 @@
       const matrix=['asr','polish'].includes(stage) ? modelMatrix() : null
       for(const o of options()){
         if(o.value==='app'){
-          if(!matrix||site!=='app')connectRow('本机 Otoji App','连接','app',()=>window.TabDictationScreen?.connect('app'))
+          if(stage==='asr' && matrix?.has('browser-native'))
+            connectRow('本机 App · Metal','检查连接','app',()=>window.TabDictationScreen?.connect('app'))
+          else if(stage==='asr'||!matrix||site!=='app')connectRow('本机 Otoji App','连接','app',()=>window.TabDictationScreen?.connect('app'))
           continue
         }
         if(matrix && !matrix.has(o.value)){
@@ -637,6 +647,9 @@
   function mount(signal,changed) {
     const on=(el,event,fn,options)=>el.addEventListener(event,fn,{...options,signal})
     const entries=new Map(), modal=$('provider-dialog')
+    const nativeKey='otoji.native.metal.v1'
+    let nativeKnown=false
+    try {nativeKnown=localStorage.getItem(nativeKey)==='1'}catch{}
     const info={
       wake:['唤醒检测','会将唤醒模式中每句定稿文字发给兼容 OpenAI 的 /chat/completions。模型仅判断是否放行原文，不能改写或生成指令。'],
       asr:['语音识别','会向转写接口发送已分配到普通输入框的语音片段。接口路径须以 /audio/transcriptions 结尾。无焦点、仅记录和唤醒模式不使用此接口。'],
@@ -687,6 +700,11 @@
       o.dataset.added='1'
       select.add(o)
     }
+    function addNative(select){
+      if([...select.options].some(o=>o.value==='browser-native'))return
+      option(select,'browser-native','本机 App · Whisper Small')
+      select.options[select.options.length-1].dataset.export='Metal'
+    }
     decorate=(select,stage,togglePolish)=>{
       if(!select?.options)return
       const local=stage==='wake'||browser && stage!=='polish'
@@ -715,6 +733,7 @@
           select.options[select.options.length-1].dataset.export='WASM · INT8'
         }
         if(stage==='asr'){
+          if(nativeKnown)addNative(select)
           option(select,'browser-whisper-tiny-gpu','浏览器 · Whisper Tiny GPU')
           select.options[select.options.length-1].dataset.export=navigator.gpu && typeof Float16Array!=='undefined' ? 'WebGPU · FP16' : '需要 WebGPU FP16'
         }
@@ -762,6 +781,36 @@
       update()
     }
     for(const key of ['asr','speaker','wake'])decorate($(key+'-model'),key)
+    const connect=$('native-connect'),status=$('native-status')
+    if(connect && status && entries.has('asr')){
+      status.textContent=nativeKnown?'上次已连接，将在使用时重新检查。':''
+      connect.disabled=false
+      on(connect,'click',async event=>{
+        if(!event.isTrusted || connect.disabled)return
+        connect.disabled=true
+        status.textContent='正在检查本机 App…'
+        const entry=entries.get('asr')
+        try{
+          const res=await fetch('http://127.0.0.1:17866/health',{
+            credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+            signal:AbortSignal.any([signal,AbortSignal.timeout(4000)])
+          })
+          if(!res.ok)throw Error()
+          const data=await res.json()
+          if(signal.aborted)return
+          if(data.ok!==true || data.service!=='otoji-native' || data.model!=='Whisper Small' || data.gpu!=='Metal')throw Error()
+          entry.nativeReady=nativeKnown=true
+          try {localStorage.setItem(nativeKey,'1')}catch{}
+          addNative(entry.select)
+          changed?.()
+          status.textContent='已连接 · Whisper Small · Metal。可在语音识别矩阵中选择。'
+        }catch{
+          if(signal.aborted)return
+          entry.nativeReady=false
+          status.textContent='无法连接。请启动本机 Otoji Native，允许浏览器访问本地网络后重试。'
+        }finally{if(!signal.aborted)connect.disabled=false}
+      })
+    }
     const config=key=>entries.get(key)?.config
     const apiOnly=key=>{
       const item=entries.get(key)
@@ -785,7 +834,7 @@
       if(!busy)reset()
     }
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
-    return {config,apiOnly,active,openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
+    return {config,apiOnly,active,get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
   window.TabDictationLocations={mount,decorate(...args){decorate?.(...args)}}
 })()

@@ -749,7 +749,8 @@
     const whisperGPU='browser-whisper-tiny-gpu'
     const whisperNames={[whisperGPU]:'Whisper Tiny GPU','browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
     const isWhisper=mode=>Object.hasOwn(whisperNames,mode)
-    const browserASR = mode => isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
+    const metal='browser-native',metalName='Whisper Small · Metal'
+    const browserASR = mode => mode===metal || isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
     function cacheBrowserModel(signal,progress,mode) {
       return new Promise((resolve,reject)=>{
@@ -1036,7 +1037,7 @@
     if (!history.asrChoice) {
       try {
         const saved = localStorage.getItem(pref)
-        if (['auto','qwen','lite'].includes(saved) || isWhisper(saved) || (!inBrowser && browserASR(saved))) choice = saved
+        if (saved===metal || ['auto','qwen','lite'].includes(saved) || isWhisper(saved) || (!inBrowser && browserASR(saved))) choice = saved
       } catch { /* private browsing */ }
     }
     function showPressure(state) {
@@ -1064,7 +1065,7 @@
       locations?.refresh()
       const remote = locations?.apiOnly('asr')
       const activeMode = current?.choice || resolveChoice()
-      if (place) place.textContent = activeMode==='byok' ? 'API ' : browserASR(activeMode) ? '浏览器' : nativeName
+      if (place) place.textContent = activeMode==='byok' ? 'API ' : activeMode===metal ? '本机 App' : browserASR(activeMode) ? '浏览器' : nativeName
       if(recognize && !recognize.checked){
         $('asr-note').textContent='仅显示音量，录音由「本地录音」独立控制。'
         return
@@ -1076,7 +1077,7 @@
       }
       $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
-        $('model').textContent = isWhisper(choice) ? whisperNames[choice] : decoderMode(choice)==='lite' ? 'SenseVoice Small'
+        $('model').textContent = activeMode===metal ? metalName : isWhisper(choice) ? whisperNames[choice] : decoderMode(choice)==='lite' ? 'SenseVoice Small'
           : decoderMode(choice)==='qwen' ? 'Qwen3-ASR 0.6B' : lowMemory && (!locations?.allowed?.('asr') || locations.allowed('asr').includes('lite'))
             ? '自动 · 优先 SenseVoice' : '自动 · 优先 Qwen3-ASR'
         $('vocabulary').hidden = !inBrowser && choice === 'lite'
@@ -1088,7 +1089,7 @@
         updatePicker()
         return
       }
-      if (!isWhisper(picker.value) && !['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
+      if (picker.value!==metal && !isWhisper(picker.value) && !['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
       history.asrChoice = choice = picker.value
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
@@ -1929,7 +1930,7 @@
       if(key && current?.key===key && dev() && !current.idleWatch && scriptReady() && useScript())watchQuiet(current)
     }
 
-    const asrNames = {qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
+    const asrNames = {native:metalName,qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
     function path(mode) {
       const provider=mode==='byok' ? locations?.config('asr') : null
       const p=polish?.activeModel?.() || ''
@@ -1937,7 +1938,7 @@
       const browser = !provider && (inBrowser || browserASR(mode))
       const host = provider ? new URL(provider.endpoint).host : location.host
       const name = provider ? 'API · '+host+' · '+provider.model :
-        (browser ? '浏览器' : host)+' · '+(whisperNames[mode] || asrNames[decoderMode(mode)])
+        (mode===metal ? '本机 App' : browser ? '浏览器' : host)+' · '+(whisperNames[mode] || asrNames[decoderMode(mode)])
       const label=[name,gate,p].filter(Boolean).join(' → ')
       const id=JSON.stringify([mode,provider?.endpoint,provider?.model,gate,p,$('polish-range')?.value,history.endpointMs,wake?.checked])
       const allowed=locations?.allowed?.('asr')
@@ -1946,9 +1947,9 @@
       const safe = mode===whisperGPU ? !!navigator.gpu && typeof Float16Array!=='undefined' : provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
         (browser ? !!navigator.gpu && typeof Float16Array!=='undefined' &&
           !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
-      return {id,label,mode,device:browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
+      return {id,label,mode,device:mode===metal?'native':browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
     }
-    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...(locations?.config('asr') ? ['byok'] : [])].map(path)
+    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...(locations?.nativeKnown || choice===metal ? [metal] : []),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
     function choose(id) {
       const selected=paths().find(p=>p.id===id)
@@ -2164,7 +2165,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.56', latestLoader = '1.4.4'
+    const latestClient = '1.19.57', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2846,7 +2847,7 @@
             if (buffered) notice(detail)
             else $('action').textContent = '取消准备'
           }
-          progress(isWhisper(s.choice)?'正在准备 '+whisperNames[s.choice]+'…':s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(s.choice===metal?'正在连接本机 App · Metal…':isWhisper(s.choice)?'正在准备 '+whisperNames[s.choice]+'…':s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
             await ctx.resume()
             if (s !== current) return
@@ -2867,7 +2868,7 @@
                 if (!adapter?.features.has('shader-f16') || typeof Float16Array==='undefined')
                   return fail('浏览器 Qwen3-ASR 需要支持 FP16 的 WebGPU。请选浏览器 SenseVoice 或设备识别。')
               }
-              if(onDevice) {
+              if(onDevice && s.choice!==metal) {
                 const mode=decoderMode(s.choice)
                 const cached=isWhisper(s.choice) && (await engine.modelStatus?.())?.[mode]?.downloaded
                 if(!cached)await cacheBrowserModel(s.abort.signal,progress,mode)
@@ -2886,7 +2887,7 @@
                   ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
                   : await engine.prepare(progress, s.abort.signal, decoderMode(s.choice))
               } catch (error) {
-                if (!buffered || current!==s || offlineJR || navigator.onLine===false) throw error
+                if (s.choice===metal || !buffered || current!==s || offlineJR || navigator.onLine===false) throw error
                 progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
                 await new Promise(resolve=>{
                   const done = () => {
@@ -2902,9 +2903,10 @@
             s.engine = prepared
             s.actual = onDevice ? s.choice : s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
-            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+(s.choice===whisperGPU?' · WebGPU':' · WebAssembly') : prepared.model === 'qwen'
+            $('model').textContent = s.choice===metal ? metalName : s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+(s.choice===whisperGPU?' · WebGPU':' · WebAssembly') : prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
+            if (s.choice===metal) return fail('无法使用本机 Whisper Small。请启动 Otoji Native 并允许本地网络访问，再检查连接。')
             if (s.choice==='byok') return fail('请检查转写 API 地址、密钥与模型。')
             if(isWhisper(s.choice))return fail(whisperNames[s.choice]+' 加载失败，请检查网络、缓存空间和内存。')
             if(s.choice==='browser-lite')return fail('浏览器 SenseVoice 准备失败，请检查网络、缓存空间及内存。')

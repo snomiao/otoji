@@ -145,7 +145,7 @@ pub async fn serve(root: &Path, host: &str, path: &str) -> Option<Response<Full<
     } else {
         format!(
             "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-             worker-src 'self'; connect-src 'self' {ws}://{host} https://*.workers.dev; \
+             worker-src 'self'; connect-src 'self' {ws}://{host} http://127.0.0.1:17866 https://*.workers.dev; \
              frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
     };

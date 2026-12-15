@@ -2,7 +2,7 @@
 ;(() => {
   const rate = 16000
   const tails = new Map()
-  const modes = new Set(['byok','lite','qwen','browser-lite','browser-qwen',
+  const modes = new Set(['browser-native','byok','lite','qwen','browser-lite','browser-qwen',
     'browser-whisper-tiny','browser-whisper-base','browser-whisper-tiny-gpu'])
 
   function localURL(file) {
@@ -77,6 +77,7 @@
   }
 
   async function openBrowser(mode, signal, { cacheBrowserModel, engine, managed }) {
+    if(mode==='native')return engine.nativeDecoder()
     const heap = performance.memory
     const gb = navigator.deviceMemory
     if ((gb > 0 && gb <= (mode === 'qwen' ? 4 : 1)) ||
@@ -126,7 +127,7 @@
       if (result && !signal.aborted && options.offer) {
         // session() already detached every benchmark handler. Ownership
         // transfers synchronously unless the recipient declines or throws.
-        try { if (options.offer(worker) !== false) return } catch {}
+        try { if (mode!=='native' && options.offer(worker) !== false) return } catch {}
       }
       worker.terminate()
     })

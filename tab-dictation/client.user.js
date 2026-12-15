@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.56
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 修复定时关闭时的口令发送，支持按名发送听写草稿。
+// @version      1.19.57
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 支持通过本机 App 使用 Mac 的 Metal 语音识别。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -695,7 +695,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.56'
+      document.documentElement.dataset.tabDictationVersion = '1.19.57'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
