@@ -385,8 +385,8 @@
       else if (byok()) modelInfo.textContent = '自带密钥 · OpenAI 兼容接口，仅提供建议。'
       else if (useApi()) modelInfo.textContent = 'DeepSeek · 确认发送范围并填写私有 Worker 配置后才会启用。'
       else if (inventory) modelInfo.textContent = inventory
-      else if (selected === 'auto') modelInfo.textContent = '按可用内存选择本机 Qwen，不会自动转到云端。'
-      else modelInfo.textContent = installed.has(selected) ? '使用所选本机模型。' : '所选模型不可用，请重新选择。'
+      else if (selected === 'auto') modelInfo.textContent = 'Ollama 已连接 · 按听写服务器可用内存选择 Qwen。'
+      else modelInfo.textContent = installed.has(selected) ? 'Ollama 已连接 · 在听写服务器上运行。' : '所选模型不可用，请重新选择。'
     }
     // Matrix picks are trusted clicks, but the enabled checkbox is updated
     // programmatically. Notify the route and location badges on settlement.
@@ -431,7 +431,7 @@
               !Number.isSafeInteger(size) || size <= 0) continue
           installed.set(name,name + ' · ' + Math.ceil(size / 1000000) + ' MB')
         }
-        inventory = installed.size ? '' : '本机模型不可用，请先安装 Qwen。'
+        inventory = installed.size ? '' : '听写服务器上的本地模型不可用。请启动 Ollama 并运行 ollama pull qwen2.5:3b。'
         options()
         restoreLocal()
       } catch {
