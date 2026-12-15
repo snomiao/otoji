@@ -220,7 +220,7 @@ function fixture({controller,privateBrowser=false,fp16,metrics=false,fresh=false
   const field = document.getElementById
   runInContext(app, context)
   return Object.assign(state, {
-    document, permission, field, emit, update, styles, hide:()=>context.window.dispatchEvent(new Event('pagehide')),
+    window:context.window, document, permission, field, emit, update, styles, hide:()=>context.window.dispatchEvent(new Event('pagehide')),
     async start() {
       field('toggle').click()
       await flush()
@@ -282,17 +282,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.34/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.35/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.34 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.35 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.34'
+  data.tabDictationVersion = '1.19.35'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.35'
+  data.tabDictationVersion = '1.19.36'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -307,7 +307,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.34'
+  data.tabDictationVersion = '1.19.35'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1083,6 +1083,32 @@ test('interim previews update on revisions without dispatching a wake command',a
   for(const text of ['小音小音','小心'])h.sockets[0].log({target:'no-target-1',reason:'no-target',text,sentences:[text],finalized:0})
   assert.deepEqual(previews,['语音指令 › 小音小音','小心'])
   assert.deepEqual(actions,[])
+  h.emit('stop')
+})
+
+test('radio dispatches only new finals and never exposes mic credentials',async()=>{
+  const h=fixture(), calls=[], wakes=[]
+  h.field('wake-enabled').checked=h.field('named-input').checked=true
+  h.document.documentElement.dataset.tabDictationVersion='1.19.35'
+  h.window.OtojiRadio={names:()=>['星辰云雀'],route:r=>{calls.push(r);return r.text.startsWith('星辰云雀')}}
+  h.document.addEventListener('tab-dictation:wake-log',e=>wakes.push(JSON.parse(e.detail)))
+  await h.start()
+  const socket=h.sockets[0]
+  h.emit('radio-peers')
+  assert.ok(socket.sent.some(data=>typeof data==='string' && JSON.parse(data).manual?.includes('星辰云雀')))
+  const line='星辰云雀，测试。'
+  const row={sentences:[line],finalized:1}
+  socket.log({...row,finalized:0})
+  socket.log(row)
+  socket.log(row)
+  socket.log({sentences:[line,'继续本地听写。'],finalized:2})
+  socket.log({...row,target:'B',reason:'sensitive'})
+  socket.log({...row,target:'B',reason:'written'})
+  assert.deepEqual(calls.map(r=>[r.text,r.final]),[[line,false],[line,true],['继续本地听写。',true]])
+  assert.equal(calls[0].key,calls[1].key)
+  assert.notEqual(calls[1].key,calls[2].key)
+  assert.ok(!JSON.stringify(calls).includes('a'.repeat(48)))
+  assert.deepEqual(wakes[2].radioIndices,[0])
   h.emit('stop')
 })
 

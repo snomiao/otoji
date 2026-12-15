@@ -452,6 +452,17 @@ test('hub decides once per final in order across binds, named fragments, command
   assert.equal(hub.sync.shouldSuppress({text:'小音小音，帮助'}),true)
 })
 
+test('radio retains receipt order without executing a local command or losing the next sentence',async()=>{
+  const decisions=[]
+  const {first,log}=fixture({onDecision:(msg,i,suppress)=>decisions.push([i,suppress])})
+  const lines=['小音小音绑定唤醒词，小林立即执行。','小林，今天下午，完毕。']
+  log(lines,{radioIndices:[0]})
+  log(lines,{radioIndices:[0]})
+  await sleep(10)
+  assert.deepEqual(decisions,[[0,true],[1,false]])
+  assert.equal(first.el.value,'draft')
+})
+
 test('failed routes never fall back to focus and invalid sessions issue no decisions',async()=>{
   const decisions=[]
   const {hub,first,log,disable}=fixture({onDecision:(msg,i,suppress)=>decisions.push(suppress)})

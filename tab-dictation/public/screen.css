@@ -675,6 +675,38 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
  #asr-benchmark td:nth-child(7)::before {content:'内存'}
 }
 
+#radio-dialog {box-sizing:border-box;width:min(510px,96vw);max-width:none;max-height:92dvh;padding:18px;border:1px solid #c7dbd3;border-radius:16px;background:#fff;color:#163e35;font:14px/1.5 system-ui;box-shadow:0 22px 64px #112a2226}
+#radio-dialog::backdrop {background:#092b245e}
+#radio-dialog header,.radio-row,#radio-peers {display:flex;align-items:center;gap:6px;margin:7px 0}
+#radio-dialog header {margin-top:0}
+#radio-title {font-size:19px}
+#radio-dialog header button,#radio-count {margin-left:auto}
+#radio-dialog label {display:block;font-weight:600;margin-top:14px}
+#radio-dialog p,#radio-dialog small,#radio-dialog details {font-size:12px;color:#516d62;margin:6px 0}
+#radio-dialog summary {cursor:pointer;margin-top:14px}
+#radio-dialog :is(input:not([type=checkbox]),select,button) {border-radius:8px;border:1px solid #c2d7ca;padding:7px 9px;min-width:0;background:#fff;color:inherit;font:inherit;height:36px;box-sizing:border-box}
+#radio-dialog button {cursor:pointer;white-space:nowrap;flex:none}
+#radio-dialog button:enabled:hover {border-color:#17634a;background:#eef7f2}
+#radio-dialog :disabled {opacity:.72;cursor:default}
+#radio-dialog .radio-row input {flex:1}
+#radio-dialog select {max-width:36%}
+#radio-dialog #radio-join,#radio-dialog #radio-send {background:#145e46;color:white}
+#radio-dialog #radio-code {font:13px monospace}
+#radio-peers {flex-wrap:wrap}
+#radio-dialog #radio-peers button {background:#e7f4ef;color:#155e47;height:auto;padding:4px 8px;white-space:normal;overflow-wrap:anywhere}
+#radio-status,#radio-count,#radio-notice {font-size:12px;overflow-wrap:anywhere}
+#radio-notice {color:#90520d}
+#radio-messages {overflow:auto;max-height:24dvh;background:#f4f8f6;border-radius:10px}
+#radio-messages div {padding:6px 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+#radio-messages b {display:block;font-size:11px;color:#4b6f60}
+#radio-open[data-online=true] {color:#fff;background:#176449}
+@media(max-width:400px){#radio-dialog {padding:12px}#radio-dialog button {padding-inline:6px}}
+
+#radio-dialog[data-joined=true] :is(.radio-help,header+p,#radio-roll,#radio-rename) {display:none}
+#radio-dialog[data-joined=true] label {margin-top:7px}
+#radio-dialog[data-joined=true] #radio-messages {max-height:18dvh}
+#radio-dialog[data-joined=true] #radio-messages:empty::after {display:block;padding:10px;color:#50695d;content:'消息仅保留到退出电波'}
+
 /* GENERATED REPLAY STYLES */
 #replay-dialog {
   --ink:#163e34;

@@ -185,7 +185,7 @@ SHARED_HEADERS = {
     "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
     "Content-Security-Policy": (
         "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 https:; "
+        "worker-src 'self'; connect-src 'self' ws://127.0.0.1:17860 wss://otoji.org/signal/ https:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
 }
