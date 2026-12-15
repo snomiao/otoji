@@ -310,7 +310,7 @@
       }
     }
 
-    return {update,close}
+    return {update,close,running:()=>[...pages.values()].some(page=>page.pending>0)}
   }
 
   function mount({root,send,state,onPolish,onOutput,localRequest,localModels}) {
@@ -787,6 +787,7 @@
         model.dispatchEvent(new Event('change',{bubbles:true}))
       },
       isEnabled() { return !!agent },
+      running() { return !!agent?.running?.() },
       activeModel() {
         if (!agent) return null
         return offline ? selected : byok() ? 'byok:' + requestedModel : 'api'
