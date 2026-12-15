@@ -1198,6 +1198,82 @@ test('module worker pads utterance boundaries with silence and ignores noise-onl
   assert.ok(seen.subarray(2560, -2560).every(x => x === .25))
 })
 
+test('Qwen keeps intentional affirmations but rejects repeated 嗯 from silence or a short noise burst', async () => {
+  const sent = []
+  const self = {postMessage:message=>sent.push(message)}
+  let hypothesis = '嗯，嗯嗯。'
+  runInNewContext(source('worker.js').replace(/^import .*$/gm, ''), {
+    self, prepareQwen:async()=>async()=>hypothesis
+  })
+  await self.onmessage({data:{type:'prepare',mode:'qwen'}})
+  let id = 0
+  async function decode(samples,final) {
+    await self.onmessage({data:{type:'decode',id:++id,samples,final}})
+    assert.equal(sent.at(-1).id,id)
+    return sent.at(-1).text
+  }
+  const voiced = (length, amplitude = .05) => Float32Array.from({length},
+    (_,i)=>amplitude*Math.sin(2*Math.PI*i/80))
+
+  const quiet = voiced(6400,.004)
+  const offset = Float32Array.from(quiet,v=>v+.024)
+  const burst = quiet.slice()
+  burst.set(voiced(640), 1600)
+  for (const samples of [new Float32Array(6400),quiet,offset,burst]) {
+    assert.equal(await decode(samples,false),'')
+    assert.equal(await decode(samples,true),'')
+  }
+
+  const twoAffirmations = new Float32Array(3200)
+  twoAffirmations.set(voiced(640),0)
+  twoAffirmations.set(voiced(640),1600)
+  assert.equal(await decode(twoAffirmations,true),'嗯，嗯嗯。')
+  hypothesis = '嗯嗯。'
+  assert.equal(await decode(quiet,true),'')
+  assert.equal(await decode(twoAffirmations,true),'嗯嗯。')
+  hypothesis = '嗯。'
+  assert.equal(await decode(voiced(640),true),'嗯。')
+  hypothesis = '好。'
+  assert.equal(await decode(voiced(640),true),'好。')
+  hypothesis = '嗯嗯，好。'
+  assert.equal(await decode(voiced(640),true),'嗯嗯，好。')
+})
+
+test('Whisper and SenseVoice retain their own repeated affirmations', async () => {
+  const worker = source('worker.js').replace(/^import .*$/gm, '')
+    .replace("import('./whisper.js')", 'whisper')
+  for (const mode of ['whisper-tiny','lite']) {
+    const sent = []
+    const self = {postMessage:message=>sent.push(message)}
+    runInNewContext(worker, {
+      self, whisper:{prepareWhisper:async()=>async()=>'嗯嗯。'},
+      warmSenseVoice:async()=>{}, sttRecognize:async()=>({text:'嗯嗯。',event:'Speech'})
+    })
+    await self.onmessage({data:{type:'prepare',mode}})
+    assert.equal(sent.at(-1).type,'ready')
+    await self.onmessage({data:{type:'decode',id:1,samples:new Float32Array(3200),final:true}})
+    assert.equal(sent.at(-1).text,'嗯嗯。')
+  }
+})
+
+test('an empty final from the Qwen worker leaves a previously finalized sentence alone', async () => {
+  const h = harness('qwen')
+  await h.start()
+  h.query(a,1000,1000)
+  h.audio(1000,13,t=>t<1060 ? .05 : 0)
+  h.query(a,1000,1260)
+  assert.equal(h.tasks[0].final,true)
+  h.finish(0,'Keep this sentence.')
+  h.audio(1260,13,t=>t<1320 ? .05 : 0)
+  h.query(a,1000,1520)
+  assert.equal(h.tasks[1].final,true)
+  h.finish(1,'')
+  const result = h.query(a,1000,1520,true).body
+  assert.equal(result.text,'Keep this sentence.')
+  assert.equal(result.finalLength,result.text.length)
+  assert.deepEqual(h.logs.at(-1).sentences,['Keep this sentence.'])
+})
+
 test('Auto chooses lightweight before any Qwen load on small devices or near-exhausted heaps', async () => {
   const MiB = 1024 * 1024
   for (const hints of [

@@ -17,6 +17,31 @@ function progress({ stage, received, total }) {
   lastProgress = message
 }
 
+// Qwen has no non-speech event label. The upstream RMS onset can start a
+// segment on two brief loud frames (including a DC offset). The decoder can
+// then return a run of 嗯 for that segment. Require acoustic evidence only
+// for that repeated-filler hypothesis.
+function unsupportedQwenFiller(text, samples) {
+  if (!/^嗯{2,}$/u.test(text.replace(/[\p{P}\p{Z}\s]/gu,''))) return false
+  const block = 160 // 10 ms at 16 kHz
+  const minVoiced = 8 // Count 80 ms in total, including across pauses.
+  const minVariance = .012 ** 2 // Match the engine's RMS onset threshold.
+  let voiced = 0
+  for (let start = 0; start + block <= samples.length; start += block) {
+    let sum = 0, power = 0
+    for (let i = start; i < start + block; i++) {
+      const value = samples[i]
+      sum += value
+      power += value * value
+    }
+    // Center each block: a microphone DC offset is not speech. Never count
+    // synthetic boundary padding or the full duration of trailing silence.
+    if (power / block - (sum / block) ** 2 > minVariance && ++voiced >= minVoiced)
+      return false
+  }
+  return true
+}
+
 // One disposable ASR benchmark worker, from model preparation through decode.
 // Account only for buffer sizes and explicit destroys. No buffer contents,
 // adapter limits, driver allocations or other workers are observable here.
@@ -55,7 +80,7 @@ function measureBuffers() {
     return finish
   }catch{finish()} // Unpatchable WebGPU is still usable for recognition.
 }
-let recognize, lastProgress, finishBuffers
+let recognize, lastProgress, finishBuffers, isQwen
 // A separate instance shares the ASR worker URL and local WASM runtime.
 // Do not decode the bundled weights or initialize ORT on the ASR path.
 const query = self.location?.search
@@ -91,6 +116,7 @@ if (query === '?mode=smart-turn') {
         const { prepareWhisper } = await import('./whisper.js')
         recognize = await prepareWhisper(data.mode,message => self.postMessage({type:'progress', message}))
       } else await warmSenseVoice(undefined, progress)
+      isQwen = data.mode === 'qwen'
       self.postMessage({ type:'ready' })
     } else if (data.type === 'decode') {
       // Silence around a clipped utterance helps recognize its edge sounds.
@@ -100,7 +126,8 @@ if (query === '?mode=smart-turn') {
       if (privateOnly) privateSamples = samples
       samples.set(data.samples, pad)
       const { text, event, confidence } = recognize ? {text:await recognize(samples,data.names,data.final)} : await sttRecognize(samples)
-      const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
+      const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text) &&
+        (!isQwen || !unsupportedQwenFiller(text,data.samples))
       const result={ type:'result', id:data.id, text:speech ? text.trim() : '' }
       if(speech && Number.isFinite(confidence))result.confidence=confidence
       if(finishBuffers){
