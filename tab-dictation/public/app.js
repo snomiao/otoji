@@ -1843,7 +1843,7 @@
       const safe = provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
         (browser ? !!navigator.gpu && typeof Float16Array!=='undefined' &&
           !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
-      return {id,label,mode,polish:!!p,enabled,safe,browser,remote:!browser}
+      return {id,label,mode,device:browser?'browser':host,polish:!!p,enabled,safe,browser,remote:!browser}
     }
     const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
@@ -1856,10 +1856,10 @@
     }
     if ($('latency') && window.TabDictationLatency) {
       latency=window.TabDictationLatency.mount({root:$('latency'),signal:ui.signal,current:currentPath,paths,choose,
-        environment,canBenchmark:()=>!current,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
+        environment,liveTrack:()=>current?.stream?.getAudioTracks()[0],canBenchmark:()=>!current?.registering,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
         benchmark:window.OtojiBenchmark && (async (candidate,sample,signal)=>{
           const item=paths().find(p=>p.id===candidate.id)
-          if(current || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
+          if(current?.registering || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
           return window.OtojiBenchmark.run(item,sample,signal,{
             inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
             api:item.mode==='byok'?locations.config('asr'):undefined
@@ -2015,7 +2015,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.46', latestLoader = '1.4.4'
+    const latestClient = '1.19.47', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []

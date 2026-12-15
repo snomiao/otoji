@@ -42,6 +42,42 @@ try {
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   }
   await p.keyboard.press('Escape')
+  // Keep a real (synthetic Chrome) capture track alive across cancel and test.
+  await p.evaluate(async()=>{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true})
+    window.original=stream.getAudioTracks()[0]
+    navigator.mediaDevices.getUserMedia=async()=>{throw Error('unexpected second capture')}
+    const root=document.createElement('section')
+    root.id='fork'
+    document.body.append(root)
+    const paths=['a','a','b'].map((device,i)=>({device,id:String(i),browser:true,label:'model '+i}))
+    const busy=new Set()
+    window.stats={peak:0,count:0,collision:false}
+    TabDictationLatency.mount({root,current:()=>paths[0],paths:()=>paths,liveTrack:()=>original,
+      benchmark:async(path,pcm)=>{
+        if(busy.has(path.device)) stats.collision=true
+        busy.add(path.device)
+        stats.peak=Math.max(stats.peak,busy.size)
+        if(pcm.some(x=>x))stats.count++
+        await new Promise(resolve=>setTimeout(resolve,25))
+        busy.delete(path.device)
+        return {text:'sample'}
+      }})
+  })
+  await p.locator('#fork > button').click()
+  const fork=p.locator('#fork dialog')
+  await fork.getByText('录音并测试',{exact:true}).click()
+  await fork.getByText('结束录音',{exact:true}).waitFor()
+  await fork.getByText('取消',{exact:true}).click()
+  await fork.getByText('已取消测试。').waitFor()
+  assert.equal(await p.evaluate(()=>original.readyState),'live')
+  await fork.locator('select').selectOption('demo')
+  await fork.getByText('测试全部样音').click()
+  await fork.getByText('已完成 3 / 3 条路径。').waitFor()
+  assert.deepEqual(await p.evaluate(()=>stats),{peak:2,count:12,collision:false})
+  assert.equal(await fork.locator('details p').count(),12)
+  assert.equal(await p.evaluate(()=>original.readyState),'live')
+  await p.evaluate(()=>original.stop())
   assert.deepEqual(errors,[])
   assert.deepEqual(unexpected,[])
   console.log('ASR matrix, isolated synthetic recording, stubbed scoring, local-only and no archival passed')

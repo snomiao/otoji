@@ -13,7 +13,7 @@
   const reference='明天上午九点，林小雨在上海测试 Otoji 语音识别。'
   const normalize=s=>Array.from(s.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu,''))
   // Character accuracy, with substitutions, insertions and deletions counting equally.
-  function accuracy(text) {
+  function accuracy(text,reference) {
     const a=normalize(reference), b=normalize(text.slice(0,512))
     let prev=Array.from({length:a.length+1},(_,i)=>i)
     for (const [j,c] of b.entries()) {
@@ -36,7 +36,7 @@
   }
 
   // A dedicated, short-lived capture never connects to the delivery or replay pipeline.
-  async function capture(signal,onReady) {
+  async function capture(signal,onReady,live) {
     const pcm=new Int16Array(16000*10), floors=[]
     let stream, worklet, timer, released=false, size=0, voiced=0
     const context=new AudioContext({latencyHint:'interactive'})
@@ -50,8 +50,8 @@
     }
     signal.addEventListener('abort',release,{once:true})
     try {
-      const request=navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,
-        noiseSuppression:true,autoGainControl:true},video:false}).then(s=>{
+      const request=(live ? Promise.resolve(new MediaStream([live.clone()])) : navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,
+        noiseSuppression:true,autoGainControl:true},video:false})).then(s=>{
         if (released || signal.aborted || context.state==='closed') s.getTracks().forEach(t=>t.stop())
         else stream=s
       })
@@ -95,7 +95,7 @@
       pcm.fill(0)
     }
   }
-  function mount({root,signal,current,paths,choose,benchmark,canBenchmark=()=>!current(),environment=()=>({}),onEnvironment}) {
+  function mount({root,signal,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
     const samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
     let armed, message='', closed=false, run, finishCapture, consentKey='', lastMic='', lastNoise
     function env() {
@@ -140,10 +140,16 @@
     panel.style.overflowX = 'auto'
     const note = add(panel,'p')
     note.setAttribute('role','status')
-    let consent, destinations, start, finish, cancel
+    let source, prompt, hint, report, consent, destinations, start, finish, cancel
     if (benchmark) {
-      add(panel,'p','关闭听写后，单独录制一次，最长 10 秒。请照读下句，读完点「结束录音」。依次测试各路径，可能下载模型。测试录音不存档，不写入聊天框。')
-      add(panel,'strong',reference)
+      source=add(panel,'select')
+      source.setAttribute('aria-label','测试音频')
+      add(source,'option','我的声音').value='mic'
+      add(source,'option','多语言样音 · 中 / 英 / 西 / 法').value='demo'
+      source.onchange=()=>{consent.checked=false; consentKey=''; message=''; refresh()}
+      hint=add(panel,'p')
+      prompt=add(panel,'strong',reference)
+      add(panel,'small','不同设备并行，同一设备依次测试。可能下载模型。')
       const label=add(panel,'label')
       label.style.display='block'
       consent=add(label,'input')
@@ -158,6 +164,8 @@
       finish=add(controls,'button','结束录音')
       cancel=add(controls,'button','取消')
       for(const btn of [start,finish,cancel]) btn.type='button'
+      report=add(panel,'details')
+      report.hidden=true
       start.onclick=event=>{if (!event || event.isTrusted) return testAll()}
       finish.onclick=()=>finishCapture?.()
       cancel.onclick=()=>run?.abort()
@@ -220,61 +228,99 @@
       const controller=run=new AbortController()
       consent.checked=false
       consentKey=''
-      message='正在请求麦克风权限…'
+      const demo=source.value==='demo'
+      message=demo?'正在解码样音…':'正在准备麦克风…'
+      report.replaceChildren()
+      report.hidden=true
       refresh()
-      let recording
+      let clips=[]
       try {
-        recording=await capture(controller.signal,finish=>{
-          finishCapture=finish
-          message='正在录音，请朗读参考句。'
-          refresh()
-        })
-        finishCapture=undefined
+        if(demo) clips=await window.otojiDemoAudio()
+        else {
+          const recording=await capture(controller.signal,finish=>{
+            finishCapture=finish
+            message='正在录音，请朗读参考句。'
+            refresh()
+          },liveTrack())
+          finishCapture=undefined
+          controller.signal.throwIfAborted()
+          if (!recording) { message='没有检测到足够的语音，请靠近麦克风重试。'; return }
+          lastMic=recording.mic
+          lastNoise=recording.noise
+          onEnvironment?.({mic:lastMic,noise:lastNoise})
+          clips=[{...recording,label:'录音',reference}]
+        }
         controller.signal.throwIfAborted()
-        if (!recording) { message='没有检测到足够的语音，请靠近麦克风重试。'; return }
-        lastMic=recording.mic
-        lastNoise=recording.noise
-        onEnvironment?.({mic:lastMic,noise:lastNoise})
-        let completed=0
-        for (const [i,p] of list.entries()) {
+        report.hidden=false
+        add(report,'summary','逐句结果')
+        const groups=new Map()
+        for(const p of list){
+          const device=p.peerId || p.device || 'default'
+          if(!groups.has(device)) groups.set(device,[])
+          groups.get(device).push(p)
+        }
+        let completed=0, count=0, changed=false
+        const check=p=>{
           controller.signal.throwIfAborted()
           const allowed=eligible()
           if (!canBenchmark() || !allowed.some(item=>item.id===p.id) || key(allowed)!==approved) {
-            message='配置已改变，测试已停止。'
-            return
-          }
-          message=(i+1)+' / '+list.length+' · 正在测试 '+p.label
-          refresh()
-          const context=env()
-          const copy=recording.pcm.slice()
-          try {
-            const begin=performance.now()
-            const result=await benchmark(p,copy,controller.signal)
-            const elapsed=performance.now()-begin
+            changed=true
+            controller.abort()
             controller.signal.throwIfAborted()
-            if (typeof result?.text!=='string') throw Error()
-            const speed=Number.isFinite(result.elapsedMs)&&result.elapsedMs>=0?result.elapsedMs:elapsed
-            const reported=Number.isFinite(result.memoryBytes)&&result.memoryBytes>0
-            const memory=reported?result.memoryBytes:p.browser?performance.memory?.usedJSHeapSize:undefined
-            const kind=reported?result.memoryKind||'实测':'页面 JS 堆'
-            const values=trials.get(p.id)||[]
-            values.push({...context,at:Date.now(),quality:accuracy(result.text),speed,memory,kind})
+          }
+        }
+        const jobs=Array.from(groups.values(),async group=>{
+          for(const p of group){
+            const scores=[]
+            for(const clip of clips){
+              check(p)
+              message='正在测试 '+(++count)+' / '+(list.length*clips.length)+' · '+p.label+' · '+clip.label
+              refresh()
+              const copy=clip.pcm.slice()
+              try {
+                const begin=performance.now()
+                const result=await benchmark(p,copy,controller.signal)
+                const elapsed=performance.now()-begin
+                check(p)
+                if(typeof result?.text!=='string')throw Error()
+                const speed=Number.isFinite(result.elapsedMs)&&result.elapsedMs>=0?result.elapsedMs:elapsed
+                const reported=Number.isFinite(result.memoryBytes)&&result.memoryBytes>0
+                const memory=reported?result.memoryBytes:p.browser?performance.memory?.usedJSHeapSize:undefined
+                const kind=reported?result.memoryKind||'实测':'页面 JS 堆'
+                const quality=accuracy(result.text,clip.reference)
+                scores.push({quality,speed,memory,kind})
+                add(report,'p',p.label+' · '+clip.label+' · '+Math.round(quality*100)+'% · '+ms(speed)+' ｜ '+clip.reference+' → '+result.text.slice(0,512))
+              } catch {
+                controller.signal.throwIfAborted()
+                add(report,'p',p.label+' · '+clip.label+' · 测试失败')
+              } finally {
+                if(copy.byteLength) copy.fill(0)
+              }
+            }
+            if(scores.length!==clips.length){
+              failures.add(p.id)
+              trials.delete(p.id)
+              continue
+            }
+            const values=(trials.get(p.id)||[]).filter(v=>v.demo===demo)
+            const peak=scores.reduce((a,b)=>(a.memory||0)>(b.memory||0)?a:b)
+            values.push({...env(),at:Date.now(),demo,quality:scores.reduce((n,r)=>n+r.quality,0)/scores.length,
+              speed:median(scores.map(r=>r.speed)),memory:peak.memory,kind:peak.kind})
             trials.set(p.id,values.slice(-5))
             failures.delete(p.id)
             completed++
-          } catch {
-            controller.signal.throwIfAborted()
-            failures.add(p.id)
-            trials.delete(p.id)
-          } finally {
-            if (copy.byteLength) copy.fill(0)
+            refresh()
           }
-        }
+        })
+        const settled=await Promise.allSettled(jobs)
+        if(changed){message='配置已改变，测试已停止。';return}
+        controller.signal.throwIfAborted()
+        if(settled.some(r=>r.status==='rejected'))throw Error()
         message='已完成 '+completed+' / '+list.length+' 条路径。'
       } catch {
-        message=controller.signal.aborted?'已取消测试。':'无法录音，请检查麦克风权限。'
+        message=controller.signal.aborted?'已取消测试。':demo?'样音测试无法完成。':'无法录音，请检查麦克风权限。'
       } finally {
-        recording?.pcm.fill(0)
+        for(const clip of clips)clip.pcm.fill(0)
         finishCapture=run=undefined
         refresh()
       }
@@ -289,13 +335,19 @@
         if (key(available)!==consentKey) consent.checked=false
         consent.disabled=!!run
         consent.hidden=destinations.hidden=!remotePaths.length
-        destinations.textContent=remotePaths.length?'同意将这次录音发给 '+remotePaths.map(p=>p.label).join('、')+' 进行识别。服务商可能留存录音并收费。':''
+        const demo=source.value==='demo'
+        source.disabled=!!run
+        start.textContent=demo?'测试全部样音':'录音并测试'
+        prompt.hidden=demo
+        hint.textContent=demo?'4 段合成语音，不使用麦克风，不外放。按语言平均评分。':
+          '请朗读下句，最长 10 秒。'+(liveTrack()?'听写继续，朗读内容也可能被记录、写入或发送。':'测试录音不存档，不写入聊天框。')
+        destinations.textContent=remotePaths.length?'同意将'+(demo?'4 段样音':'这次录音')+'发给 '+remotePaths.map(p=>p.label).join('、')+' 进行识别。服务商可能留存录音并收费。':''
         start.hidden=!!run
         start.disabled=!canBenchmark() || !available.length
         finish.hidden=!finishCapture
         cancel.hidden=!run
       }
-      note.textContent=message || (benchmark ? (canBenchmark()?'仅测试当前启用的识别路径。':'请先关闭听写再测试。') :
+      note.textContent=message || (benchmark ? (canBenchmark()?'仅测试当前启用的识别路径。':'请等待声纹登记完成。') :
         '测试不会自动开启麦克风或切换正在使用的路径。')
       body.replaceChildren()
       const winner=benchmark?best(list.map(p=>p.id)):undefined
@@ -403,6 +455,7 @@
       complete(row)
     }
     function stop() {
+      if(source && source.value!=='demo')run?.abort()
       pending.clear()
       armed = undefined
       message = ''
