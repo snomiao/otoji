@@ -30,6 +30,49 @@
       '\n请在目标页确认 CAM++ 可用并重新登记。不会自动开麦、传送录音或声纹。'))
       window.open(url.href,'_blank','noopener,noreferrer')
   }
+  function paintSpeed(slot,report){
+    const valid=p=>Number.isFinite(p?.rate) && p.rate>0 && Number.isFinite(p.at)
+    const sample=valid(report)?report:null
+    const points=sample?.points?.slice(-30).filter(valid)||[]
+    const key=JSON.stringify([sample?.rate,sample?.source,sample?.at,sample?.stale,points])
+    if(slot.speedKey===key)return
+    slot.speedKey=key
+    const format=rate=>rate<0.01?'<0.01×':rate<1 && rate>=0.995?'<1×':
+      rate.toFixed(rate<1?2:1)+'×'
+    const describe=p=>{
+      const source={test:'模型测试',usage:'实际听写',probe:'自动探测'}[p.source]||'测量'
+      return source+' · '+new Date(p.at).toLocaleString()+' · '+format(p.rate)
+    }
+    const stale=!!sample?.stale, slow=!!sample && sample.rate<1
+    slot.dataset.slow=String(slow)
+    slot.dataset.stale=String(stale)
+    slot.textContent=sample?(stale?'历史 ':'')+(slow?'慢 ':'')+format(sample.rate):'未测'
+    const detail=sample?(stale?'历史数据 · ':'')+describe(sample)+(slow?' · 低于实时速度':''):
+      '尚无识别速度数据'
+    let trend='',history=''
+    if(points.some(p=>p.rate!==points[0].rate)){
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+      svg.setAttribute('viewBox','0 0 72 18')
+      svg.setAttribute('aria-hidden','true')
+      const min=Math.min(...points.map(p=>p.rate)),max=Math.max(...points.map(p=>p.rate))
+      const lo=Math.min(1,min),hi=Math.max(1,max)
+      const y=rate=>Math.round(16-14*(rate-lo)/(hi-lo))
+      const start=points[0].at,duration=points.at(-1).at-start
+      const x=(p,i)=>1+Math.round(70*(duration>0?(p.at-start)/duration:i/(points.length-1)))
+      const line=d=>{
+        const path=document.createElementNS(svg.namespaceURI,'path')
+        path.setAttribute('d',d)
+        svg.append(path)
+      }
+      line('M0 '+y(1)+'H72')
+      line(points.map((p,i)=>(i?'L':'M')+x(p,i)+' '+y(p.rate)).join(' '))
+      slot.append(svg)
+      trend='最近 '+points.length+' 次，最低 '+format(min)+'，最高 '+format(max)+'。虚线为 1× 实时速度。'
+      history='\n'+points.map(describe).join('\n')
+    }
+    slot.title=detail+(trend?'\n'+trend+history:'')
+    slot.setAttribute('aria-label',detail+' '+trend)
+  }
   // The select remains the runtime's single/auto mode control. Only checked
   // candidates participate in automatic selection, never the entire inventory.
   function mountMenu(entry,signal,configure,forget) {
@@ -45,7 +88,7 @@
     const button=make('button','model-trigger'), panel=make('div','model-menu')
     const title=make('strong','',select.getAttribute('aria-label'))
     const hint=make('span','model-help','多选自动 · 不选即关闭')
-    if(stage==='asr')hint.textContent='按模型和处理位置选择'
+    if(stage==='asr')hint.textContent='1× 为实时速度 · 低于 1× 会积压'
     if(stage==='polish')hint.textContent='Qwen 可多选 · API 需单独授权'
     const guide=make('div','model-guide','左侧勾选多项，点名称只选一项')
     const list=make('div','model-list')
@@ -170,6 +213,7 @@
       else paint()
     }
     const inventory = new Map()
+    const speeds = new Map()
     const probes=new WeakMap()
     let revision = 0, timer, poll
     // One fixed slot. Only a positive probe on this exact configuration earns a checkmark.
@@ -177,9 +221,13 @@
       if(slot.dataset.state===state && slot.title===label)return
       slot.dataset.state=state
       slot.title=label
+      slot.setAttribute('role','img')
+      slot.setAttribute('aria-label',label)
+      slot.removeAttribute('aria-hidden')
       slot.parentElement?.setAttribute('aria-description',label)
       slot.replaceChildren()
       const shapes={
+        download:'M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5',
         saved:'M4 3h12l5 5v13H3V3z M7 3v6h9V3 M7 21v-8h10v8',
         ready:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M7 12l3 3 7-7',
         running:'M12 2a10 10 0 1 1-10 10',
@@ -200,8 +248,8 @@
         const running=m.loaded && (m.running || window.TabDictationLocations.running?.(id))
         if(m.loading || running)icon(c.spinner,'running',m.loading?'加载中':'运行中')
         else if(m.loaded)icon(c.spinner,'ready','已加载')
-        else if(m.downloaded)icon(c.spinner,'saved','已下载')
-        else icon(c.spinner,'idle',c.info.textContent)
+        else if(m.downloaded)icon(c.spinner,'saved','已下载 · 未加载')
+        else icon(c.spinner,'download',c.status)
       }
     }
     function apiRow(id,bar,info,slot){
@@ -246,7 +294,9 @@
       })
     }
     async function refreshModels(){
-      if (!inventory.size || signal.aborted || !open()) return
+      if (signal.aborted || !open()) return
+      for(const [id,slot] of speeds)paintSpeed(slot,window.TabDictationLocations.speed?.(id))
+      if (!inventory.size) return
       const generation=++revision
       const status=await window.TabDictationLocations.inventory?.().catch(()=>null)
       if(signal.aborted || generation!==revision || !open())return
@@ -255,13 +305,13 @@
         if(!model)continue
         const {info,action,size,spinner}=controls
         const disk=model.downloaded===true?'已下载':model.partial?'部分下载':model.downloaded===false?'未下载':'缓存未知'
-        const ram=model.loading?'加载中':'未加载'
         size.textContent=model.mb+' MB'
         size.title='预计下载大小'
         controls.model=model
-        info.textContent=model.loaded?'':model.shared?(model.limited?'服务器内存偏低 · 自动模式优先轻量模型':'服务端共享'):disk+' · '+ram
-        if(info.parentElement)info.parentElement.hidden=!!(model.shared && model.loaded)
+        controls.status=model.shared?'服务端共享 · 当前会话未加载':disk+' · 未加载'
+        info.textContent=!model.loaded && model.shared && model.limited?'服务器内存偏低 · 自动模式优先轻量模型':''
         action.hidden=!!model.shared || (!model.loaded && !model.downloaded && !model.partial)
+        if(info.parentElement)info.parentElement.hidden=action.hidden && !info.textContent
         action.disabled=!!model.loading
         action.textContent=model.loaded?'释放':'删除'
         action.title=model.loaded?'释放内存，保留下载和勾选。下次需要时自动加载。':
@@ -291,7 +341,7 @@
           info.textContent='英、日、西、德、法语'
           icon(spinner,'ready','浏览器模型可用')
         }else{
-          info.textContent='已安装 · 服务端管理'
+          info.textContent='服务端管理'
           icon(spinner,'saved','已安装')
         }
       }
@@ -363,6 +413,12 @@
       fillPresets(dialog,api)
       dialog.showModal()
     }
+    function configurePreset(model,endpoint){
+      configure(entry,false,()=>apply(['byok']))
+      $('provider-url').value=endpoint||''
+      $('provider-model').value=model
+      $('provider-warning').textContent+=' 请按服务商要求核对模型 ID。'
+    }
     function fillPresets(dialog,api){
       const group=make('div','asr-presets')
       group.append(make('div','model-guide','其他模型 · 需自备兼容转写 API'))
@@ -371,6 +427,7 @@
         ['Groq · Whisper Large V3','whisper-large-v3',groq],
         ['Groq · Whisper Large V3 Turbo','whisper-large-v3-turbo',groq],
         ['OpenAI · GPT Transcribe','gpt-transcribe','https://api.openai.com/v1/audio/transcriptions'],
+        ['Qwen3-ASR 0.6B','Qwen/Qwen3-ASR-0.6B'],
         ['Qwen3-ASR 1.7B','Qwen/Qwen3-ASR-1.7B'],
         ['Fun-ASR-Nano 2512','FunAudioLLM/Fun-ASR-Nano-2512'],
         ['SenseVoice Large','']
@@ -383,10 +440,7 @@
         row.addEventListener('click',e=>{
           if(!e.isTrusted || !model || api.disabled || select.disabled || button.disabled)return
           dialog.close()
-          configure(entry,false,()=>apply(['byok']))
-          $('provider-url').value=endpoint||''
-          $('provider-model').value=model
-          $('provider-warning').textContent+=' 请按服务商要求核对模型 ID，未内置此模型。'
+          configurePreset(model,endpoint)
         })
         group.append(row)
       }
@@ -411,6 +465,7 @@
       if(!polish)for(const [id,text] of [['qwen','Qwen3-ASR 0.6B'],['lite','SenseVoice Small']]){
         add(id,site,id,text)
         if(site!=='browser')add('browser-'+id,'browser',id,text)
+        if(id==='qwen')rows.set('qwen17',{title:'Qwen3-ASR 1.7B',modes:new Map()})
       }
       if(!polish)for(const id of ['Tiny','Base']){
         const key='whisper-'+id.toLowerCase()
@@ -431,7 +486,9 @@
         const provider=providerFor(o.value)
         if(!provider)continue
         columns.set('api','API')
-        add(o.value,'api',o.value,provider.model||'自定义')
+        const qwen=!polish && /^(?:Qwen\/)?Qwen3-ASR[- ](0\.6|1\.7)B$/i.exec(provider.model)
+        const key=qwen ? (qwen[1]==='0.6'?'qwen':'qwen17') : o.value
+        add(o.value,'api',key,provider.model||'自定义')
       }
       for(const p of peers)columns.set('peer:'+p.id,p.name)
       panel.style.setProperty('--matrix-width',Math.max(350,Math.min(910,140+(columns.size-peers.length)*210+peers.length*100))+'px')
@@ -456,10 +513,23 @@
         }
         const body=table.createTBody()
         if(!rows.size)rows.set('empty',{title:'暂无模型',modes:new Map()})
-        for(const {title,modes} of rows.values()){
+        for(const [key,{title,modes}] of rows){
           const row=body.insertRow()
           const th=make('th','',title)
           th.scope='row'
+          if(key==='qwen17' && !modes.has('api')){
+            const setup=make('button','model-connect','配置 API')
+            setup.type='button'
+            setup.disabled=select.disabled || !items.some(o=>o.value==='byok' && !o.disabled)
+            setup.title='当前仅支持自备兼容的转写 API'
+            setup.setAttribute('aria-label','配置 Qwen3-ASR 1.7B API')
+            setup.addEventListener('click',event=>{
+              if(!event.isTrusted || setup.disabled || button.disabled || select.disabled)return
+              panel.hidePopover()
+              configurePreset('Qwen/Qwen3-ASR-1.7B')
+            })
+            th.append(setup)
+          }
           row.append(th)
           for(const [place] of columns){
             const cell=row.insertCell()
@@ -468,7 +538,10 @@
             else if(place.startsWith('peer:')){
               cell.textContent='仅文字'
               cell.title='此电台未提供模型推理，不会发送音频或上下文。'
-            }else cell.textContent='—'
+            }else{
+              cell.textContent='—'
+              if(key==='qwen17')cell.title='该位置未提供 Qwen3-ASR 1.7B'
+            }
           }
         }
         scroll.append(table)
@@ -494,6 +567,7 @@
     }
     function render(){
       inventory.clear()
+      speeds.clear()
       const active=document.activeElement
       const focused=list.contains(active)?active:null
       list.replaceChildren()
@@ -551,6 +625,14 @@
         input.setAttribute('aria-label','多选 '+description)
         label.append(input)
         row.append(label,only)
+        if(stage==='asr' && matrix){
+          const slot=make('span','model-speed')
+          slot.id='asr-speed-'+o.value
+          slot.setAttribute('role','img')
+          for(const control of [input,only])control.setAttribute('aria-describedby',slot.id)
+          speeds.set(o.value,slot)
+          only.append(slot)
+        }
         inventoryRow(row,o,size,spinner)
         const host=matrix?.get(o.value)||list
         host.append(row)

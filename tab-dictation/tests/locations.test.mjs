@@ -4,6 +4,44 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 
 const source=readFileSync(new URL('../public/locations.js',import.meta.url),'utf8')
+test('ASR speeds flag slow history, draw the 1× line and leave unchanged cells alone',()=>{
+  class Node {
+    dataset={}
+    children=[]
+    setAttribute(k,v){this[k]=v}
+    set textContent(value){this.text=value;this.children=[]}
+    append(child){this.children.push(child)}
+  }
+  const document={createElementNS:()=>new Node()}
+  const draw=runInNewContext(source.slice(source.indexOf('  function paintSpeed('),
+    source.indexOf('  // The select remains'))+'\npaintSpeed',{document})
+  const slot=new Node()
+  draw(slot,null)
+  assert.equal(slot.text,'未测')
+  const fast={rate:2.1,at:1000,source:'test'}
+  const slow={rate:0.5,at:5000,source:'usage'}
+  draw(slot,{...fast,points:[fast]})
+  assert.equal(slot.text,'2.1×')
+  assert.equal(slot.children.length,0)
+  const report={...slow,stale:true,points:[fast,{rate:1,at:2000,source:'probe'},slow]}
+  draw(slot,report)
+  assert.equal(slot.text,'历史 慢 0.50×')
+  assert.equal(slot.dataset.slow,'true')
+  assert.match(slot.title,/实际听写.*低于实时速度/)
+  assert.match(slot.title,/模型测试[\s\S]*自动探测[\s\S]*实际听写/)
+  assert.match(slot['aria-label'],/历史数据.*1× 实时速度/)
+  const svg=slot.children[0]
+  assert.equal(svg.children[0].d,'M0 12H72')
+  assert.equal(svg.children[1].d,'M1 2 L19 12 L71 16')
+  draw(slot,structuredClone(report))
+  assert.equal(slot.children[0],svg)
+  draw(slot,{...slow,rate:0.999})
+  assert.equal(slot.text,'慢 <1×')
+  assert.equal(slot.children.length,0)
+  draw(slot,{...fast,rate:NaN})
+  assert.equal(slot.text,'未测')
+})
+
 function fixture(url,browser=false,fetch,localStorage) {
   const ids=new Map(),rows=[],opened=[],confirmed=[]
   let choice='',allow=false
