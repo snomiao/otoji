@@ -1071,6 +1071,10 @@
         $('asr-note').textContent='仅显示音量，录音由「本地录音」独立控制。'
         return
       }
+      if(current?.fallback){
+        $('asr-note').textContent='已自动切换至本机 '+current.fallback+'，下次开麦恢复原配置。'
+        return
+      }
       if (remote) {
         $('asr-note').textContent = '仅转写已聚焦的普通输入框。语音会发送至 '+new URL(locations.config('asr').endpoint).host
         if (!current) $('model').textContent = locations.config('asr').model
@@ -2166,7 +2170,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.59', latestLoader = '1.4.4'
+    const latestClient = '1.19.60', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2539,7 +2543,7 @@
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
       const onDevice=browserASR(s.choice)
-      const useBrowser=inBrowser || onDevice || s.choice==='byok'
+      let useBrowser=inBrowser || onDevice || s.choice==='byok'
       if(!inBrowser && useBrowser && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
       if (s.standalone) reflectInstallation()
       s.noASR=recognize?.checked===false
@@ -2611,7 +2615,7 @@
         const echo = await checkEcho(track)
         if (s !== current) return
         $('echo').textContent = echo
-        const buffered = !s.gated && !s.externalAudio
+        let buffered = !s.gated && !s.externalAudio
         // Only unsent mono 16 kHz PCM lives here. A frame owns 20 ms (648 bytes).
         const bufferSeconds = 5 * 60, framesPerSecond = 50
         // Browser-local temporary spill holds only unsent ASR frames. The
@@ -2656,6 +2660,14 @@
           try {
             // Pace replay from audio callbacks, even in background tabs with throttled timers.
             for (let i=0; i<5 && count && current===s && s.ready; i++) {
+              if(!useBrowser && !s.catching){
+                const stamp=performance.now()
+                // JR responds about every 160 ms during continuous PCM. A gap
+                // in capture (sleep, background throttling) restarts this clock.
+                if(s.waitingSince==null || stamp-s.lastWrite>1000)s.waitingSince=stamp
+                s.lastWrite=stamp
+                if(stamp-s.waitingSince>4500)return reconnect('识别服务未响应')
+              }
               if (ws.bufferedAmount > 32000 || ws.busy?.()) {
                 if (!useBrowser && !s.catching && count>40) reconnect('网络拥堵，正在重连')
                 return
@@ -2959,9 +2971,56 @@
         const endpoint = new URL(wsUrl)
         if (!useBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
         if (s.gated && !useBrowser) endpoint.searchParams.set('speaker','1')
+        // Only change the decoder. Keep the capture track, clock and unsent PCM.
+        // An enrolled remote speaker identity cannot be moved to this device.
+        async function localBackup(){
+          if(s.gated || s.noASR)return false
+          const runtime=await browserRuntime()
+          let cached={}
+          try{cached=await runtime.modelStatus?.()||{}}catch{}
+          const known=locations?.nativeKnown
+          const preferred=locations?.allowed?.('asr') || []
+          const modes=['browser-native-qwen','browser-native','browser-qwen','browser-lite',
+            'browser-whisper-base','browser-whisper-tiny',whisperGPU].filter(mode=>{
+              if(mode===s.choice || s.unavailable?.has(mode))return false
+              if(isMetal(mode))return !!known?.has(mode)
+              if(!cached[decoderMode(mode)]?.downloaded)return false
+              if(mode==='browser-qwen' && navigator.deviceMemory<=4)return false
+              return !['browser-qwen',whisperGPU].includes(mode) || (!!navigator.gpu && typeof Float16Array!=='undefined')
+            }).sort((a,b)=>Number(preferred.includes(b))-Number(preferred.includes(a)))
+          for(const mode of modes){
+            if(current!==s)return false
+            const name=metalNames[mode] || whisperNames[mode] || asrNames[decoderMode(mode)]
+            notice('网络中断，正在切换至本机 '+name)
+            let prepared
+            try{
+              prepared=await runtime.prepare(()=>{},s.abort.signal,decoderMode(mode))
+            }catch{continue}
+            if(current!==s){prepared.close();return false}
+            s.gate?.dispose()
+            s.gate=null
+            s.engine=prepared
+            useBrowser=true
+            s.bufferEngine='browser'
+            s.choice=s.actual=mode
+            s.fallback=name
+            if(!inBrowser && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
+            $('model').textContent=name
+            $('vocabulary').hidden=false
+            sleepUI?.setBrowser?.(true)
+            updatePicker()
+            return true
+          }
+          return false
+        }
         function reconnect(reason,delay=1800) {
-          if (s!==current || s.retry) return
-          if (!buffered || useBrowser) return fail(reason)
+          if (s!==current || s.retry || s.switching) return
+          const localFailure=useBrowser && (isMetal(s.choice) || s.choice==='byok')
+          if(s.gated || (useBrowser && !localFailure))return fail(reason)
+          if(localFailure){
+            s.unavailable??=new Set()
+            s.unavailable.add(s.choice)
+          }
           clearTimeout(s.timeout)
           clearInterval(s.keepAlive)
           document.dispatchEvent(new Event('tab-dictation:radio-reset'))
@@ -2982,18 +3041,34 @@
           s.target = s.speech = undefined
           setMode('starting','麦克风已开启',reason)
           notice(reason)
-          s.retry = setTimeout(()=>{
-            s.retry = null
-            if (current===s) connect()
-          },delay)
+          const retry=()=>{
+            s.retry = setTimeout(()=>{
+              s.retry = null
+              if (current===s)connect()
+            },delay)
+          }
+          if(delay!==1800 || (!engine && !locations?.nativeKnown?.size && !globalThis.caches))return retry()
+          s.switching=true
+          if(localFailure){buffered=true;s.engine?.close();s.engine=null}
+          localBackup().catch(()=>false).then(ok=>{
+            if(current!==s)return
+            s.switching=false
+            if(ok)return connect()
+            if(localFailure)return fail('本机备用模型不可用，请检查连接或下载浏览器模型。')
+            notice('没有可用的本机模型，正在重连')
+            retry()
+          })
         }
         function connect() {
+          s.waitingSince=null
+          if(!s.gated && (!useBrowser || s.choice==='byok') && navigator.onLine===false)return reconnect('网络离线，正在寻找本机模型')
           const ws = s.ws = useBrowser ? s.engine.connect({speaker:s.worker,relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint)
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
           ws.onclose = ws.onerror = () => reconnect(useBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
           ws.onmessage = e => {
-            if (s !== current) return
+            if (s !== current || s.ws!==ws || s.switching) return
+            s.waitingSince=null
             const msg = JSON.parse(e.data)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()
@@ -3145,6 +3220,16 @@
               } else s.activate()
             } catch { fail('无法启动音频处理，请检查浏览器权限。') }
           }
+        }
+        if(!s.gated && (!useBrowser || s.choice==='byok')){
+          // Resolve the module while the network is still up. No model download.
+          if(!engine)void browserRuntime().catch(()=>{})
+          window.addEventListener('offline',()=>{
+            if(s!==current || useBrowser && s.choice!=='byok')return
+            clearTimeout(s.retry)
+            s.retry=null
+            reconnect('网络离线，正在寻找本机模型')
+          },{signal:s.abort.signal})
         }
         connect()
       } catch (e) {
