@@ -136,6 +136,7 @@ function installer(hub: string) {
   client = inject(client, /^\/\/[ \t]+@name[ \t]+[^\r\n]+/m, "// @name         Otoji 随页听写 · Browser");
   client = inject(client, /^\/\/[ \t]+@namespace[ \t]+[^\r\n]+/m, `// @namespace    ${hub}/`);
   client = inject(client, /^\/\/[ \t]+@connect[ \t]+[^\r\n]+\r?\n/m, "");
+  client = inject(client, "// @connect      otoji.org\n", "");
   const extra = ["GM_deleteValue", "GM_removeValueChangeListener"]
     .filter((api) => !new RegExp("^//[ \\t]+@grant[ \\t]+" + api + "\\b", "m").test(client))
     .map((api) => "// @grant        " + api + "\n").join("");

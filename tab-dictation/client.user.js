@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.36
+// @version      1.19.37
 // @description  由常驻本机麦克风页听写，仅向说话时获得焦点的输入框投递文字。
 // @match        https://*/*
 // @match        http://*/*
@@ -19,6 +19,7 @@
 // @grant        window.close
 // @grant        GM_openInTab
 // @connect      127.0.0.1
+// @connect      otoji.org
 // ==/UserScript==
 
 (() => {
@@ -676,7 +677,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.36'
+      document.documentElement.dataset.tabDictationVersion = '1.19.37'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -3450,7 +3451,27 @@ SOFTWARE.
   panelSession = pageData({local,on,hot,id,now,keyFor,seal,openBox,
     session:()=>session,owner:()=>micOwner,pageId:()=>pageId})
   /*__wake-client__*/
-  syncWake = installWake({local,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
+  // Only the microphone owner can dispatch a confirmed feedback command.
+  // Send just its literal argument, with no browsing, routing or audio context.
+  async function sendFeedback(text) {
+    if(!local || !session || micOwner!==session || !inputAllowed() || !text || text.length>1000)return false
+    const url='https://otoji.org/feedback'
+    const body=JSON.stringify({text})
+    if(location.origin==='https://otoji.org'){
+      const res=await fetch(url,{method:'POST',body,headers:{'Content-Type':'application/json'},
+        signal:AbortSignal.timeout(9000),credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'})
+      return res.status===200 && (await res.json()).ok===true
+    }
+    if(typeof GM_xmlhttpRequest!=='function')return false
+    return new Promise((resolve,reject)=>{
+      GM_xmlhttpRequest({method:'POST',url,anonymous:true,timeout:9000,redirect:'error',
+        headers:{'Content-Type':'application/json','X-Otoji-Client':'userscript'},data:body,
+        onload:r=>{try{resolve(r.status===200 && JSON.parse(r.responseText).ok===true)}catch{resolve(false)}},
+        onerror:()=>resolve(false),onabort:()=>resolve(false),
+        ontimeout:()=>reject(new DOMException('Feedback timed out','TimeoutError'))})
+    })
+  }
+  syncWake = installWake({local,sendFeedback,on:onWake,hot,id,now,keyFor,seal,openBox,deepFocus,eligible,value,privateEditor,
     clearDraft:el=>draftAction(el,false), sendDraft:el=>draftAction(el,true),
     ownInput:el=>rendering && active?.group.el===el && active.group.expected===value(el),
     soundsAlike,commonWord,nameCatalog:()=>catalog.origins.values(),

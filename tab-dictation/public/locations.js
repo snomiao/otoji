@@ -414,10 +414,10 @@
         const spinner=make('span','model-icon')
         spinner.setAttribute('aria-hidden','true')
         const mb=stage==='polish' && o.textContent.match(/ · (\d+ MB)$/)
-        const name=make('span','model-name',matrix ? o.textContent.split(' · ').at(-1) :
+        const name=make('span','model-name',matrix ? (cloud(o.value) ? '自带密钥' : o.dataset.export || (site==='browser'?'WebGPU':'服务端')) :
           mb ? o.textContent.slice(0,-mb[0].length) : o.textContent)
         const description=o.dataset.export ? o.textContent+' · '+o.dataset.export : o.textContent
-        if(o.dataset.export)name.append(make('span','model-export',o.dataset.export))
+        if(!matrix && o.dataset.export)name.append(make('span','model-export',o.dataset.export))
         const size=make('span','model-size',mb?mb[1]:'')
         only.append(spinner,name,size)
         only.type='button'

@@ -1,4 +1,4 @@
-function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
+function installWake({local,sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
     eligible,value,privateEditor,insert,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
@@ -195,6 +195,7 @@ function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,ta
     if (frame) onPending?.(frame,'')
     clearTimeout(frame?.timer)
     frame = firstCall = answer = null
+    if(local)indicate({state:'idle'})
     reporting = false
     if (local && !keepCursor) node('chat')?.replaceChildren()
     pending?.finish(false)
@@ -770,10 +771,48 @@ function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,ta
     }
   }
   const binding = /^(?:[输輸]入框\s*)?(绑定|綁定|解绑|解綁|bind\b|unbind\b)[\s，,:：]*(?:(?:[输輸]入框|[唤喚]醒[词詞]|input\s*box\b)[\s，,:：]*)?([\p{L}\p{N}]{1,24})$/iu
+  // Shallow command grammar: call → verb + opaque argument → terminator.
+  // Parse the whole mutable hypothesis. Only finalized input can execute.
+  const feedbackVerb=/^(?:[发發][\s，,、]*送[\s，,、]*反[\s，,、]*[馈饋]|send\s+feedback\b)/iu
+  function parseCommand(source,end) {
+    const pattern=spoken(end).replace(/[执執]/gu,'[执執]')
+    const close=new RegExp((/^[a-z0-9]/i.test(end)?'(?<![a-z0-9])':'')+pattern+'$','iu')
+    const complete=close.test(source)
+    const body=trim(source.replace(close,''))
+    const verb=feedbackVerb.exec(body)
+    const argument=verb ? trim(body.slice(verb[0].length)) : ''
+    const type=verb?'feedback':'command'
+    const state=body.length>(verb?verb[0].length+1004:96)||argument.length>1000?'overflow':
+      complete ? 'confirmed' : !body?'verb':verb&&!argument?'argument':'confirmation'
+    return {type,state,body,argument,end}
+  }
+  function indicate(tree,partial=false) {
+    const label={idle:'等待唤名',verb:'等待指令',argument:'等待反馈内容',confirmation:'等待确认',
+      confirmed:partial?'等待定稿':'已确认',overflow:'命令过长',sending:'正在投送',panic:'已取消 · 等待唤名'}
+    const view=document.getElementById?.('command-state')
+    if(view){
+      if(view.dataset.phase!==tree.state)view.dataset.phase=tree.state
+      const display=(tree.type==='feedback'?'发送反馈 · ':'')+label[tree.state]+
+        (tree.state==='confirmation'?'「'+tree.end+'」':'')
+      if(view.textContent!==display)view.textContent=display
+    }
+    return tree
+  }
+  // Panic unwinds to the parent (idle) without replaying any argument.
+  function panic(reason,message) {
+    dropFrame()
+    firstCall=null
+    composing=null
+    cue=null
+    indicate({state:'panic'})
+    document.dispatchEvent(new CustomEvent('tab-dictation:command-panic',{detail:reason}))
+    status(message)
+  }
   function dropFrame() {
     if (frame) onPending?.(frame,'')
     clearTimeout(frame?.timer)
     frame = null
+    indicate({state:'idle'})
   }
   // Read-only: partial ASR can change its mind on every revision.
   function prefix(line,msg,draft) {
@@ -813,8 +852,16 @@ function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,ta
     const {name,head}=prefix(line,msg,draft)
     const continuing=frame && frame.target===msg.target && frame.start===msg.start
     if(head?.stale)return ''
-    if(head||continuing||legacyCommand.test(line))
-      return commandsOn()?'语音指令':''
+    if(head||continuing||legacyCommand.test(line)){
+      if(!commandsOn())return ''
+      if(!head&&!continuing)return '语音指令'
+      const extend=continuing && (!head||feedbackVerb.test(frame.body))
+      const tree=parseCommand(trim(extend?frame.body+' '+line:head.body),extend?frame.end:head.end)
+      if(audible)indicate(tree,true)
+      if(tree.type==='feedback')return '发送反馈 · '+(tree.state==='confirmed'?'等待定稿':tree.argument?'等待确认':'听取内容')
+      return '语音指令'
+    }
+    if(audible && !frame)indicate({state:'idle'})
     if(audible && name && namedOn()) acknowledge(name,msg)
     const dest=name||draft?.name
     return namedOn() && dest ? '指名投送 · '+dest : ''
@@ -845,36 +892,59 @@ function installWake({local,quietVoice=text=>text,on,hot,now,id,session,owner,ta
       return
     }
     if (head || frame) {
-      if (head) {
+      const literal=frame && feedbackVerb.test(frame.body)
+      if (head && !literal) {
         dropFrame()
         tone('command')
         composing = null
         if (head.stale) return status('输入目标已变更，已取消命令')
         frame = {target:msg.target,start:msg.start,body:'',end:head.end}
-        frame.timer = setTimeout(()=>{
-          if (valid(n) && frame) {
-            dropFrame()
-            status('命令超时，已取消')
-          }
+        const active=frame
+        active.deadline=now()+12000
+        active.timer=setTimeout(()=>{
+          if(epoch===n && frame===active)panic('timeout','命令超时，已取消。请重新唤名。')
         },12000)
       }
-      if (frame.target !== msg.target || frame.start !== msg.start) {
-        dropFrame()
-        return status('输入目标已变更，已取消命令')
-      }
-      frame.body = trim(frame.body + ' ' + trim(head ? head.body : line))
-      const pattern = spoken(frame.end).replace(/[执執]/gu,'[执執]')
-      const close = new RegExp((/^[a-z0-9]/i.test(frame.end)?'(?<![a-z0-9])':'')+pattern+'$','iu')
-      if (frame.body.length > 96) {
-        dropFrame()
-        return status('命令过长，已取消')
-      }
-      if (!close.test(frame.body)) {
-        onPending?.(frame,frame.body || '等待指令')
+      if (now()>=frame.deadline)return panic('timeout','命令超时，已取消。请重新唤名。')
+      if (frame.target !== msg.target || frame.start !== msg.start)
+        return panic('target','输入目标已变更，已取消命令')
+      const part=head&&!literal?head.body:line
+      frame.body=trim(frame.body+(/[a-z0-9]$/i.test(frame.body)&&/^[a-z0-9]/i.test(part)?' ':'')+part)
+      const ast=indicate(parseCommand(frame.body,frame.end))
+      if (ast.state==='overflow')return panic('overflow','命令过长，已取消')
+      if (ast.state!=='confirmed') {
+        onPending?.(frame,ast.type==='feedback'?'发送反馈':frame.body||'等待指令')
         return status('命令已激活，请说「' + frame.end + '」确认')
       }
-      let body = trim(frame.body.replace(close,''))
+      let body=ast.body
       dropFrame()
+      if(ast.type==='feedback'){
+        if(!ast.argument)return panic('empty','缺少反馈内容，未发送')
+        chat('发送反馈 · '+[...ast.argument].length+' 字')
+        if(!sendFeedback)return panic('unavailable','当前版本不支持发送反馈，请更新脚本。')
+        indicate({state:'sending',type:'feedback'})
+        // Network work must not hold the local routing queue hostage.
+        const row=answer
+        answer=null
+        reporting=false
+        const finish=message=>{
+          if(!valid(n))return
+          if(row)row.textContent=message
+          if(!frame)status(message)
+        }
+        Promise.resolve().then(()=>valid(n)&&commandsOn()?sendFeedback(ast.argument):false).then(ok=>{
+          if(!valid(n))return
+          if(!frame)indicate({state:'idle'})
+          finish(ok?'反馈已送达':'未确认反馈送达，未自动重试')
+        }).catch(error=>{
+          if(!valid(n))return
+          const timeout=error?.name==='TimeoutError'
+          if(!frame)indicate({state:'panic'})
+          document.dispatchEvent(new CustomEvent('tab-dictation:command-panic',{detail:timeout?'feedback-timeout':'feedback-error'}))
+          finish(timeout?'反馈投送超时，送达状态未知，未自动重试':'反馈投送失败，未自动重试')
+        })
+        return
+      }
       chat(body || '…')
       let adapters = {}
       try { adapters = JSON.parse(node('adapters')?.value || '{}') } catch {}

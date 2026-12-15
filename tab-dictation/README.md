@@ -347,3 +347,19 @@ silence for end-of-sentence processing reaches the decoder. A sleeping
 browser decoder may unload after its deep-sleep timeout. A connected
 shared server can keep its weights resident. Use privacy mode or the
 automatic microphone-off timer to stop recording while away.
+
+### Voice feedback
+
+With voice commands enabled and the current userscript connected, say
+小音小音发送反馈按钮太小立即执行 or Otoji Otoji send feedback Larger buttons please over.
+The parser only commits a finalized command. Feedback is an opaque text
+argument, never another command. The 12-second command deadline unwinds
+the open frame and raises tab-dictation:command-panic to the mic dashboard.
+
+The browser submits only the argument to https://otoji.org/feedback.
+The Pages Function expects a production OTOJI_FEEDBACK_WEBHOOK encrypted
+secret for a private Slack channel. Never place the URL in a frontend
+build, repository or test fixture. No database, read API, automatic
+retry or user-controlled destination. The endpoint accepts at most
+1000 UTF-16 code units. Delivery timeouts have unknown status.
+Verify with node --test feedback.test.mjs from web/ using mocked Slack.

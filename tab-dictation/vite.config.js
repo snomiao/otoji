@@ -32,7 +32,7 @@ export default defineConfig({
       'inject-into': 'content',
       sandbox: 'DOM',
       match: ['https://*/*', 'http://*/*'],
-      connect: ['127.0.0.1'],
+      connect: ['127.0.0.1','otoji.org'],
       grant: ['GM_getValue','GM_setValue','GM_addValueChangeListener','GM_xmlhttpRequest',
         'window.close','GM_registerMenuCommand','GM_openInTab','GM_unregisterMenuCommand',
         'GM_removeValueChangeListener','GM_deleteValue'],

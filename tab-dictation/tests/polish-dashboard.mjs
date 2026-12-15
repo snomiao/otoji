@@ -179,6 +179,8 @@ try {
   await page.locator('#asr-model-trigger').click()
   const option=page.locator('.model-option:has(input[value="lite"])')
   const state=await option.locator('input').isChecked()
+  assert.doesNotMatch(await option.innerText(),/SenseVoice Small/)
+  assert.doesNotMatch(await page.locator('.asr-matrix td').allTextContents().then(a=>a.join(' ')),/Qwen3-ASR 0.6B/)
   await option.getByText('228 MB').waitFor()
   await option.getByText('sherpa-onnx · INT8').waitFor()
   assert.match(await option.locator('.model-only').getAttribute('aria-label'),/SenseVoice Small.*sherpa-onnx/)
