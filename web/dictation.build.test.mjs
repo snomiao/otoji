@@ -164,7 +164,10 @@ test("production emits only the static allowlist, with no development grants or 
   assert.match(page, /可直接开麦记录/);
   assert.match(assets["dictation/app.js"], /tab-dictation:prefix/);
   assert.match(assets["dictation/tab-dictation.user.js"], /tab-dictation:prefix-result/);
-  const stages = ["wake-filter","asr-enabled","speaker-filter","polish-enabled","polish-range","auto-input","local-polish"];
+  const asrConfig = page.match(/<dialog id="words-dialog"[^>]*>([\s\S]*?)<\/dialog>/)?.[1];
+  assert.match(asrConfig, /id="speaker-filter"[^>]*>声纹筛选[\s\S]*id="speaker-model"[\s\S]*id="speaker-record"/);
+  assert.equal(page.match(/id="speaker-filter"/g)?.length, 1);
+  const stages = ["wake-filter","asr-enabled","polish-enabled","polish-range","auto-input","local-polish"];
   let previous = -1;
   for (const id of stages) {
     const pos = page.indexOf('id="' + id + '"');

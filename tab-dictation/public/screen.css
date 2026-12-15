@@ -229,7 +229,10 @@ body.td-screen.td-short { --gap: 5px; }
 }
 .pipeline #polish-picker:not(:has(#polish-enabled:checked)) #polish-local-controls { display:none; }
 .pipeline #polish-model-info { line-height:1.4; }
-.pipeline #speaker-model { grid-column:2; }
+#words-dialog .pipeline .step { grid-template-columns:6.2em minmax(0,1fr) auto; }
+#words-dialog label[for=words-rule] { padding-left:21px; }
+#speaker-settings #speaker-model { grid-column:2; }
+#speaker-settings .provider-status { grid-column:1/-1; overflow-wrap:anywhere; }
 .td-screen .pipeline :is(#command-settings,#named-settings,#delivery-settings).step {
   grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:12px;
 }
