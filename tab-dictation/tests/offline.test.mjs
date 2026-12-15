@@ -60,13 +60,13 @@ function fixture(scope='/'){
   return {env,calls,worker,storage}
 }
 
-test('offline VAD reuses the verified worker only for the two dedicated modes',async()=>{
+test('offline VAD reuses the verified worker only for the dedicated modes',async()=>{
   for (const [scope,base] of [['/','/dictation/'],['/otoji/','/otoji/']]){
     const {env,worker}=fixture(scope)
     const {get,install}=worker('1')
     await install()
     env.status=0
-    for(const mode of ['vad','vad-webrtc']){
+    for(const mode of ['vad','vad-webrtc','private']){
       const path=base+'worker.js?mode='+mode
       assert.equal(await (await get(path,'same-origin')).text(),'offline '+base+'worker.js')
       assert.equal(get(path+'&x=1','same-origin'),undefined)

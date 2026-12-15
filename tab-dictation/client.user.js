@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.63
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 新增浏览器本地翻译和运行模型提示。
+// @version      1.19.64
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-15 · 新增多助手语音路由、隐私暂停及耳语唤醒测试。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -698,6 +698,8 @@
         GM_setValue(EXCLUDED, null)
       }
       const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
+        voiceRouting:status.voiceRouting===true,voiceRoute:typeof status.voiceRoute==='string'?status.voiceRoute.slice(0,60):'',
+        voicePTT:['F8','F9','Space','KeyV'].includes(status.voicePTT)?status.voicePTT:'',
         holdPolish:status.holdPolish===true, scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay), sendPhrase:status.sendPhrase,
         focusTime:status.focusTime !== false, filterVoice:status.filterVoice !== false, ...inputSettings(status,previous)}
       GM_setValue(STATE, next)
@@ -705,7 +707,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.63'
+      document.documentElement.dataset.tabDictationVersion = '1.19.64'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -1765,7 +1767,11 @@ SOFTWARE.
     const key=session, {target,start,version,tab,page}=msg
     if (!ordinary || !wakeMode || !key || micOwner!==key || !crypto.subtle ||
         !/^[a-f0-9]{32}$/.test(target) || !inputAllowed()) return
-    const packet={target,start,version,tab,page,index,suppress,text:msg.sentences[index],at:now()}
+    const flag=msg.voiceFlags?.[index]
+    const blocked=flag==='block'
+    const packet={target,start,version,tab,page,index,suppress,text:blocked?'':msg.sentences[index],at:now(),
+      blocked,original:!suppress && flag==='dictate'?msg.voiceOriginal?.[index]:undefined,
+      final:index+1===msg.finalized,voiceLength:msg.voiceLength}
     decisions=decisions.then(async()=>{
       const box=await seal(await keyFor(key),NORMAL,packet)
       if(key!==session || micOwner!==key || !ordinary || !wakeMode || !inputAllowed() || hot?.signal.aborted)return
@@ -1786,7 +1792,10 @@ SOFTWARE.
          hot?.signal.aborted || !inputAllowed() || !GM_getValue(STATE,null)?.ordinary ||
          Math.abs(now()-r.at)>10000 || r.index!==(slice.nextDecision||0))return
       slice.nextDecision=r.index+1
-      slice.classifiedText=combine([slice.classifiedText||'',r.text])
+      if(r.blocked)slice.masked=true
+      slice.classifying=!r.final
+      slice.voiceLength=r.voiceLength
+      slice.classifiedText=r.blocked?'':combine([slice.classifiedText||'',r.original||r.text])
       if(r.suppress){slice.filtered=true;return}
       const lock=slice.group.lock
       if(lock) (lock.indices??=[]).push(r.index)
@@ -1830,7 +1839,7 @@ SOFTWARE.
       else if(GM_getValue(VOICE,null)?.tag===session.slice(0,12))GM_deleteValue(VOICE)
     })
     on(document,'tab-dictation:prefix',event=>{
-      if(!wakeMode||!session||micOwner!==session||!inputAllowed())return
+      if(!wakeMode||!session||micOwner!==session||!inputAllowed()||GM_getValue(STATE,null)?.voiceRouting)return
       let msg
       try{msg=JSON.parse(event.detail)}catch{return}
       const hint=syncWake?.preview?.(msg,true)
@@ -1838,13 +1847,13 @@ SOFTWARE.
     })
     on(document,'tab-dictation:floating',async event=>{
       const token=session
-      if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed())return
+      if(!token||token!==micOwner||!crypto.subtle||hot?.signal.aborted||!inputAllowed()||GM_getValue(STATE,null)?.voiceRouting)return
       try{
         const {text,start,target,draft,version,pending}=JSON.parse(event.detail)
         if(!Number.isFinite(start)||typeof text!=='string'||(!target&&!text))return
         const n=++published
         const box=await seal(await keyFor(token),FLOAT,{text:text.slice(-240),target,start,at:now(),draft,version,pending})
-        if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed())return
+        if(token!==session||n!==published||hot?.signal.aborted||!inputAllowed()||GM_getValue(STATE,null)?.voiceRouting)return
         GM_setValue(FLOAT,box)
         setTimeout(()=>{if(GM_getValue(FLOAT,null)?.iv===box.iv)GM_deleteValue(FLOAT)},3200)
       }catch{}
@@ -2242,7 +2251,8 @@ SOFTWARE.
     tag.firstChild.replaceWith(caption)
     let sleeping=false
     function refreshCaption() {
-      if(debug?.held && !sleeping)return
+      const route=GM_getValue(STATE,null)?.voiceRoute
+      if(debug?.held && !sleeping && !route && !caption.dataset.routed)return
       let text=listening
       if (sleeping) text=selectionOnly?'🌙 OTOJI':'🌙 休眠中'
       else if (!selectionOnly && wakeMode && active && !active.mode && !active.until &&
@@ -2251,6 +2261,9 @@ SOFTWARE.
         if (name) text='听写中 · 🎙 → '+name+(ordinary||active.routeHint?'':' · 需叫名')
       }
       if (!selectionOnly && wakeMode && active?.commandPending && foreground())text=active.commandPending
+      if(route)text='OTOJI · '+route
+      if(route && !caption.dataset.routed)caption.dataset.routed='1'
+      else if(!route && caption.dataset.routed)delete caption.dataset.routed
       if (caption.textContent!==text) {
         caption.textContent=text
         caption.title=text
@@ -2313,6 +2326,66 @@ SOFTWARE.
   // Group related intervals only within this exact document and SPA route.
   // Titles stay out of delivery headers and transcript requests.
   const tabId = hot?.data.tabId || id().slice(0,16)
+  const PTT='tab-dictation.route-ptt.v1'
+  if(local){
+    const latest=new Map()
+    GM_addValueChangeListener(PTT,async(_name,_old,box)=>{
+      const key=session
+      if(!box || !key || key!==micOwner || !crypto.subtle)return
+      try {
+        const {tab,held,code,at}=await openBox(await keyFor(key),PTT,box)
+        const live=GM_getValue(STATE,null)
+        if(session!==key || micOwner!==key || hot?.signal.aborted || live?.key!==key ||
+            !live.voicePTT || live.voicePTT!==code || Math.abs(now()-live.at)>15000 ||
+            !/^[a-f0-9]{16}$/.test(tab) || typeof held!=='boolean' ||
+            !Number.isSafeInteger(at) || Math.abs(now()-at)>1000 || at<=(latest.get(tab)||0))return
+        latest.set(tab,at)
+        if(latest.size>256)latest.delete(latest.keys().next().value)
+        document.dispatchEvent(new CustomEvent('tab-dictation:route-ptt',{detail:JSON.stringify({held,tab})}))
+      }catch{ /* unverifiable or expired lease */ }
+    })
+  }else{
+    let press,stamp=0
+    async function publish({key,code},held){
+      const at=stamp=Math.max(now(),stamp+1)
+      try{
+        const box=await seal(await keyFor(key),PTT,{tab:tabId,held,code,at})
+        if(stamp!==at || key!==session || (held && hot?.signal.aborted))return
+        GM_setValue(PTT,box)
+        setTimeout(()=>{if(GM_getValue(PTT,null)?.iv===box.iv)GM_deleteValue(PTT)},1600)
+      }catch{ /* dashboard expires missing heartbeats */ }
+    }
+    function up(){
+      if(!press)return
+      clearInterval(press.timer)
+      void publish(press,false)
+      press=null
+    }
+    function enabled(key,code){
+      const live=GM_getValue(STATE,null)
+      return key && key===session && live?.key===key && live.voicePTT===code &&
+        Math.abs(now()-live.at)<15000 && !blocked && crypto.subtle && !document.hidden && document.hasFocus()
+    }
+    on(window,'keydown',e=>{
+      if(!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing ||
+         !['F8','F9','Space','KeyV'].includes(e.code) || !enabled(session,e.code) ||
+         e.composedPath().some(el=>el.isContentEditable ||
+           el.matches?.('input,textarea,select,button,[role="textbox"],[role="combobox"],[role="button"]')))return
+      if(e.repeat && !press)return
+      e.preventDefault()
+      if(press)return
+      press={key:session,code:e.code,timer:setInterval(()=>{
+        if(!press || !enabled(press.key,press.code))return up()
+        void publish(press,true)
+      },400)}
+      void publish(press,true)
+    },true)
+    on(window,'keyup',e=>{if(e.isTrusted && press?.code===e.code){e.preventDefault();up()}},true)
+    on(window,'blur',up)
+    on(window,'pagehide',up)
+    on(document,'visibilitychange',up)
+    hot?.dispose(up)
+  }
   let previousUrl = location.href
   let pageId = hot?.data.pageId || id()
   function samePage() {
@@ -2798,9 +2871,12 @@ SOFTWARE.
   function sendQuiet(slice) {
     const info = slice.info
     const source=slice.classifiedText??slice.text
+    const length=slice.masked?slice.voiceLength:source.length
+    if(slice.classifying || (slice.masked && (!source || !Number.isSafeInteger(length) ||
+        slice.transcript?.length!==length || !slice.transcript.endsWith(source))))return false
     return !!info && !info.speech && !info.refining && !info.done && !info.closed &&
-      info.version === slice.version && slice.transcript === source &&
-      (info.finalLength === source.length ||
+      info.version === slice.version && (slice.masked || slice.transcript === source) &&
+      (info.finalLength === length ||
         (info.finalLength == null && info.speech === false && info.refining === false))
   }
 
@@ -3382,7 +3458,7 @@ SOFTWARE.
       ? punctuationEnd(previous,text,end) : end
     if (wakeMode) {
       // Polling supplies captions only. The owner classifies finalized sentences.
-      previewSpeech(slice,text.slice(end).trimStart())
+      previewSpeech(slice,GM_getValue(STATE,null)?.voiceRouting?'':text.slice(end).trimStart())
       return
     }
     const prefix = text.slice(0,boundary)

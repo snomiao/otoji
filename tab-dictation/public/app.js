@@ -336,14 +336,15 @@
       const update = offset ? {...msg, sentences, text:sentences.join(' '),
         delivered:msg.text === msg.delivered ? sentences.join(' ') : entry.actual,
         finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
-      translation?.record(key,update)
-      const prep=!offset && pipeline?.prepare()
+      translation?.record(key,update.voiceFlags?{...update,sentences:update.sentences.map((t,i)=>update.voiceFlags[i]==='block'?'':t)}:update)
+      const prep=update.voiceFlags && !offset ? 'ordinary' : !offset && pipeline?.prepare()
+      if(update.voiceFlags && (offset || update.reason==='no-target'))return
       if(prep==='ordinary' && update.reason!=='no-target'){
         prepared.set(key,update)
         if(prepared.size>64)prepared.delete(prepared.keys().next().value)
         if(['sensitive','paused','edited','cancelled'].includes(update.reason))polish?.update?.(update,views.get(key).section,key)
       }else processLine(update,views.get(key).section,key,prep==='hold')
-      if (!offset && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough,pipeline?.publish)
+      if (!offset && !update.voiceFlags && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough,pipeline?.publish)
     }
 
     listen(document, 'tab-dictation:receipt', event => {
@@ -408,7 +409,7 @@
       record,
       ordinary(row){
         const key=history.session+'/'+row.target, msg=prepared.get(key)
-        if(!msg || !views.has(key) || !Number.isSafeInteger(row.index) || row.index<0 ||
+        if(!msg || msg.voiceFlags?.[row.index]==='block' || !views.has(key) || !Number.isSafeInteger(row.index) || row.index<0 ||
            row.tab!==msg.tab || row.page!==msg.page || row.start!==msg.start ||
            msg.sentences?.[row.index]!==row.text || !(row.index<msg.finalized))return
         processLine(msg,views.get(key).section,key,{index:row.index})
@@ -798,13 +799,16 @@
     const isMetal=mode=>Object.hasOwn(metalNames,mode)
     const browserASR = mode => isMetal(mode) || isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
+    const downloads=new Map()
     function cacheBrowserModel(signal,progress,mode) {
       return new Promise((resolve,reject)=>{
         const source=asset('offline-model.js',document.documentElement.dataset.managed==='true'?'mirror':'')
         if (mode!=='lite') source.searchParams.set('model',mode)
         const name=whisperNames['browser-'+mode] || (mode==='qwen' ? 'Qwen3-ASR' : 'SenseVoice')
         const worker=new Worker(source)
+        downloads.set(mode,worker)
         const finish=ok=>{
+          if(downloads.get(mode)===worker)downloads.delete(mode)
           worker.terminate()
           signal.removeEventListener('abort',cancel)
           if(ok) resolve()
@@ -829,6 +833,16 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const voiceRouter=window.OtojiVoiceRouter?.mount({
+      signal:ui.signal,engine:browserRuntime,running:()=>!!current?.key,
+      ready:()=>scriptReady()&&compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.64')>=0,
+      changed(){
+        if(current?.key)announce(current.key)
+      }
+    })
+    const routing=()=>!!voiceRouter?.enabled()
+    const classifyVoice=()=>wake?.checked||routing()
+    window.OtojiVadCompare?.mount({signal:ui.signal,track:()=>current?.stream?.getAudioTracks()[0],asset})
     const sleepUI = window.mountSleep?.(document, (settings,action)=>{
       if (action==='wake') current?.gate?.wake('button')
       else if (current?.externalAudio && settings.enabled && settings.mode==='wake')
@@ -850,7 +864,7 @@
         const gate=stage==='speaker'
         if(gate && !s.gated)return null
         const id=gate ? s.externalSpeaker?'byok':'campp' : s.actual || s.choice
-        const state=!s.ready?'loading':window.TabDictationLocations.running(id) || (gate && s.recognizing)?'running':'ready'
+        const state=downloads.has(decoderMode(id))?'downloading':!s.ready?'loading':window.TabDictationLocations.running(id) || (gate && s.recognizing)?'running':'ready'
         return {id,state}
       }
       window.TabDictationLocations.running=id=>{
@@ -859,16 +873,21 @@
         return !!(s.ws.running?.() || s.recognizing || (id==='campp' && s.registering))
       }
       window.TabDictationLocations.inventory = async () => {
+        const withDownloads=rows=>{
+          const copy={...rows}
+          for(const mode of downloads.keys())copy[mode]={...copy[mode],downloading:true}
+          return copy
+        }
         const whisperInventory=rows=>Object.fromEntries(Object.keys(whisperNames).map(id=>[id,rows?.[decoderMode(id)]]))
         if (inBrowser) {
-          const rows=await engine?.modelStatus?.()
+          const rows=withDownloads(await engine?.modelStatus?.())
           return {...rows,...whisperInventory(rows)}
         }
         const s=current
         const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && serverLowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
         let cached
-        try { cached=await (await browserRuntime()).modelStatus() } catch {}
+        try { cached=withDownloads(await (await browserRuntime()).modelStatus()) } catch {}
         return {...whisperInventory(cached),'browser-lite':cached?.lite || {mb:228}, 'browser-qwen':cached?.qwen || {mb:624},
           lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
       }
@@ -1257,14 +1276,14 @@
     const second=window.OtojiSecondPass?.mount(ui.signal,{
       config:()=>locations?.config('asr'),configure:cb=>{if(current){$('second-status').textContent='请在开麦前配置精听 API。';return}locations?.secondPresets?.(cb)},
       announce:()=>{if(current?.key)announce(current.key)},
-      async run(mode,pcm,signal,api){
+      async run(mode,pcm,signal,api,onDecode){
         if(!current || current.gated || current.registering || current.sleeping || current.catching)throw Error()
         const item=path(mode)
         if(mode!=='byok' && (!item.safe || mode==='browser-native' && !locations?.nativeKnown?.has(mode)))throw Error()
         const engine=mode==='byok'?undefined:await browserRuntime()
         if(mode==='browser-qwen' && !(await engine.modelStatus())?.qwen?.downloaded)throw Error()
         signal.throwIfAborted()
-        return window.OtojiBenchmark.run(item,pcm,signal,{engine,api,inBrowser})
+        return window.OtojiBenchmark.run(item,pcm,signal,{engine,api,inBrowser,onDecode})
       }
     })
     const translation=window.OtojiTranslation?.mount(ui.signal,history)
@@ -1611,7 +1630,7 @@
     // Filtered sentences need their original indices. A prefix receipt cannot
     // represent a command followed by an ordinary sentence in the same slice.
     listen(document,'tab-dictation:ordinary-final',event=>{
-      if (!current?.key || !wake?.checked || !writing() || !sendMode()) return
+      if (!current?.key || !classifyVoice() || !writing() || !sendMode()) return
       let row
       try { row=JSON.parse(event.detail) } catch { return }
       if (!row || row.suppress || typeof row.text!=='string') return
@@ -1641,6 +1660,7 @@
       if(!s.standalone && (!wake?.checked || !named?.checked ||
           !(compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.35')>=0)))return
       for(let i=from;i<Math.min(msg.sentences.length,msg.finalized+1);i++) {
+        if(msg.voiceFlags?.[i])continue
         const text=msg.sentences[i], final=i<msg.finalized
         if(typeof text!=='string' || !text)continue
         if(radio.route({key:row.id+'/'+i,text,final})===true) {
@@ -1654,7 +1674,7 @@
       if (activation?.target===msg.target && activation.title)
         msg={...msg,title:activation.title}
       const dispatch=row=>document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(row)}))
-      if (!locations?.apiOnly('wake')) return dispatch(msg)
+      if (!wake?.checked || !locations?.apiOnly('wake')) return dispatch(msg)
       if (!Array.isArray(msg.sentences) || !Number.isSafeInteger(msg.finalized) ||
           msg.finalized>msg.sentences.length || ['sensitive','paused','edited','cancelled'].includes(msg.reason)) return
       const epoch=wakeEpoch, config=locations.config('wake')
@@ -1666,11 +1686,11 @@
       const valid=()=>current===s && wake.checked && epoch===wakeEpoch
       for (let i=first;i<msg.finalized;i++) {
         const text=msg.sentences[i]
-        if (!text || (!msg.radioIndices?.includes(i) && !localPolish(text))) continue
+        if (!msg.voiceFlags?.[i] && (!text || (!msg.radioIndices?.includes(i) && !localPolish(text)))) continue
         s.pendingWake=(s.pendingWake||0)+1
         s.wakeChain=(s.wakeChain||Promise.resolve()).then(async()=>{
           if (!valid()) return
-          if(msg.radioIndices?.includes(i)){
+          if(msg.voiceFlags?.[i] || msg.radioIndices?.includes(i)){
             dispatch({...msg,sentences:[...Array(i).fill(''),text],finalized:i+1})
             return
           }
@@ -1718,6 +1738,11 @@
       function reflectConnectors() {
         const chosen=connectors.filter(([,el])=>el.checked && !el.disabled)
         capTrigger.textContent=chosen.map(([key,el])=>el.nextElementSibling?.textContent || key).join(' + ') || '关闭 · 仅记录'
+        if(window.TabDictationLocations?.statusIcon && capTrigger.prepend){
+          const icon=document.createElement('span')
+          window.TabDictationLocations.statusIcon(icon,!chosen.length?'disabled':scriptReady()?'ready':'disconnected',!chosen.length?'仅记录':scriptReady()?'脚本已连接':'等待连接')
+          capTrigger.prepend(icon)
+        }
         return chosen.map(([key])=>key)
       }
       reflectConnectors()
@@ -1992,7 +2017,7 @@
       }
     }
     const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage, translation,{
-      prepare:()=>sendMode()!=='cloud'?null:wake?.checked?'ordinary':displayMode?.value==='wait'?'hold':null,
+      prepare:()=>sendMode()!=='cloud'?null:classifyVoice()?'ordinary':displayMode?.value==='wait'?'hold':null,
       listening:()=>second?.enabled(),refine:(msg,i)=>second?.refine(msg,i),publish:publishResult
     })
     if (local) listen(local,'change',() => {
@@ -2067,14 +2092,17 @@
     function announce(key, old = '') {
       if (current?.standalone || (key && current?.catching)) return
       if(!key && old && current?.key===old)current.idleWatch?.close()
+      const gated=routing()
+      const routeReady=!gated||compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.64')>=0
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:browserASR(current?.choice) || current?.choice==='byok',
+          voiceRouting:gated,voiceRoute:voiceRouter?.badge()||'',voicePTT:voiceRouter?.ptt()||'',
           holdPolish:sendMode()==='cloud' && displayMode?.value==='wait',
           sendPhrase:phrase?.checked ? sendPhrase : '',
           phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
-          sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, filterVoice:$('notes-auto')?.checked!==false, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
-          wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
+          sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:routeReady && !voiceRouter?.paused() && !current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, filterVoice:$('notes-auto')?.checked!==false, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
+          wake:!!(key && classifyVoice()), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
       if(key && current?.key===key && dev() && !current.idleWatch && scriptReady() && useScript())watchQuiet(current)
@@ -2326,7 +2354,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.63', latestLoader = '1.4.4'
+    const latestClient = '1.19.64', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2547,6 +2575,7 @@
       if (!s) return
       s.idleWatch?.close()
       second?.reset()
+      voiceRouter?.stop()
       current = null
       renderWeights()
       showActivePage()
@@ -2852,7 +2881,7 @@
           finally { draining = false }
         }
         function transmit(frame) {
-          if (s.noASR)return
+          if (s.noASR||voiceRouter?.paused())return
           if (buffered) return enqueue(frame)
           const ws=s.ws
           if (ws?.readyState !== WebSocket.OPEN) return
@@ -2925,6 +2954,17 @@
               origin = now - ctx.currentTime * 1000
             }
             const stamp = origin + data.start
+            // Privacy is enforced on raw frames, upstream of the archive, ASR and recovery queues.
+            if(!s.registering && voiceRouter?.consume(data.frame,stamp)){
+              if(!voiceRouter.paused() && s.ready && s.key){
+                // Silence can finalize audio from the last key press, even after key-up.
+                new Uint8Array(data.frame).fill(0)
+                new DataView(data.frame).setFloat64(0,stamp,true)
+                if(s.gate)s.gate.tick(data.frame,stamp,0)
+                else transmit(data.frame)
+              }
+              return
+            }
             // Copy before any ASR transfer, sleep/VAD suppression or routing.
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
@@ -3229,7 +3269,7 @@
           ws.onmessage = e => {
             if (s !== current || s.ws!==ws || s.switching) return
             s.waitingSince=null
-            const msg = JSON.parse(e.data)
+            let msg = JSON.parse(e.data)
             if(useBrowser && msg.type==='local-speed')return latency?.usage?.(s.actual,msg.audioMs,msg.elapsedMs)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()
@@ -3259,18 +3299,23 @@
               return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
             }
             if (msg.type === 'log') {
+              if(voiceRouter?.paused())return
               s.idleWatch?.log(msg)
               // Audio recorded without an active route must never execute commands,
               // be auto-sent, or be reclaimed by a subsequently focused editor.
               if (s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
-                if (s.key) journal?.record(msg)
+                if (s.key && !routing()) journal?.record(msg)
                 return
               }
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
-              if(!s.gated)second?.observe(msg)
+              if(routing()){
+                msg=voiceRouter.route(msg)
+                if(!msg)return
+              }
+              if(!s.gated && !msg.voiceFlags?.some(Boolean))second?.observe(msg)
               radioLog(s,msg)
               const draft=msg.sentences?.at(-1)
-              if(!msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
+              if(!routing() && !msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
                  !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
                 const pending=msg.sentences.length>msg.finalized
                 if(pending){
@@ -3284,7 +3329,7 @@
                 }
               }
               // Push interim captions without waiting for the editor delivery poll.
-              if(s.key && !s.standalone && (writing()||wake?.checked) && /^[a-f0-9]{32}$/.test(msg.target) &&
+              if(!routing() && s.key && !s.standalone && (writing()||wake?.checked) && /^[a-f0-9]{32}$/.test(msg.target) &&
                  typeof draft==='string' && !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
                 const pending=msg.sentences.length>msg.finalized
                 if(pending||wake?.checked)document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
@@ -3292,7 +3337,7 @@
                     draft:pending?draft.slice(-240):'',version:msg.version})
                 }))
               }
-              if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
+              if(!routing() && s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
                  /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
                 const text=msg.sentences?.at(-1)||msg.text
                 if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
@@ -3300,8 +3345,8 @@
                 }))
               }
               if (s.key) latency?.log(msg)
-              if (!s.standalone && s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
-              if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+              if (!s.standalone && s.key && classifyVoice() && msg.finalized > 0) deliverWake(s,msg)
+              if (msg.voiceFlags?.at(-1)!=='block' && writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
                 document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                   detail:JSON.stringify({target:msg.target, version:msg.version})
                 }))

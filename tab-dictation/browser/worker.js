@@ -59,13 +59,28 @@ let recognize, lastProgress, finishBuffers
 // A separate instance shares the ASR worker URL and local WASM runtime.
 // Do not decode the bundled weights or initialize ORT on the ASR path.
 const query = self.location?.search
+const privateOnly = query === '?mode=private'
+if (privateOnly) {
+  // Even if CacheStorage evicts a weight after the dashboard checked it,
+  // never allow SenseVoice's normal network fallback in this dedicated worker.
+  const wasm = new URL('./ort-wasm-simd-threaded.wasm', self.location.href).href
+  const fetchAsset = self.fetch.bind(self)
+  self.fetch = async input => {
+    if (new URL(input?.url || input,self.location.href).href !== wasm) throw Error('Cache required')
+    return fetchAsset(wasm,{mode:'same-origin',redirect:'error'})
+  }
+  // A stale worker that lacks this guard must not even receive prepare.
+  self.postMessage({type:'private-ready'})
+}
 if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
   const worker = query === '?mode=vad' ? import('./vad.ts') : import('./vad-webrtc.ts')
   worker.then(({startVad}) => startVad()).catch(() =>
     self.postMessage({type:'error',message:'本地语音检测模型加载失败。'}))
 } else self.onmessage = async ({ data }) => {
+  let privateSamples
   try {
     if (data.type === 'prepare') {
+      if (privateOnly && data.mode !== 'lite') throw Error()
       if(data.measureGpu===true && (data.mode==='qwen' || data.mode==='whisper-tiny-gpu'))
         finishBuffers=measureBuffers()
       if (data.mode === 'qwen') {
@@ -80,6 +95,7 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
       // Never pad with samples from an adjacent focus interval.
       const pad = data.final ? 2560 : 0
       const samples = new Float32Array(data.samples.length + 2 * pad)
+      if (privateOnly) privateSamples = samples
       samples.set(data.samples, pad)
       const { text, event, confidence } = recognize ? {text:await recognize(samples,data.names)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
@@ -96,5 +112,10 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
     finishBuffers=undefined
     self.postMessage({ type:'error', message:data.type === 'prepare'
       ? '本地模型加载失败，请检查网络和可用内存。' : '本地识别中断，请重新开启麦克风。' })
+  } finally {
+    if (privateOnly) {
+      privateSamples?.fill(0)
+      data.samples?.fill(0)
+    }
   }
 }

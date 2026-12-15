@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import vm from 'node:vm'
-function setup(){
+function setup(run){
   const nodes={}
   const document={getElementById:key=>nodes[key]??=Object.assign(new EventTarget(),{dataset:{},value:'',selectedOptions:[{textContent:'test'}]})}
   const window={}
@@ -10,7 +10,7 @@ function setup(){
     {window,document,AbortController,AbortSignal,Int16Array})
   const calls=[]
   const stage=window.OtojiSecondPass.mount(new AbortController().signal,{
-    announce(){},config(){},run:async(mode,pcm)=>{calls.push(pcm);return {text:'正确结果'}}
+    announce(){},config(){},run:run|| (async(mode,pcm)=>{calls.push(pcm);return {text:'正确结果'}})
   })
   nodes['second-model'].value='browser-qwen'
   nodes['second-rule'].value='auto'
@@ -20,6 +20,25 @@ function setup(){
   const msg={target:'field',start:1000,finalized:1,reason:'written',sentences:['普通文字'],segments:[{start:1000,end:1500,confidence:.2}]}
   return {stage,nodes,calls,msg,reason:window.OtojiSecondPass.reason}
 }
+test('second-pass signals decoding only after setup and drops late activity on cancellation',async()=>{
+  let begin,finish
+  const {stage,nodes,msg}=setup((mode,pcm,signal,api,onDecode)=>{
+    begin=onDecode
+    return new Promise(done=>{finish=done})
+  })
+  const phase=()=>nodes['second-model'].dataset.phase
+  for(let stamp=900;stamp<=1600;stamp+=20)stage.capture(new ArrayBuffer(648),stamp)
+  stage.observe(msg)
+  const pending=stage.refine(msg,0)
+  assert.equal(phase(),'loading')
+  begin()
+  assert.equal(phase(),'running')
+  stage.reset()
+  begin()
+  finish({text:'late'})
+  assert.equal(await pending,undefined)
+  assert.equal(phase(),'idle')
+})
 test('confidence is optional and local evidence can trigger a second pass',()=>{
   const {reason}=setup()
   assert.equal(reason('普通文字','',.9,.35),'')

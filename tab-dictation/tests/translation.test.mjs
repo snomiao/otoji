@@ -10,7 +10,7 @@ function deferred(){
   const promise=new Promise(done=>{resolve=done})
   return {promise,resolve}
 }
-function fixture(t,{supported=true,saved,state='available',translate=text=>'translated '+text,ready}={}){
+function fixture(t,{supported=true,saved,state='available',translate=text=>'translated '+text,ready,statusIcon}={}){
   const elements=new Map()
   const $=id=>{
     if(!elements.has(id))elements.set(id,Object.assign(new EventTarget(),{
@@ -33,12 +33,14 @@ function fixture(t,{supported=true,saved,state='available',translate=text=>'tran
         },
         destroy(){this.destroyed=true}
       }
+      options.monitor({addEventListener(type,report){model.report=report}})
       models.push(model)
       if(ready)await ready
       return model
     }
   }
   const window=supported?{Translator}:{}
+  window.TabDictationLocations={statusIcon}
   const storage=new Map(saved?[['otoji.translation.v1',JSON.stringify(saved)]]:[])
   const localStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}
   const fetch=(...args)=>{network.push(args);throw Error('network denied')}
@@ -53,6 +55,29 @@ function fixture(t,{supported=true,saved,state='available',translate=text=>'tran
     output:()=>$('translation-output').textContent,
     record:(key,text,extra={})=>stage.record(key,{sentences:[text],finalized:1,...extra})}
 }
+test('Chrome status distinguishes language pack download, preparation and active translation',async t=>{
+  const ready=deferred(),result=deferred()
+  const h=fixture(t,{ready:ready.promise,translate:()=>result.promise,
+    statusIcon:(node,state)=>{node.state=state}})
+  const expect=state=>assert.deepEqual(h.spinners.map(icon=>icon.state),[state,state])
+  expect('disabled')
+  await h.toggle()
+  expect('loading')
+  h.models[0].report({loaded:.5})
+  expect('downloading')
+  h.models[0].report({loaded:1})
+  expect('loading')
+  ready.resolve()
+  await flush()
+  expect('ready')
+  const job=h.stage.translate('hello')
+  expect('running')
+  result.resolve('你好')
+  await job
+  expect('ready')
+  await h.toggle()
+  expect('disabled')
+})
 
 test('translation is opt-in, and unavailable Chrome APIs disable both controls',async t=>{
   const absent=fixture(t,{supported:false})

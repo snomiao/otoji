@@ -62,13 +62,41 @@
   </dialog>
   <dialog id="sleep-dialog" aria-labelledby="sleep-title" data-no-dictation data-no-reading>
     <div class="line">
-      <h2 id="sleep-title">休眠规则</h2>
+      <h2 id="sleep-title">唤醒规则</h2>
       <button type="button" id="sleep-close" autofocus>关闭</button>
     </div>
     <div class="line sleep-summary">
       <span id="sleep-state" role="status"></span>
       <button type="button" id="sleep-wake">立即唤醒</button>
     </div>
+    <fieldset id="routing-settings">
+      <legend>语音路由</legend>
+      <label>接收方式 <select id="routing-mode">
+        <option value="all">全部接收</option>
+        <option value="exclude">排除其他助手</option>
+        <option value="prefix">仅指定前缀</option>
+        <option value="session">前缀唤醒会话</option>
+        <option value="ptt">按住说话</option>
+      </select></label>
+      <span id="routing-duration" hidden>会话 <input id="routing-seconds" type="number" min="1" max="3600" value="30"> 秒</span>
+      <label id="routing-key-label" hidden>按键 <select id="routing-key"><option>F8</option><option>F9</option><option value="Space">空格</option><option value="KeyV">V</option></select></label>
+      <p id="routing-hint" class="hint"></p>
+      <div id="routing-extras" hidden>
+        <label><input type="checkbox" id="routing-notes">忽略的内容仍记入笔记</label>
+        <label><input type="checkbox" id="routing-phonetic">中文同音匹配</label>
+      </div>
+      <details id="routing-catalog">
+        <summary id="routing-count">前缀规则</summary>
+        <input id="routing-search" type="search" placeholder="搜索 Siri、Alexa、小爱同学…" aria-label="搜索前缀">
+        <button id="routing-add" type="button">添加</button>
+        <button id="routing-default" type="button">恢复预设</button>
+        <div id="routing-rows"></div>
+        <small>优先匹配最长前缀。忽略设 0 秒只跳过当句，隐私暂停设 0 秒需手动或用本地口令恢复。预设包括常见称呼，可自行修改。</small>
+      </details>
+      <p class="hint">只控制 Otoji。普通忽略仍会识别，录音按原设置保存。隐私暂停从识别出口令后开始，停止向识别服务提交新音频和本地存档；仅用已有浏览器 SenseVoice 听恢复口令。其他应用仍可听到麦克风。</p>
+      <button id="routing-pause" type="button">隐私暂停</button>
+      <span id="routing-message" role="status"></span>
+    </fieldset>
     <p class="hint" id="sleep-policy"></p>
     <fieldset id="sleep-timers">
       <legend>连续静音时长</legend>
@@ -95,6 +123,7 @@
         <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
         <label>后缓冲<input id="sleep-post" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
       </div>
+      <div id="vad-compare"></div>
     </fieldset>
     <fieldset id="sleep-triggers">
       <legend>唤醒方式</legend>
@@ -179,8 +208,25 @@
     <div class="intro">
       <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
       <div class="pipeline" data-no-dictation data-no-reading>
+        <div class="step" id="sleep-step">
+          <label><small>1a</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">唤醒规则</label>
+          <select id="sleep-mode" aria-label="休眠模式" autocomplete="off">
+            <option value="auto">自动</option>
+            <option value="always">常驻听写</option>
+            <option value="eco">省电</option>
+            <option value="wake">唤醒词</option>
+            <option value="privacy">隐私</option>
+          </select>
+          <button id="sleep-config" type="button" aria-haspopup="dialog" aria-controls="sleep-dialog" aria-expanded="false" aria-label="配置唤醒规则">配置</button>
+          <div id="routing-live" hidden>
+            <span id="routing-current" role="status"></span>
+            <button type="button" id="routing-hold" hidden>按住说话</button>
+            <button type="button" id="routing-resume" hidden>恢复听写</button>
+          </div>
+          <span id="sleep-status" role="status"></span>
+        </div>
         <div id="asr-picker" class="step" hidden>
-          <label title="关闭后不识别语音。本地录音单独控制。"><small>1a</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
+          <label title="关闭后不识别语音。本地录音单独控制。"><small>1b</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
           <select id="asr-model" aria-label="语音识别模型" data-no-dictation aria-describedby="asr-note">
             <option value="auto">自动 · 优先 Qwen3-ASR</option>
             <option value="qwen">Qwen3-ASR 0.6B</option>
@@ -189,7 +235,7 @@
           <button type="button" id="words-config" aria-label="配置语音识别、声纹和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
         </div>
         <div class="step" id="second-pass">
-          <label><small>1b</small><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
+          <label><small>1c</small><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
           <select id="second-model" aria-label="精听模型">
             <option value="browser-qwen">浏览器 · Qwen3-ASR 0.6B</option>
             <option value="browser-native">本机 App · Whisper Small</option>
@@ -205,18 +251,6 @@
             <button type="button" id="second-configure">配置转写 API</button>
           </div>
           <span id="second-status" role="status"></span>
-        </div>
-        <div class="step" id="sleep-step">
-          <label><small>1c</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">休眠规则</label>
-          <select id="sleep-mode" aria-label="休眠模式" autocomplete="off">
-            <option value="auto">自动</option>
-            <option value="always">常驻听写</option>
-            <option value="eco">省电</option>
-            <option value="wake">唤醒词</option>
-            <option value="privacy">隐私</option>
-          </select>
-          <button id="sleep-config" type="button" aria-haspopup="dialog" aria-controls="sleep-dialog" aria-expanded="false" aria-label="配置休眠规则">配置</button>
-          <span id="sleep-status" role="status"></span>
         </div>
         <div id="polish-picker" class="step" hidden>
           <label><small>2a</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
@@ -650,7 +684,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.63</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.64</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>

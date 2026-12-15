@@ -1457,12 +1457,25 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       if (seen.size > 1024) seen.delete(seen.keys().next().value)
       for (let index=from; index<msg.finalized; index++) {
         const raw = msg.sentences[index]
-        if (typeof raw !== 'string' || !raw || raw.length > 2048) continue
+        const flag=msg.voiceFlags?.[index]
+        const routed=flag==='block' || flag==='dictate'
+        if(routed)previewVersion++
+        else if (typeof raw !== 'string' || !raw || raw.length > 2048) continue
         queued++
         // Earlier sentences may still be awaiting a cross-tab bind. Decide
         // here, in finalization order, before route mutates the open frame.
         sequence = sequence.then(async()=>{
           if (!valid(n) || seen.get(token)===Infinity) return
+          if(routed){
+            composing=firstCall=null
+            if(frame)dropFrame()
+            try { if(streaming)await retract(n) }
+            finally {
+              if(valid(n) && seen.get(token)!==Infinity)
+                onDecision?.(msg,index,flag!=='dictate' || typeof raw!=='string' || !trim(raw) || raw.length>2048)
+            }
+            return
+          }
           const line=trim(raw)
           const draft=composing && now()-composing.at<=30000 ? composing : null
           const {head,name}=prefix(line,msg,draft)

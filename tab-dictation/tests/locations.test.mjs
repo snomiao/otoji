@@ -60,19 +60,33 @@ test('live activity overrides only its matching cell and restores the latest sta
     setAttribute(k,v){this[k]=v}
     removeAttribute(k){delete this[k]}
     append(child){this.children.push(child)}
-    replaceChildren(){this.children=[]}
+    replaceChildren(...items){this.children=items}
   }
   const document={createElementNS:()=>new Node()}
+  const definitions=source.slice(source.indexOf('  const statuses='),source.indexOf('  const $=id'))
+  const render=runInNewContext(definitions+'\nstatusIcon',{document})
+  const slot=new Node(), paths=new Set()
+  for(const state of ['disabled','pending','idle','ready','saved','download','downloading','loading','running','cloud','disconnected','error','clock','edit','context','tag','speaker']){
+    render(slot,state)
+    assert.equal(slot.dataset.state,state)
+    assert.equal(slot['aria-label'],slot.title)
+    assert.ok(slot.title)
+    const d=slot.children[0].children[0].d
+    assert.ok(!paths.has(d))
+    paths.add(d)
+  }
   for(const id of ['browser','qwen3:4b','api','byok','campp','browser-native']){
     const target=new Node(), other=new Node()
     const slots=new Map([[target,{id}],[other,{id:'other'}]])
     const env={slots,document,modelName:key=>'model '+key,live:{id,state:'loading'}}
-    const draw=runInNewContext(source.slice(source.indexOf('    function icon('),
+    const draw=runInNewContext(definitions+source.slice(source.indexOf('    function displayState('),
       source.indexOf('    function activity('))+'\n;({icon,paintSlot})',env)
     draw.icon(target,'saved','已下载')
     draw.icon(other,'saved','已下载')
-    assert.equal(target.dataset.state,'running')
-    assert.equal(target.title,'model '+id+' · 准备中')
+    assert.equal(target.dataset.state,'loading')
+    assert.equal(target.title,'model '+id+' · 正在载入内存')
+    draw.icon(target,'downloading')
+    assert.equal(target.dataset.state,'downloading')
     assert.equal(other.dataset.state,'saved')
     env.live={id,state:'running',label:'Selected model'}
     draw.icon(target,'ready','已就绪')
