@@ -827,6 +827,13 @@ footer #chain-open {white-space:nowrap;background:none;color:#18664e;cursor:poin
 #chain-status {color:#196349}
 @media(max-width:490px){.td-screen>footer:has(#chain-open){flex-wrap:wrap;row-gap:0}}
 
+#chain-dialog #chain-run {background:#e2f6ed;color:#175e46;border-color:#c1e2d6}
+#play-window {width:min(1200px,97vw);height:min(850px,95dvh);max-width:none;max-height:none;box-sizing:border-box;padding:0;border:0;background:white;color:#1c4238;border-radius:16px}
+#play-window::backdrop {background:#10272166}
+#play-window form {display:flex;align-items:center;justify-content:space-between;padding:0 14px;height:36px;font:600 13px system-ui}
+#play-window button {background:none;border:0;cursor:pointer;color:inherit}
+#play-window iframe {display:block;border:none;width:100%;height:calc(100% - 36px)}
+
 /* GENERATED REPLAY STYLES */
 #replay-dialog {
   --ink:#163e34;

@@ -690,7 +690,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.65</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.66</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
@@ -747,6 +747,7 @@
     <textarea id="chain-code" readonly wrap="off" spellcheck="false" aria-label="配置或接入代码"></textarea>
     <div class="chain-bar">
       <button id="chain-copy" type="button">复制代码</button><button id="chain-save" type="button">下载</button>
+      <button id="chain-run" type="button">▶ 在线运行</button>
       <button id="chain-sdk" type="button">下载 SDK</button><button id="chain-import" type="button">导入 JSON</button>
       <input hidden type="file" id="chain-file" accept=".json,application/json">
     </div>
@@ -760,6 +761,10 @@
       <p>在按钮点击事件中调用示例，打开 OTOJI 并确认配置。嵌入式听写还需要同源模型运行文件。扩展宿主需提供编辑器和存储适配器。</p>
       <p id="chain-omitted"></p>
     </details>
+  </dialog>
+  <dialog id="play-window" aria-label="在线运行" data-no-reading data-no-dictation>
+    <form method="dialog"><span>OTOJI · Playground</span><button aria-label="关闭在线运行">关闭</button></form>
+    <iframe title="Otoji 在线示例" allow="microphone 'self'" referrerpolicy="no-referrer"></iframe>
   </dialog>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>

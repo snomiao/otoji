@@ -25,6 +25,7 @@ function mount(signal,running,matrix){
       const settings=config.settings
       config.settings={'asr-model':[].concat(settings['asr-model']||'browser-lite')[0],'endpoint-ms':settings['endpoint-ms']||200}
     }
+    el('run').hidden=!!incoming
     el('part').disabled=!!incoming
     el('embed-row').hidden=format!=='js'
     el('formats').hidden=!!incoming
@@ -68,6 +69,21 @@ function mount(signal,running,matrix){
     }
   }
   el('omitted').textContent='不包含 '+unsupportedChain.join('、')+'。'
+  const play=document.getElementById('play-window')
+  const frame=play.querySelector('iframe')
+  on(play,'close',()=>frame.removeAttribute('src'))
+  on(el('run'),'click',e=>{
+    if(!e.isTrusted || incoming)return
+    const portable={dictation:captureChain(document,'dictation',matrix),ext:captureChain(document,'ext',matrix)}
+    const local=document.documentElement.dataset.browser==='true'
+    const url=new URL('/play/',local?location.origin:'https://otoji.org')
+    url.searchParams.set('demo',el('part').value==='ext'?'commands':'dictation')
+    url.hash=encodeURIComponent(JSON.stringify(portable))
+    if(local){
+      frame.src=url.href
+      play.showModal()
+    }else window.open(url.href,'_blank','noopener,noreferrer')
+  })
   on(el('open'),'click',open)
   on(el('formats'),'click',e=>{
     if(!e.target.dataset.format||incoming)return
