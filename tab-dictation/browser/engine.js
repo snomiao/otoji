@@ -858,6 +858,12 @@
             const data=await response.json()
             if(!response.ok || data?.ok!==true || data.service!=='otoji-native' || data.gpu!=='Metal' ||
               data.model!==model)throw Error()
+            if(qwen && data.prepare===true){
+              const warm=await fetch(base+'/prepare',{...init,method:'POST',body:new Uint8Array(0),
+                headers:{'Content-Type':'application/octet-stream'},
+                signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])})
+              if(!warm.ok || (await warm.json()).ok!==true)throw Error()
+            }
             ready=true
             if(!controller.signal.aborted)this.onmessage?.({data:{type:'ready'}})
           }else if(type==='decode' && ready){

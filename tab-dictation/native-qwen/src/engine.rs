@@ -4,13 +4,25 @@ use qwen3_asr::{AsrInference, TranscribeOptions};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
-pub struct Engine(AsrInference);
+pub struct Engine(AsrInference, Option<std::time::Instant>);
 
 impl Engine {
     pub fn load(path: &Path) -> Result<Self> {
         let device = Device::new_metal(0).context("Metal device required")?;
         prepare_tokenizer(path)?;
-        Ok(Self(AsrInference::load(path, device)?))
+        Ok(Self(AsrInference::load(path, device)?, None))
+    }
+
+    // Exercise encoder, prefill and token generation without microphone audio.
+    // Probing /health must never wake the GPU.
+    pub fn prepare(&mut self) -> Result<()> {
+        if self.1.is_some_and(|at| at.elapsed().as_secs() < 30) {
+            return Ok(());
+        }
+        let options = TranscribeOptions::default().with_max_new_tokens(3);
+        self.0.transcribe_samples(&vec![0f32; 16000], options)?;
+        self.1 = Some(std::time::Instant::now());
+        Ok(())
     }
 
     pub fn decode(&mut self, samples: &[i16]) -> Result<String> {
@@ -23,7 +35,9 @@ impl Engine {
         let options = TranscribeOptions::default().with_max_new_tokens(192);
         let result = self.0.transcribe_samples(&audio, options);
         audio.fill(0.);
-        Ok(result?.text.trim().to_owned())
+        let result = result?;
+        self.1 = Some(std::time::Instant::now());
+        Ok(result.text.trim().to_owned())
     }
 }
 

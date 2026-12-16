@@ -1541,6 +1541,17 @@ test('native decoder never falls back to remote recognition on an unexpected ide
   assert.equal(h.worker,undefined)
 })
 
+test('native Qwen explicitly prepares Metal with an empty request after identity verification',async()=>{
+  const calls=[]
+  const h=harness('native-qwen',{AbortSignal,AbortController,fetch:async(url,init)=>{
+    calls.push([url,init.method,init.body?.byteLength])
+    return {ok:true,json:async()=>({service:'otoji-native',ok:true,gpu:'Metal',prepare:true,model:'Qwen3-ASR 0.6B'})}
+  }})
+  const ready=await h.pending
+  ready.close()
+  assert.deepEqual(calls,[['http://127.0.0.1:17869/health',undefined,undefined],['http://127.0.0.1:17869/prepare','POST',0]])
+})
+
 test('native Qwen uses its own pinned endpoint and rejects a Whisper identity',async()=>{
   for(const model of ['Qwen3-ASR 0.6B','Whisper Small']){
     const calls=[]
