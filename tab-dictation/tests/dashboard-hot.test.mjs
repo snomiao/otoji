@@ -301,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.64/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.65/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.64 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.65 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.64'
+  data.tabDictationVersion = '1.19.65'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.65'
+  data.tabDictationVersion = '1.19.66'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -326,7 +326,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.64'
+  data.tabDictationVersion = '1.19.65'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -521,7 +521,7 @@ function choose(h, mode) {
   selector.dispatchEvent(new Event('change'))
 }
 
-test('browser selection waits for start, survives HMR, then switches on the next recording', async () => {
+test('browser selection preloads a replacement and survives HMR', async () => {
   const h = fixture({browser:true})
   assert.equal(h.field('asr-picker').hidden, false)
   choose(h, 'lite')
@@ -530,12 +530,12 @@ test('browser selection waits for start, survives HMR, then switches on the next
   assert.equal(h.requestedModel, 'lite')
   choose(h, 'qwen')
   assert.equal(h.requestedModel, 'lite')
-  assert.match(h.field('asr-note').textContent, /下次开启生效/)
+  assert.match(h.field('asr-note').textContent, /正在准备新模型/)
   assert.equal(h.sockets.length, 1)
   h.update('asr', 'public/index.html')
   await flush()
   assert.equal(h.field('asr-model').value, 'qwen')
-  assert.equal(h.requestedModel, 'lite')
+  assert.equal(h.requestedModel, 'qwen')
   h.sockets.at(-1).message('ready')
   h.emit('stop')
   await h.start()
@@ -1745,6 +1745,20 @@ test('profile names lead vocabulary in supplied visibility order without mutatin
   assert.equal(latest().bindingCount,2)
   assert.equal(h.field('binding-list').textContent,'Oak、Maple')
   assert.equal(h.field('words').value,'Pine,Oak')
+  const change=(id,checked)=>{
+    h.field(id).checked=checked
+    h.field(id).dispatchEvent(new Event('change'))
+  }
+  change('auto-input',false)
+  emit(['Oak','Maple'])
+  assert.equal(latest().bindingCount,2)
+  change('named-input',false)
+  emit(['Late'])
+  assert.equal(latest().bindingCount,0)
+  assert.deepEqual(latest().manual,['Pine','Oak'])
+  change('named-input',true)
+  emit(['Maple'])
+  assert.equal(latest().bindingCount,1)
   emit([])
   assert.deepEqual(latest().manual,['Pine','Oak'])
   h.emit('stop')

@@ -325,19 +325,25 @@
           </div>
           <span id="connect-hint" role="status">4、5 区需要收发连接。请安装并启用 Userscript。</span>
         </div>
+        <section id="route-word-panel" popover="auto" aria-labelledby="route-word-title" data-no-dictation data-no-reading>
+          <button type="button" popovertarget="route-word-panel" popovertargetaction="hide" aria-label="关闭热词建议">×</button>
+          <strong id="route-word-title"></strong>
+          <p id="route-word-note"></p>
+          <div id="route-word-list"></div>
+        </section>
         <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
           <div class="delivery-cell">
-            <label><small>4a1</small><input id="command-input" checked type="checkbox" autocomplete="off">语音指令</label>
+            <label><small>4a1</small><input id="command-input" checked type="checkbox" autocomplete="off">语音指令</label><button type="button" class="route-terms" id="terms-4a1" popovertarget="route-word-panel" aria-label="4a1 热词建议">词 0</button>
             <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell">
-            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label>
+            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label><button type="button" class="route-terms" id="terms-4a2" popovertarget="route-word-panel" aria-label="4a2 热词建议">词 0</button>
             <label><input id="command-speak" checked type="checkbox" autocomplete="off">播报确认口令</label>
           </div>
         </div>
         <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
           <div class="delivery-cell">
-            <label><small>4b1</small><input id="named-input" checked type="checkbox" autocomplete="off">指名投送</label>
+            <label><small>4b1</small><input id="named-input" checked type="checkbox" autocomplete="off">指名投送</label><button type="button" class="route-terms" id="terms-4b1" popovertarget="route-word-panel" aria-label="4b1 热词建议">词 0</button>
           </div>
           <select id="name-style" aria-label="指名投送自动命名">
             <option value="zh">四字中文</option>
@@ -349,17 +355,17 @@
             <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
           </div>
           <div class="delivery-cell naming-send">
-            <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label>
+            <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label><button type="button" class="route-terms" id="terms-4b2" popovertarget="route-word-panel" aria-label="4b2 热词建议">词 0</button>
             <button type="button" id="telegram-open" aria-haspopup="dialog" aria-controls="telegram-guide">电报手册</button>
           </div>
           <p id="naming-tip" hidden>自动命名用常用字词组成少见组合，例如「竹猫星桥」「ソラネコカギ」「peach tiger bell」。会避开常用词、热词和近期笔记中出现的组合。只影响新绑定，可在配置中或悬停标签改名。</p>
         </div>
         <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
-          <label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label>
+          <div class="delivery-cell"><label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label><button type="button" class="route-terms" id="terms-4c1" popovertarget="route-word-panel" aria-label="4c1 热词建议">词 0</button></div>
           <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
-          <label><small>4c2</small><input id="phrase-send" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">口令发送</label>
+          <div class="delivery-cell"><label><small>4c2</small><input id="phrase-send" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">口令发送</label><button type="button" class="route-terms" id="terms-4c2" popovertarget="route-word-panel" aria-label="4c2 热词建议">词 0</button></div>
           <label class="timing send-phrase">口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
-          <label><small>4c3</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">延时发送</label>
+          <div class="delivery-cell"><label><small>4c3</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">延时发送</label><button type="button" class="route-terms" id="terms-4c3" popovertarget="route-word-panel" aria-label="4c3 热词建议">词 0</button></div>
           <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
           <small id="send-phrase-note">句末说出口令即可发送。指名发送已听写的草稿时，说「输入框名＋立即发送」。近音只提示，不发送。</small>
         </div>
@@ -684,7 +690,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.64</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.65</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>
