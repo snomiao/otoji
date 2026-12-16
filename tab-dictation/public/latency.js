@@ -548,8 +548,59 @@
     } else add(panel,'p','用同一句话逐条实测。只统计成功写入，润稿路径等待润稿完成。')
     const table = add(modal ? add(panel,'div') : panel,'table')
     const header = add(add(table,'thead'),'tr')
-    for (const label of ['路径','写入次数','说完→输出','开口→输出',...(benchmark?['字准确率','速度与延迟','内存与显存','状态']:['操作'])]) add(header,'th',label)
     const body = add(table,'tbody')
+    // Sorting only moves rendered rows. Keep recommendation inputs, test order,
+    // selected path and consent bound to the original matrix.
+    const rows=[],controls=[]
+    let sortKey,descending=false
+    function orderRows(){
+      if(!sortKey)return
+      const ordered=rows.slice().sort((a,b)=>{
+        const x=a[sortKey],y=b[sortKey]
+        if(x==null || y==null)return Number(x==null)-Number(y==null)
+        const cmp=typeof x==='number'?x-y:x.localeCompare(y,'zh',{numeric:true})
+        return descending?-cmp:cmp
+      })
+      body.replaceChildren()
+      for(const row of ordered)body.appendChild(row.tr)
+    }
+    function reflectSort(){
+      for(const th of header.children)th.removeAttribute('aria-sort')
+      for(const {th,button,key,label,high} of controls){
+        const active=key===sortKey
+        if(active)th.setAttribute('aria-sort',descending?'descending':'ascending')
+        button.textContent=label+(active?(descending?' ↓':' ↑'):' ↕')
+        button.title='按'+label+((active?!descending:high)?'降序':'升序')+'排列'
+        button.setAttribute('aria-label',button.title+(active?(descending?'，当前降序':'，当前升序'):''))
+      }
+    }
+    function column(...metrics){
+      const th=add(header,'th')
+      th.scope='col'
+      for(const [key,label,high=false] of metrics){
+        const button=add(th,'button')
+        button.type='button'
+        button.style.cssText='font:inherit;color:inherit;border:0;margin:0;padding:3px 2px;white-space:nowrap'
+        controls.push({th,button,key,label,high})
+        button.onclick=()=>{
+          descending=sortKey===key?!descending:high
+          sortKey=key
+          reflectSort()
+          orderRows()
+        }
+      }
+    }
+    column(['label','路径'])
+    column(['count','写入次数',true])
+    column(['delay','说完→输出'])
+    column(['total','开口→输出'])
+    if(benchmark){
+      column(['quality','字准确率',true])
+      column(['speed','耗时'],['rate','倍速',true],['latency','延迟'])
+      column(['memory','内存'],['gpu','显存'])
+      column(['status','状态'])
+    }else column(['status','操作'])
+    reflectSort()
     add(panel,'small','写入耗时取最近 31 次成功输出的中位数，含已启用的润稿，缺少写入事件时使用回执。只保留当前页最近一小时、环境相近的测量。')
     if (benchmark) add(panel,'small',' 同组样音按句平均，取最近 5 次中位数。字准确率忽略标点、空格、大小写，统一编号、时间和金额的中文数字写法。悬停查看原始分。内存按来源标注，— 表示不可测。显存按本次 WebGPU 缓冲区分配峰值估算，实际占用可能不同。测试指标仅缓存在本机，保留 30 天。超过 1 小时或环境明显变化后需重测。')
     function live(map,id,context) {
@@ -749,6 +800,7 @@
       note.textContent=message || (benchmark ? (canBenchmark()?'仅测试当前启用的识别路径。':'请等待声纹登记完成。') :
         '测试不会自动开启麦克风或切换正在使用的路径。')
       body.replaceChildren()
+      rows.length=0
       const ids=list.map(p=>p.id)
       const route=recommend(ids)
       const winner=enabledSmart()?route:(benchmark?best(ids):undefined)
@@ -765,17 +817,26 @@
         add(tr,'td',path.label)
         const currentWrites=live(samples,path.id,context)
         const values=currentWrites.length?currentWrites:samples.get(path.id)||[]
+        const row={tr,label:path.label,count:values.length}
+        rows.push(row)
         add(tr,'td',String(values.length)+(values.length && !currentWrites.length?' · 历史':''))
-        for (const k of ['delay','total'])
-          add(tr,'td',values.length ? ms(median(values.map(v=>v[k]))) : '—')
+        for (const k of ['delay','total']){
+          row[k]=values.length?median(values.map(v=>v[k])):undefined
+          add(tr,'td',values.length ? ms(row[k]) : '—')
+        }
         if (benchmark) {
           const recent=live(trials,path.id,context)
           const records=recent.length?recent:trials.get(path.id)||[]
           const last=records.at(-1)
-          const score=add(tr,'td',last ? Math.round(100*median(records.map(r=>r.quality)))+'%' : '—')
+          row.quality=last?median(records.map(r=>r.quality)):undefined
+          row.speed=last?.speed
+          row.memory=last?.memory||undefined
+          const score=add(tr,'td',last ? Math.round(100*row.quality)+'%' : '—')
           if(last)score.title=last.basis+' · 原始字准确率 '+Math.round(100*median(records.map(r=>r.raw)))+'%'
           const duration=add(tr,'td',last ? ms(last.speed) : '—')
           if(last?.audioMs>0 && last?.elapsedMs>0 && Number.isFinite(last.latencyMs)){
+            row.rate=last.audioMs/last.elapsedMs
+            row.latency=last.latencyMs
             const detail=add(duration,'small',ratio(last.audioMs,last.elapsedMs)+' · 延迟 '+ms(last.latencyMs))
             detail.style.display='block'
             add(duration,'small',last.clipCount+' 段 · '+ms(last.audioMs)+' 音频').style.display='block'
@@ -784,12 +845,14 @@
           const memoryCell=add(tr,'td',last?.memory ? last.kind+' '+Math.ceil(last.memory/1048576)+' MiB' : '—')
           const gpu=last?.gpuBufferPeakBytes
           const measured=path.browser && Number.isSafeInteger(gpu) && gpu>0
+          if(measured)row.gpu=gpu
           const gpuCell=add(memoryCell,'small',measured?'显存峰值约 '+Math.ceil(gpu/1048576)+' MiB':'显存未知')
           gpuCell.style.display='block'
           gpuCell.title=measured?'按测试工作线程创建和显式销毁的 WebGPU 缓冲区估算，未计纹理、驱动开销和隐式回收。':'此路径暂无可观测的 WebGPU 缓冲区数据。'
           const estimate=enabledSmart()?posterior(historyFor(path).filter(v=>fresh(v,context))):null
           const state=add(tr,'td',path.safe===false?(path.unavailableReason||'暂不可用'):failures.has(path.id)?'测试失败':
             last && !recent.length?'历史 · 需重测':path.id===winner?'推荐':path.id===provisional?'单段领先':last?'已测试':'待测试')
+          row.status=state.textContent
           if(last){
             const time=add(state,'small',new Intl.DateTimeFormat(undefined,{dateStyle:'short',timeStyle:'short'}).format(last.at))
             time.style.display='block'
@@ -805,9 +868,11 @@
         const button=add(add(tr,'td'),'button',armed?.id===path.id ? '等待写入' :
           selected ? '测试下一句' : '选择测试')
         button.type='button'
+        row.status=button.textContent
         button.disabled=!!active && !selected
         button.onclick=()=>arm(path)
       }
+      orderRows()
     }
     toggle.onclick = () => {
       if (closed) return
