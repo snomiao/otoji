@@ -2,6 +2,7 @@
 // Sessions stay in this document. Only explicit API mode uploads eligible final audio.
 (() => {
   'use strict'
+  const engineURL=globalThis.document?.currentScript?.src || globalThis.document?.baseURI
   const RATE = 16000
   const PER_MS = RATE / 1000
   const GAP = 1200, RETAIN = 1800, TTL = 45000
@@ -1137,7 +1138,7 @@
       }
 
       function loadDecoder(prepared) {
-        const source = worker = prepared || api || new Worker(new URL('./worker.js', document.baseURI), { type:'module' })
+        const source = worker = prepared || api || new Worker(new URL('./worker.js', engineURL || document.baseURI), { type:'module' })
         if (!api) decoders.set(source,{mode,loaded:!!prepared})
         source.onerror = source.onmessageerror = () => {
           if (source === worker) close(new Error('无法启动本地识别。'))
