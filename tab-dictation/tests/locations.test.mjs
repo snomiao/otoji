@@ -267,6 +267,8 @@ test('Metal discovery requires a trusted click and verifies the loopback service
   await click({isTrusted:true})
   assert.equal(requests[0].url,'http://127.0.0.1:17866/health')
   assert.equal(requests[1].url,'http://127.0.0.1:17869/health')
+  assert.equal(requests[2].url,'http://127.0.0.1:17870/health')
+  assert.equal(requests[3].url,'http://127.0.0.1:17871/health')
   assert.equal(requests[1].init.redirect,'error')
   assert.equal(requests[1].init.credentials,'omit')
   assert.equal(options().length,1)
@@ -295,7 +297,7 @@ test('Metal independently restores verified models and hides stale routes withou
   await click(h)
   assert.equal(visible(h).length,2)
   const fresh=setup()
-  assert.equal(calls,4)
+  assert.equal(calls,8)
   assert.equal(visible(fresh).length,2)
   const select=fresh.ids.get('asr-model')
   select.value='browser-native-qwen'
@@ -304,4 +306,27 @@ test('Metal independently restores verified models and hides stale routes withou
   assert.deepEqual(visible(fresh),['browser-native'])
   assert.equal(select.value,'browser-native-qwen')
   assert.deepEqual(visible(setup()),['browser-native'])
+})
+
+test('Metal Q4 sizes require exact health identities and coexist with BF16',async()=>{
+  const models=new Map([['17869','Qwen3-ASR 0.6B'],['17870','Qwen3-ASR 1.7B Q4'],['17871','Qwen3-ASR 0.6B Q4']])
+  const h=fixture('https://otoji.org/',true,async url=>({ok:true,json:async()=>({
+    ok:true,model:models.get(new URL(url).port),gpu:'Metal',service:'otoji-native'
+  })}))
+  const click=()=>[...h.ids.get('native-connect').listeners.click][0]({isTrusted:true})
+  const visible=()=>h.ids.get('asr-model').options.filter(o=>o.value.startsWith('browser-native')&&!o.hidden)
+    .map(o=>[o.value,o.dataset.export])
+  const base=['browser-native-qwen','Metal · BF16']
+  const small=['browser-native-qwen-q4','Metal · Q4']
+  const large=['browser-native-qwen-17-q4','Metal · Q4']
+  await click()
+  assert.deepEqual(visible(),[base])
+  models.set('17870','Qwen3-ASR 0.6B Q4')
+  models.set('17871','Qwen3-ASR 1.7B Q4')
+  await click()
+  assert.deepEqual(visible(),[base,small,large])
+  models.delete('17870')
+  await click()
+  assert.deepEqual(visible(),[base,large])
+  h.signal.abort()
 })

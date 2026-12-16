@@ -444,7 +444,7 @@ body.td-screen.td-short { --gap: 5px; }
 
 .pipeline .step .single-trigger:is(#name-style-trigger,#reply-mode-trigger) { grid-column:2; }
 .pipeline #polish-picker #polish-range-trigger { grid-row:auto; grid-column:2/-1; }
-.pipeline .single-menu button { display:block; width:100%; border:0; padding:9px 12px; font:inherit; color:#173d31; text-align:left; border-radius:7px; background:white; cursor:pointer; overflow-wrap:anywhere; }
+.pipeline .single-menu button:not([hidden]) { display:block; width:100%; border:0; padding:9px 12px; font:inherit; color:#173d31; text-align:left; border-radius:7px; background:white; cursor:pointer; overflow-wrap:anywhere; }
 .pipeline .single-menu button[aria-selected=true] { background:#e1f3e9; color:#17553f; font-weight:600; }
 .pipeline .single-menu button:is(:hover,:focus-visible) { background:#d2ebdf; outline:1px solid #64967d; outline-offset:-1px; }
 .pipeline .single-menu button:disabled { color:#737d79; cursor:default; }

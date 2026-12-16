@@ -26,7 +26,9 @@
     const speed=row=>observed.get(row.mode)?.rate || row.rate
     const usable=row=>row.safe && row.enabled && row.mode!=='byok' && !row.failed && !(observed.get(row.mode)?.until>now())
     const quick=row=>row.delay>0?row.delay:speed(row)>0?2000/speed(row):Infinity
-    const rank=row=>row.mode.includes('qwen')?4:row.mode.includes('native')?3:row.mode.includes('base')?2:row.mode.includes('lite')?1:0
+    // Cold-start hints only. A measured accuracy takes priority over parameter count.
+    const rank=row=>row.mode==='browser-native-qwen'?5:
+      row.mode.includes('qwen')?4:row.mode.includes('native')?3:row.mode.includes('base')?2:row.mode.includes('lite')?1:0
     function first(rows){
       return rows.filter(usable).sort((a,b)=>quick(a)-quick(b) ||
         (speed(b)||0)-(speed(a)||0) || Number(b.mode.includes('lite'))-Number(a.mode.includes('lite')))[0]
@@ -36,6 +38,9 @@
       const original=rows.find(r=>r.mode===current)
       return rows.filter(row=>{
         if(!usable(row) || row.mode===current)return false
+        // Require local evidence before automatic review with the larger Q4
+        // decoder. Auto language detection can translate instead of transcribing.
+        if(row.mode==='browser-native-qwen-17-q4' && (row.quality==null || !(speed(row)>0)))return false
         if(original?.quality!=null && row.quality!=null && row.quality<original.quality)return false
         if(row.quality==null && original && rank(row)<=rank(original))return false
         const rate=speed(row)

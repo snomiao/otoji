@@ -2,7 +2,7 @@
 ;(() => {
   const rate = 16000
   const tails = new Map()
-  const modes = new Set(['browser-native-qwen','browser-native','byok','lite','qwen','browser-lite','browser-qwen',
+  const modes = new Set(['browser-native-qwen','browser-native-qwen-q4','browser-native-qwen-17-q4','browser-native','byok','lite','qwen','browser-lite','browser-qwen',
     'browser-whisper-tiny','browser-whisper-base','browser-whisper-tiny-gpu'])
 
   function localURL(file) {
@@ -78,7 +78,7 @@
   }
 
   async function openBrowser(mode, signal, { cacheBrowserModel, engine, managed }) {
-    if(mode==='native' || mode==='native-qwen')return engine.nativeDecoder(mode)
+    if(mode==='native' || mode.startsWith('native-'))return engine.nativeDecoder(mode)
     const heap = performance.memory
     const gb = navigator.deviceMemory
     if ((gb > 0 && gb <= (mode === 'qwen' ? 4 : 1)) ||
