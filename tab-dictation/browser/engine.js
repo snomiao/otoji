@@ -838,13 +838,19 @@
     } catch { return false }
   }
 
+  // Keep each model and precision pinned to its own loopback service.
+  const nativeModels = new Map([
+    ['native', {port:17866,model:'Whisper Small'}],
+    ['native-qwen', {port:17869,model:'Qwen3-ASR 0.6B'}],
+    ['native-qwen-q4', {port:17870,model:'Qwen3-ASR 0.6B Q4'}],
+    ['native-qwen-17-q4', {port:17871,model:'Qwen3-ASR 1.7B Q4'}]
+  ])
   // A local decoder has the worker interface but no provider URL, token or fallback.
   function nativeDecoder(mode='native') {
-    if(mode!=='native' && mode!=='native-qwen')throw Error('未知本机模型')
-    const qwen=mode==='native-qwen'
-    const model=qwen?'Qwen3-ASR 0.6B':'Whisper Small'
+    if(!nativeModels.has(mode))throw Error('未知本机模型')
+    const {port,model}=nativeModels.get(mode)
     const controller=new AbortController()
-    const base=qwen?'http://127.0.0.1:17869':'http://127.0.0.1:17866'
+    const base='http://127.0.0.1:'+port
     let ready=false
     return {
       terminate(){controller.abort()},
@@ -854,14 +860,15 @@
           const init={credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
             signal:AbortSignal.any([controller.signal,AbortSignal.timeout(type==='prepare'?8000:30000)])}
           if(type==='prepare'){
+            ready=false
             const response=await fetch(base+'/health',init)
             const data=await response.json()
             if(!response.ok || data?.ok!==true || data.service!=='otoji-native' || data.gpu!=='Metal' ||
               data.model!==model)throw Error()
-            if(qwen && data.prepare===true){
+            if(mode!=='native' && data.prepare===true){
               const warm=await fetch(base+'/prepare',{...init,method:'POST',body:new Uint8Array(0),
                 headers:{'Content-Type':'application/octet-stream'},
-                signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])})
+                signal:AbortSignal.any([controller.signal,AbortSignal.timeout(mode.endsWith("-q4")?90000:30000)])})
               if(!warm.ok || (await warm.json()).ok!==true)throw Error()
             }
             ready=true
@@ -883,7 +890,8 @@
   }
 
   async function prepare(progress = () => {}, signal, model = 'auto') {
-    if (model === 'native' || model === 'native-qwen') return startWorker(progress,signal,model,nativeDecoder(model))
+    if (nativeModels.has(model)) return startWorker(progress,signal,model,nativeDecoder(model))
+    if (typeof model==='string' && model.startsWith('native-')) throw Error('未知本机模型')
     if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base' || model === 'whisper-tiny-gpu') return startWorker(progress, signal, model)
     if (model === 'auto') {
       if (memoryConstrained()) {

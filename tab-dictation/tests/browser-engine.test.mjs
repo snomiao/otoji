@@ -1541,6 +1541,48 @@ test('native decoder never falls back to remote recognition on an unexpected ide
   assert.equal(h.worker,undefined)
 })
 
+for (const [mode,port,model] of [
+  ['native-qwen-q4',17870,'Qwen3-ASR 0.6B Q4'],
+  ['native-qwen-17-q4',17871,'Qwen3-ASR 1.7B Q4']
+]) test(mode+' pins health, preparation and PCM to the matching Q4 service',async()=>{
+  const base='http://127.0.0.1:'+port
+  const calls=[]
+  let identity=model
+  const h=harness(mode,{AbortSignal,AbortController,fetch:async(url,init)=>{
+    calls.push({url,init})
+    return {ok:true,json:async()=>url.endsWith('/health')?
+      {service:'otoji-native',ok:true,gpu:'Metal',prepare:true,model:identity}:
+      url.endsWith('/prepare')?{ok:true}:{text:'保留原文'}}
+  }})
+  const ready=await h.pending
+  assert.equal(ready.model,mode)
+  assert.equal(h.worker,undefined)
+  ready.close()
+  assert.deepEqual(calls.map(c=>c.url),[base+'/health',base+'/prepare'])
+  assert.equal(calls[1].init.body.byteLength,0)
+  calls.length=0
+  const decoder=h.engine.nativeDecoder(mode)
+  const packets=[]
+  decoder.onmessage=({data})=>packets.push(data)
+  await decoder.postMessage({type:'prepare'})
+  await decoder.postMessage({type:'decode',id:2,samples:new Float32Array([0,.25])})
+  assert.equal(packets.at(-1).text,'保留原文')
+  assert.deepEqual([...calls.at(-1).init.body],[0,8192])
+  identity='Qwen3-ASR 0.6B'
+  await decoder.postMessage({type:'prepare'})
+  assert.equal(packets.at(-1).type,'error')
+  await decoder.postMessage({type:'decode',id:3,samples:new Float32Array([.5])})
+  assert.deepEqual(calls.map(c=>c.url),[base+'/health',base+'/prepare',base+'/decode',base+'/health'])
+  assert.ok(calls.every(c=>c.init.redirect==='error' && c.init.credentials==='omit'))
+  decoder.terminate()
+})
+
+test('unknown native modes do not fall back to another decoder',async()=>{
+  const h=harness('native-qwen-unknown')
+  await assert.rejects(h.pending,/未知本机模型/)
+  assert.equal(h.worker,undefined)
+})
+
 test('native Qwen explicitly prepares Metal with an empty request after identity verification',async()=>{
   const calls=[]
   const h=harness('native-qwen',{AbortSignal,AbortController,fetch:async(url,init)=>{
