@@ -32,12 +32,21 @@ fn handle(mut req: Request, origin: &str, engine: &mut Engine) -> std::io::Resul
         res
     };
     let result = match (req.method(), req.url()) {
-        (&Method::Options, "/health" | "/decode") => reply(204, String::new()),
+        (&Method::Options, "/health" | "/prepare" | "/decode") => reply(204, String::new()),
         (&Method::Get, "/health") => reply(
             200,
-            json!({"ok":true,"model":"Qwen3-ASR 0.6B","gpu":"Metal","service":"otoji-native"})
+            json!({"ok":true,"prepare":true,"model":"Qwen3-ASR 0.6B","gpu":"Metal","service":"otoji-native"})
                 .to_string(),
         ),
+        (&Method::Post, "/prepare")
+            if one(&req, "Content-Type", "application/octet-stream")
+                && req.body_length() == Some(0) =>
+        {
+            match engine.prepare() {
+                Ok(()) => reply(200, json!({"ok":true}).to_string()),
+                Err(_) => reply(500, "{}".into()),
+            }
+        }
         (&Method::Post, "/decode") if one(&req, "Content-Type", "application/octet-stream") => {
             let length = req.body_length().unwrap_or(0);
             if !(2..=LIMIT).contains(&length) || length % 2 != 0 {

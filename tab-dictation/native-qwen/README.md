@@ -11,10 +11,15 @@ Allow space for 1.88 GB of model data plus build artifacts. The login agent
 required. This service runs independently of the Whisper agent.
 
 - `GET http://127.0.0.1:17869/health` reports the model after loading.
+- If health advertises `prepare: true`, the dashboard posts an empty
+  `application/octet-stream` body to `/prepare` before recognition. The service
+  runs one second of generated silence through Metal with a three-token cap.
+  A successful prepare or decode suppresses warmup for 30 seconds. There is no
+  periodic keepalive. Benchmark totals include preparation time.
 - `POST /decode` accepts at most 16 seconds of 16 kHz mono signed little-endian
   PCM16, with `Content-Type: application/octet-stream`. Languages are detected
   automatically. Each request is independent. No hotword prompt is supported.
-- Both calls require the configured Origin. This limits access from other web
+- All calls require the configured Origin. This limits access from other web
   pages. Local programs can supply their own Origin header.
 
 For a temporary foreground run after building, use
