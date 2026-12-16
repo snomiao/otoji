@@ -301,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.71/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.72/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.71 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.72 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.71'
+  data.tabDictationVersion = '1.19.72'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.72'
+  data.tabDictationVersion = '1.19.73'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -326,7 +326,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.71'
+  data.tabDictationVersion = '1.19.72'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1587,7 +1587,7 @@ test('targeted captions push each interim revision without publishing sensitive 
   h.emit('stop')
 })
 
-test('first mic use offers voiceprint without recording, skip persists and leaves normal capture available',async()=>{
+test('first and subsequent mic starts never prompt for voiceprint without opt-in',async()=>{
   const map=new Map(), storage={getItem:key=>map.get(key),setItem:(key,value)=>map.set(key,value)}
   const h=fixture({fresh:true,storage})
   for(const id of ['command-input','named-input','named-send','command-speak','command-echo','auto-input','phrase-send'])
@@ -1597,13 +1597,11 @@ test('first mic use offers voiceprint without recording, skip persists and leave
   assert.equal(h.field('named-send').checked,true)
   assert.equal(h.field('speaker-filter').checked,false)
   h.field('toggle').click()
-  assert.equal(h.field('speaker-dialog').open,true)
-  assert.equal(h.field('speaker-skip').hidden,false)
-  assert.equal(h.requests.length,0)
-  h.field('speaker-skip').click()
+  assert.ok(!h.field('speaker-dialog').open)
+  assert.equal(map.has('otoji.speaker.v1'),false)
   await flush()
   assert.equal(h.requests.length,1)
-  assert.equal(h.field('speaker-dialog').open,false)
+  assert.ok(!h.field('speaker-dialog').open)
   h.emit('stop')
   const next=fixture({fresh:true,storage})
   await next.start()
@@ -1615,7 +1613,6 @@ test('voiceprint opt-in requires explicit enrollment again on next visit',()=>{
   const h=fixture({fresh:true,storage:{getItem:key=>key==='otoji.speaker.v1'?'on':null}})
   h.field('toggle').click()
   assert.equal(h.field('speaker-dialog').open,true)
-  assert.equal(h.field('speaker-skip').hidden,true)
   assert.equal(h.requests.length,0)
 })
 

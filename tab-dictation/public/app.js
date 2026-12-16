@@ -1042,7 +1042,6 @@
     const standalone = () => current ? current.standalone : !useScript() || !scriptReady()
     const journalTip = () => offlineJR ? '离线 · 浏览器识别，仅在本页记录。联网后可手动更新。' : !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
     const readyTip = () => standalone() ? journalTip() : '开启后，切到目标输入框。'
-    const skipSpeaker = $('speaker-skip')
     const speakerPref = 'otoji.speaker.v1'
     try {
       const saved = localStorage.getItem(speakerPref)
@@ -1053,11 +1052,10 @@
       try { localStorage.setItem(speakerPref,enabled?'on':'off') } catch {}
       speakerStatus('待登记')
     }
-    function openEnrollment(optional=false) {
+    function openEnrollment() {
       if (!dialog || current || dialog.open) return
       progress.value = 0
-      if (skipSpeaker) skipSpeaker.hidden = !optional
-      step.textContent = optional ? '要只听你的声音吗？跳过也能正常听写。' : '准备好后点击开始录音。'
+      step.textContent = '准备好后点击开始录音。'
       const remote = locations?.apiOnly('speaker')
       $('speaker-title').textContent = '录制声纹 · ' + (remote ? locations.config('speaker').model : 'CAM++')
       $('speaker-privacy').textContent = (remote ? '登记和验证音频将发送至 ' + new URL(locations.config('speaker').endpoint).host + '。' : inBrowser || browserASR(resolveChoice()) ? '录音仅在浏览器处理。' :
@@ -1071,7 +1069,6 @@
       listen(begin,'click',event=>{
         if (!event.isTrusted || !dialog.open || current || !['auto','campp','byok'].includes(speakerModel.value)) return
         rememberSpeaker(true)
-        if (skipSpeaker) skipSpeaker.hidden=true
         progress.value = 0
         begin.disabled = true
         void start()
@@ -1080,12 +1077,6 @@
         if (dialog.open && current?.gated) stop()
         if (dialog.open) dialog.close()
       }
-      if (skipSpeaker) listen(skipSpeaker,'click',event=>{
-        if (!event.isTrusted || skipSpeaker.hidden || !dialog.open || current) return
-        rememberSpeaker(false)
-        dialog.close()
-        void start()
-      })
       listen($('speaker-cancel'),'click',cancel)
       listen(dialog,'cancel',event=>{ event.preventDefault(); cancel() })
     }
@@ -2324,7 +2315,7 @@
     refreshBadges()
     listen(document,'change',refreshBadges)
     listen(document,'click',event=>{
-      if (['polish-toggle','polish-offline-toggle','speaker-start','speaker-skip'].includes(event.target?.id)) refreshBadges()
+      if (['polish-toggle','polish-offline-toggle','speaker-start'].includes(event.target?.id)) refreshBadges()
     })
     listen(document,'tab-dictation:installed',refreshBadges)
     listen(document,'tab-dictation:state',refreshBadges)
@@ -2480,7 +2471,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.71', latestLoader = '1.4.4'
+    const latestClient = '1.19.72', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3845,7 +3836,6 @@
     })
     function beginMic(fromScript=false) {
       if (recognize?.checked!==false && speaker?.checked) openEnrollment()
-      else if (recognize?.checked!==false && speaker && skipSpeaker && !fromScript && history.speaker===undefined) openEnrollment(true)
       else void start(undefined,fromScript)
     }
     listen(toggle, 'click', event => {
