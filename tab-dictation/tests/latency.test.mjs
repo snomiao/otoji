@@ -240,6 +240,47 @@ test('sorting output delay leaves selection untouched and binds the action to it
   assert.deepEqual(choices,['b'])
 })
 
+test('passive path profiles work without smart probing and preserve absent measurements',()=>{
+  const h=setup()
+  const empty={rate:undefined,quality:undefined,delay:undefined,failed:false}
+  assert.deepEqual({...h.api.profile({id:'a',mode:'lite'})},empty)
+  h.api.usage('lite',1200,300)
+  h.log()
+  h.write()
+  assert.deepEqual({...h.api.profile('lite')},{...empty,rate:4,delay:500})
+  assert.deepEqual({...h.api.profile('b')},empty)
+  assert.deepEqual(h.choices,[])
+  h.controller.abort()
+  assert.deepEqual({...h.api.profile('a')},empty)
+})
+
+test('profile considers current environment, estimates delay from tests, and tracks failure recovery',async()=>{
+  const h=bench()
+  const local=()=>h.api.profile(h.paths[0])
+  h.results[0].latencyMs=380
+  h.consent()
+  await h.record()
+  assert.deepEqual({...local()},{rate:600/900,delay:380,quality:1,failed:false})
+  assert.equal(h.api.profile('server').quality,0)
+  assert.equal(h.api.speed('browser-lite').mic,undefined)
+  assert.equal(h.api.speed('browser-lite').points[0].mic,undefined)
+  for(const [k,v] of Object.entries({mic:'second',noise:.03,workload:'busy'})){
+    const old=h.workload[k]
+    h.workload[k]=v
+    assert.deepEqual({...local()},{rate:undefined,delay:undefined,quality:undefined,failed:false})
+    h.workload[k]=old
+  }
+  const success=h.results[0]
+  h.results[0]=null
+  await h.record()
+  assert.equal(local().failed,true)
+  h.results[0]=success
+  await h.record()
+  assert.equal(local().failed,false)
+  h.age()
+  assert.deepEqual({...local()},{rate:undefined,delay:undefined,quality:undefined,failed:false})
+})
+
 test('benchmark requires fresh consent, serializes isolated PCM, excludes unchecked and unsafe paths',async()=>{
   const h=bench()
   h.block(true)

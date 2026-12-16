@@ -183,8 +183,7 @@
     function recordRate(id,audioMs,elapsedMs,source){
       const rate=audioMs/elapsedMs
       if(!(audioMs>0 && elapsedMs>0 && rate>0 && Number.isFinite(rate)))return
-      const {workload}=env()
-      const point={at:Date.now(),rate,source,workload}
+      const point={at:Date.now(),rate,source,...env()}
       rates.set(id,[...(rates.get(id)||[]),point].slice(-30))
       saveResults(id)
     }
@@ -192,7 +191,9 @@
       const route=paths().find(p=>p.mode===mode)
       const points=rates.get(route?.id)?.filter(p=>Date.now()-p.at<30*86400000)
       const latest=points?.at(-1)
-      return latest?{...latest,points,stale:!fresh(latest,env())}:null
+      if(!latest)return null
+      const visible=points.map(({at,rate,source,workload})=>({at,rate,source,workload}))
+      return {...visible.at(-1),points:visible,stale:!fresh(latest,env())}
     }
     function usage(mode,audioMs,elapsedMs){
       const route=paths().find(p=>p.mode===mode)
@@ -203,7 +204,7 @@
       if(!key || closed)return
       const metrics=({at,mic,micHash,noise,workload,delay,total,quality,raw,speed,memory,kind,gpuBufferPeakBytes,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})=>
         ({at,micHash:micHash||micTag(mic),noise,workload,delay,total,quality,raw,speed,memory,kind,gpuBufferPeakBytes,basis,sample,clipCount,audioMs,elapsedMs,latencyMs})
-      const row={key,at:Date.now(),rates:rates.get(id)?.map(({rate,at,source,workload})=>({rate,at,source,workload})),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
+      const row={key,at:Date.now(),rates:rates.get(id)?.map(({rate,source,...rest})=>({rate,source,...metrics(rest)})),tests:trials.get(id)?.map(metrics),writes:samples.get(id)?.map(metrics)}
       try{localStorage.setItem(resultKey,JSON.stringify([row,...readCache().filter(r=>r.key!==key)].slice(0,48)))}catch{}
     }
     async function restoreResults(id){
@@ -318,6 +319,28 @@
       const list=eligible().filter(p=>ids.includes(p.id))
       if(list.length<2)return
       return fastest(estimates(list))
+    }
+    // Passive measurements remain useful with smart probing disabled. Reading
+    // a profile never schedules a benchmark or changes the selected path.
+    function profile(path){
+      if(typeof path==='string')path=paths().find(p=>p.id===path || p.mode===path)
+      const id=path?.id
+      if(closed || !id)return {rate:undefined,delay:undefined,quality:undefined,failed:false}
+      const context=env()
+      const writes=live(samples,id,context)
+      const tests=live(trials,id,context)
+      const latest=live(rates,id,context).at(-1)
+      const estimate=path.mode && (!writes.length || !tests.length)
+        ? posterior(historyFor(path).filter(p=>fresh(p,context))) : undefined
+      const middle=values=>values.length?median(values):undefined
+      const sample=tests.at(-1)
+      const rate=latest?.rate ?? (sample?.audioMs>0 && sample.elapsedMs>0
+        ? sample.audioMs/sample.elapsedMs : undefined)
+      const delay=middle(writes.map(v=>v.delay)) ??
+        middle(tests.map(t=>Number.isFinite(t.latencyMs) && t.latencyMs>0?t.latencyMs:t.speed)) ??
+        estimate?.ms
+      const quality=middle(tests.map(t=>t.quality)) ?? estimate?.quality
+      return {rate,delay,quality,failed:failures.has(id)}
     }
     function interrupt(){
       if(probe && !probe.signal.aborted)probe.abort()
@@ -977,7 +1000,7 @@
     if (signal?.aborted) dispose()
     else signal?.addEventListener('abort',dispose,{once:true})
     refresh()
-    return {log,speed,usage,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
+    return {log,speed,usage,profile,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
   }
   window.TabDictationLatency = {mount}
 })()
