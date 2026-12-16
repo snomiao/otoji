@@ -222,6 +222,9 @@
 
   function enqueue(path, mode, options, signal, task) {
     const device = path.device || (mode === 'byok' ? 'api' : options.inBrowser || mode.startsWith('browser-') ? 'browser' : 'server')
+    return queueDevice(path.peerId || (device==='native'?'browser':device),signal,task)
+  }
+  function queueDevice(device,signal,task) {
     const tail = tails.get(device) || Promise.resolve()
     const job = interruptible(tail, signal).then(task)
     // A cancelled waiter must not remove an earlier active device owner.

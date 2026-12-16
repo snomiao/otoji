@@ -132,10 +132,12 @@
     return measured.filter(r=>r.estimate.quality>=threshold)
       .sort((a,b)=>a.estimate.ms-b.estimate.ms)[0]?.path.id
   }
+  // Native Metal and WebGPU compete for the same local GPU and memory.
+  const deviceKey=(p,fallback)=>p.peerId || (p.device==='native'?'browser':p.device) || fallback
   function sampleDevices(rows){
     const groups=new Map()
     for(const row of rows){
-      const key=row.path.peerId||row.path.device||row.path.mode
+      const key=deviceKey(row.path,row.path.mode)
       if(!groups.has(key))groups.set(key,[])
       groups.get(key).push(row)
     }
@@ -712,7 +714,7 @@
         add(report,'summary',basis+' · '+clips.length+' 段 · 查看逐句原文和评分')
         const groups=new Map()
         for(const p of list){
-          const device=p.peerId || p.device || 'default'
+          const device=deviceKey(p,'default')
           if(!groups.has(device)) groups.set(device,[])
           groups.get(device).push(p)
         }
