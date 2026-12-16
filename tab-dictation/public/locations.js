@@ -43,7 +43,9 @@
   const loopback=host=>host==='localhost'||host==='[::1]'||/^127(?:\.\d{1,3}){3}$/.test(host)
   const nativeModels=[
     {id:'browser-native',model:'Whisper Small',port:17866,key:'otoji.native.metal.v1',row:'native'},
-    {id:'browser-native-qwen',model:'Qwen3-ASR 0.6B',port:17869,key:'otoji.native.metal.qwen.v1',row:'qwen'}
+    {id:'browser-native-qwen',model:'Qwen3-ASR 0.6B',port:17869,key:'otoji.native.metal.qwen.v1',row:'qwen',precision:'BF16'},
+    {id:'browser-native-qwen-q4',model:'Qwen3-ASR 0.6B Q4',port:17870,key:'otoji.native.metal.qwen.q4.v1',row:'qwen',precision:'Q4'},
+    {id:'browser-native-qwen-17-q4',model:'Qwen3-ASR 1.7B Q4',port:17871,key:'otoji.native.metal.qwen17.q4.v1',row:'qwen17',precision:'Q4'}
   ]
   const site=browser?'browser':loopback(location.hostname)?'app':'remote'
   const places={browser:'浏览器',app:'本机 Otoji App（本机服务）',remote:'远端 Otoji Server'}
@@ -545,7 +547,10 @@
       const cells=new Map()
       function add(id,place,key,title){
         if(!rows.has(key))rows.set(key,{title,modes:new Map()})
-        rows.get(key).modes.set(place,id)
+        // A single local model can have several independently selectable weight formats.
+        const modes=rows.get(key).modes
+        if(!modes.has(place))modes.set(place,[])
+        modes.get(place).push(id)
       }
       const nano=items.some(o=>o.value==='browser' && !o.disabled)
       if(!polish || nano)columns.set('browser','浏览器')
@@ -608,7 +613,7 @@
             const setup=make('button','model-connect','配置 API')
             setup.type='button'
             setup.disabled=select.disabled || !items.some(o=>o.value==='byok' && !o.disabled)
-            setup.title='当前仅支持自备兼容的转写 API'
+            setup.title='配置自备兼容的转写 API'
             setup.setAttribute('aria-label','配置 Qwen3-ASR 1.7B API')
             setup.addEventListener('click',event=>{
               if(!event.isTrusted || setup.disabled || button.disabled || select.disabled)return
@@ -621,7 +626,7 @@
           for(const [place] of columns){
             const cell=row.insertCell()
             cell.dataset.place=place.split(':')[0]
-            if(modes.has(place))cells.set(modes.get(place),cell)
+            if(modes.has(place))for(const id of modes.get(place))cells.set(id,cell)
             else if(place.startsWith('peer:')){
               cell.textContent='仅文字'
               cell.title='此电台未提供模型推理，不会发送音频或上下文。'
@@ -910,17 +915,19 @@
       select.add(o)
     }
     function syncNative(select){
-      for(const {id,model} of nativeModels){
+      for(const {id,model,precision} of nativeModels){
+        const second=$('second-model')?.querySelector?.('option[value="'+id+'"]')
+        if(second)second.disabled=second.hidden=!nativeKnown.has(id)
         if(!nativeKnown.has(id) && !nativeStale.has(id))continue
         let item=[...select.options].find(o=>o.value===id)
         if(!item){
           option(select,id,'本机 App · '+model)
           item=select.options[select.options.length-1]
-          item.dataset.export='Metal'
+          item.dataset.export=precision?'Metal · '+precision:'Metal'
         }
         // Preserve an offline selection without offering it as a new route.
         item.hidden=!nativeKnown.has(id)
-        item.textContent='本机 App · '+model+(item.hidden?' · 离线':'')
+        item.textContent='本机 App · '+model+(precision==='BF16'?' BF16':'')+(item.hidden?' · 离线':'')
       }
     }
     decorate=(select,stage,togglePolish)=>{
@@ -1022,7 +1029,7 @@
         const labels=[]
         for(const [i,m] of nativeModels.entries()){
           if(checks[i].status==='fulfilled'){
-            labels.push(m.model)
+            labels.push(m.model+(m.precision==='BF16'?' BF16':''))
             nativeKnown.add(m.id)
             nativeStale.delete(m.id)
           }else if(nativeKnown.delete(m.id))nativeStale.add(m.id)

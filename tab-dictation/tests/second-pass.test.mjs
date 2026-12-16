@@ -97,3 +97,19 @@ test('a bundled final keeps both bounded segments and an automatic skip delivers
   assert.equal(await stage.refine(msg,0),'普通文字')
   assert.equal(await stage.refine(msg,1),'第二句')
 })
+
+test('Metal review considers larger models on cold start and then follows measured quality and speed',()=>{
+  const plan=setup().planner()
+  const rows=['native-qwen-q4','native-qwen','native-qwen-17-q4'].map(name=>({
+    mode:'browser-'+name,enabled:true,safe:true
+  }))
+  const choose=()=>plan.candidates(rows,rows[0].mode,.4,0)[0]?.mode
+  assert.equal(choose(),rows[2].mode)
+  rows[1].quality=.95
+  rows[2].quality=.92
+  assert.equal(choose(),rows[1].mode)
+  rows[1].rate=.25
+  assert.equal(choose(),rows[2].mode)
+  rows[2].enabled=false
+  assert.equal(choose(),undefined)
+})

@@ -393,3 +393,23 @@ test('review uses a fresh, same-origin JR session per chunk and aborts the pendi
   assert.deepEqual(closed,[1,2])
   assert.deepEqual(destinations,Array(2).fill('wss://jr.example/otoji/live?model=lite'))
 })
+
+test('Q4 benchmarks and automated review use the local Metal decoder for both sizes',async()=>{
+  const invoked=[]
+  const engine={nativeDecoder(mode){
+    invoked.push(mode)
+    return {postMessage({type,id}){
+      queueMicrotask(()=>this.onmessage({data:type==='prepare'?{type:'ready'}:{type:'result',id,text:mode}}))
+    },terminate(){}}
+  }}
+  const bench=runtime()
+  const reviewer=bench.createReviewer()
+  try{
+    for(const mode of ['native-qwen-q4','native-qwen-17-q4']){
+      const path={mode:'browser-'+mode,device:'native'}
+      assert.equal((await bench.run(path,sample,null,{engine})).text,mode)
+      assert.equal((await reviewer.run(path,sample,null,{engine})).text,mode)
+    }
+    assert.deepEqual(invoked,['native-qwen-q4','native-qwen-q4','native-qwen-17-q4','native-qwen-17-q4'])
+  }finally{reviewer.close()}
+})

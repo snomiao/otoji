@@ -796,7 +796,12 @@
     const whisperGPU='browser-whisper-tiny-gpu'
     const whisperNames={[whisperGPU]:'Whisper Tiny GPU','browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
     const isWhisper=mode=>Object.hasOwn(whisperNames,mode)
-    const metalNames={'browser-native':'Whisper Small · Metal','browser-native-qwen':'Qwen3-ASR 0.6B · Metal'}
+    const metalNames={
+      'browser-native':'Whisper Small · Metal',
+      'browser-native-qwen-q4':'Qwen3-ASR 0.6B Q4 · Metal',
+      'browser-native-qwen':'Qwen3-ASR 0.6B BF16 · Metal',
+      'browser-native-qwen-17-q4':'Qwen3-ASR 1.7B Q4 · Metal'
+    }
     const isMetal=mode=>Object.hasOwn(metalNames,mode)
     const browserASR = mode => isMetal(mode) || isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
@@ -2163,7 +2168,7 @@
       if(key && current?.key===key && dev() && !current.idleWatch && scriptReady() && useScript())watchQuiet(current)
     }
 
-    const asrNames = {native:metalNames['browser-native'],'native-qwen':metalNames['browser-native-qwen'],qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
+    const asrNames = {...Object.fromEntries(Object.entries(metalNames).map(([id,name])=>[decoderMode(id),name])),qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
     function path(mode) {
       const provider=mode==='byok' ? locations?.config('asr') : null
       const p=polish?.activeModel?.() || ''
@@ -2191,7 +2196,7 @@
       }
       return {id,label,mode,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe:!unavailableReason,unavailableReason,browser,remote:!browser}
     }
-    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...Object.keys(metalNames).filter(id=>locations?.nativeKnown?.has(id) || choice===id || locations?.allowed?.('asr')?.includes(id)),...(locations?.config('asr') ? ['byok'] : [])].map(path)
+    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...Object.keys(metalNames).filter(id=>locations?.nativeKnown?.has(id)),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
     function choose(id) {
       const selected=paths().find(p=>p.id===id)
@@ -2475,7 +2480,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.70', latestLoader = '1.4.4'
+    const latestClient = '1.19.71', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3439,7 +3444,7 @@
           const preferred=locations?.allowed?.('asr') || []
           // Within a preference tier, try smaller local decoders first.
           const modes=['browser-native','browser-whisper-tiny','browser-whisper-base','browser-lite',
-            'browser-native-qwen','browser-qwen',whisperGPU].filter(mode=>{
+            'browser-native-qwen-q4','browser-native-qwen','browser-qwen',whisperGPU,'browser-native-qwen-17-q4'].filter(mode=>{
               if(mode===s.choice || s.unavailable?.has(mode))return false
               if(isMetal(mode))return !!known?.has(mode)
               if(!cached[decoderMode(mode)]?.downloaded)return false
