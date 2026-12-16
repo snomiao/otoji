@@ -106,7 +106,7 @@ try {
   await standalone.locator('#sleep-light').fill('3')
   await standalone.locator('#sleep-close').click()
   await standalone.locator('#toggle').click()
-  await standalone.locator('#speaker-skip').click()
+  assert.equal(await standalone.locator('#speaker-dialog').isVisible(),false)
   await standalone.waitForFunction(()=>document.querySelector('#state').textContent==='仅记录')
   assert.ok(await standalone.locator('#auto-input').isEnabled())
   await standalone.waitForFunction(()=>document.querySelector('#sleep-state').textContent.includes('浅眠'),null,{timeout:10000})

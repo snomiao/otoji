@@ -22,7 +22,6 @@ try{
   await q('asr-enabled').uncheck()
   const start=async()=>{
     await q('toggle').click()
-    if(await q('speaker-skip').isVisible())await q('speaker-skip').click()
     await p.waitForFunction(()=>document.querySelector('#replay-open').dataset.recording==='true').catch(async err=>{
       console.log(errors,await p.locator('#state,#action,#detail,dialog[open] h2').allTextContents())
       throw err
