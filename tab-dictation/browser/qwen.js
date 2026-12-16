@@ -123,6 +123,34 @@ export function namePrompt({vocab,splits},prefix,names) {
   return [...prefix.slice(0,3),...ids,...prefix.slice(3)]
 }
 
+// Binding names reflect the user's pages, not the language of the audio.
+// Let every utterance (and every draft) identify its own language first.
+// Only retry a unique, nearly exact address. A retry must agree on both
+// language and the entire remainder, including punctuation and code switches.
+export async function recognizeAddress(transcribe,names) {
+  const first=await transcribe()
+  if(!first.text || !first.language || !names?.length)return first.text
+  let candidate
+  for(const name of names.slice(0,16)){
+    if(typeof name!=='string' || name.length<4 || name.length>24 || name.length>first.text.length)continue
+    const prefix=first.text.slice(0,name.length)
+    if(prefix===name)return first.text
+    if(!/^[\p{L}\p{N} ]+$/u.test(prefix))continue
+    // Avoid interpreting shared Kanji at the start of Japanese speech as
+    // a near miss on an automatically generated Chinese address.
+    if(/^\p{Script=Han}+$/u.test(name) &&
+       (/Japanese/i.test(first.language) || /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(first.text)))continue
+    const chars=Array.from(name)
+    if(chars.length<4 || Array.from(prefix).filter((c,i)=>chars[i]!==c).length!==1)continue
+    if(candidate)return first.text
+    candidate=name
+  }
+  if(!candidate)return first.text
+  const retry=await transcribe([candidate])
+  return retry.language===first.language && retry.text===candidate+first.text.slice(candidate.length)
+    ? retry.text : first.text
+}
+
 export async function webGpuRuntime() {
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') throw Error('WebGPU FP16 unavailable')
@@ -172,15 +200,21 @@ export async function prepareQwen(progress) {
     return data
   }
   const empty = embed(prompt.prefix_ids), after = embed(prompt.suffix_ids)
-  return async (samples,names) => {
-    const before=names?.length ? embed(namePrompt(tokenizer,prompt.prefix_ids,names)) : empty
+  return async (samples,names,final) => {
     const mel = logMel(samples, filters)
     const {audio_features} = await encoder.run({mel:new ort.Tensor('float32', mel, [1, 128, mel.length / 128])})
-    let input = new Float16Array(before.length + audio_features.data.length + after.length)
+    try {
+      return await recognizeAddress(hints=>transcribe(audio_features.data,hints),final ? names : null)
+    } finally {
+      audio_features.dispose()
+    }
+  }
+  async function transcribe(features,names) {
+    const before=names?.length ? embed(namePrompt(tokenizer,prompt.prefix_ids,names)) : empty
+    let input = new Float16Array(before.length + features.length + after.length)
     input.set(before)
-    input.set(audio_features.data, before.length)
+    input.set(features, before.length)
     input.set(after, input.length - after.length)
-    audio_features.dispose()
     let length = 0
     const ids = []
     const cache = {}
@@ -202,12 +236,12 @@ export async function prepareQwen(progress) {
         outputs.next_token.dispose()
         if (prompt.eos_ids.includes(id)) {
           const start = ids.indexOf(prompt.asr_text_id)
-          return start < 0 ? '' : decode(ids.slice(start + 1))
+          return start < 0 ? {text:''} : {language:decode(ids.slice(0,start)),text:decode(ids.slice(start + 1))}
         }
         ids.push(id)
         input = embed([id])
       }
-      return ''
+      return {text:''}
     } finally {
       for (const tensor of Object.values(cache)) tensor.dispose()
     }

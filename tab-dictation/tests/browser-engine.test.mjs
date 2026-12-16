@@ -1356,6 +1356,52 @@ test('no-target speech retains binding priority without carrying page or custom 
   h.socket.close()
 })
 
+test('Qwen keeps language detection neutral across Japanese, Chinese and mixed meetings',async()=>{
+  const context={}
+  runInNewContext(source('qwen.js').replace(/^export /gm,''),context)
+  for(const [language,text] of [
+    ['language Japanese','会議資料を English で共有します。'],
+    ['language Japanese','会議資料'],
+    ['language Chinese','会議資料を確認してください。'],
+    ['language Chinese','请检查会议记录。'],
+    ['language English','We should keep the Japanese terms.'],
+    ['language Chinese','会议資料，准备好了。']
+  ]){
+    let calls=0
+    const result=await context.recognizeAddress(async names=>{
+      assert.equal(names,undefined)
+      calls++
+      return {language,text}
+    },['会议資料','雪虎月饼'])
+    assert.equal(result,text)
+    assert.equal(calls,1)
+  }
+})
+
+test('Qwen retries a single near address only and refuses changed language or message',async()=>{
+  const context={}
+  runInNewContext(source('qwen.js').replace(/^export /gm,''),context)
+  const first={language:'language Chinese',text:'雪虎月并，Project A。'}
+  for(const [language,text,accepted] of [
+    ['language Chinese','雪虎月饼，Project A。',true],
+    ['language Chinese','雪虎月饼，Project B。',false],
+    ['language Japanese','雪虎月饼，Project A。',false]
+  ]){
+    let calls=0
+    const result=await context.recognizeAddress(async names=>{
+      if(!calls++)return first
+      assert.deepEqual(Array.from(names),['雪虎月饼'])
+      return {language,text}
+    },['白雪红梅','雪虎月饼'])
+    assert.equal(calls,2)
+    assert.equal(result,accepted?text:first.text)
+  }
+  assert.equal(await context.recognizeAddress(async names=>{
+    assert.equal(names,undefined)
+    return first
+  },['雪虎月饼','雪虎月明']),first.text)
+})
+
 test('Qwen inserts bounded whole names in the system turn, excluding special tokens',()=>{
   const context={TextEncoder}
   runInNewContext(source('qwen.js').replace(/^export /gm,''),context)
@@ -1377,6 +1423,79 @@ test('a focused local decoder receives names in order, never page terms or manua
   h.query(a,1000,1460)
   assert.deepEqual(h.tasks[0].names,['Oak','Maple'])
   h.socket.close()
+})
+
+test('mic off drains assigned and unassigned speech once, without closing the receipt channel',async()=>{
+  const h=harness('lite')
+  await h.start()
+  h.audio(1000,12)
+  h.query(a,1000,1120)
+  assert.equal(h.socket.settled(),false)
+  h.socket.finishCapture()
+  h.socket.finishCapture()
+  h.audio(1240,10)
+  assert.equal(h.tasks.length,1)
+  assert.equal(h.tasks[0].final,true)
+  assert.equal(h.tasks[0].samples.length,6*320)
+  h.finish(0,'assigned')
+  assert.equal(h.socket.settled(),false)
+  assert.equal(h.tasks[1].samples.length,6*320)
+  h.finish(1,'orphan')
+  assert.equal(h.logs.at(-1).reason,'no-target')
+  assert.equal(h.socket.settled(),true)
+  assert.equal(h.query(a,1000,1240,true).body.done,true)
+  assert.equal(h.tasks.length,2)
+  h.socket.close()
+})
+
+test('mic off keeps private intervals masked and drains a pending preview before the final',async()=>{
+  const h=harness('lite')
+  await h.start()
+  h.audio(1000,20)
+  h.query(a,1000,1400)
+  h.query(b,1400,1400,false,0,undefined,{'X-TD-Mode':'sensitive'})
+  h.audio(1400,12,()=>-.25)
+  h.socket.finishCapture()
+  assert.equal(h.tasks[0].final,false)
+  h.finish(0,'draft')
+  assert.equal(h.socket.settled(),false)
+  assert.equal(h.tasks[1].final,true)
+  assert.ok(h.tasks[1].samples.every(v=>v>0))
+  h.finish(1,'final')
+  assert.equal(h.socket.settled(),true)
+  assert.equal(h.tasks.length,2)
+  h.socket.close()
+})
+
+test('prepared worker ownership transfers only on successful adoption',async()=>{
+  const h=harness('lite')
+  await h.start()
+  const old=h.worker
+  const controller=new AbortController()
+  const pending=h.engine.prepare(()=>{},controller.signal,'qwen')
+  const worker=h.worker
+  worker.emit({type:'ready'})
+  const prepared=await pending
+  h.audio(1000,6)
+  assert.equal(h.socket.adoptPrepared('qwen',prepared),false)
+  assert.equal(old.terminated,false)
+  assert.equal(worker.terminated,false)
+  h.now=4000
+  assert.equal(h.socket.adoptPrepared('qwen',prepared),false)
+  old.emit({type:'result',id:h.tasks[0].id,text:'old'})
+  assert.equal(h.socket.adoptPrepared('whisper-tiny',prepared),false)
+  assert.equal(h.socket.adoptPrepared('qwen',prepared),true)
+  assert.equal(old.terminated,true)
+  controller.abort()
+  prepared.close()
+  assert.throws(()=>prepared.connect())
+  assert.equal(worker.terminated,false)
+  h.audio(4000,6)
+  h.socket.finishCapture()
+  h.finish(1,'new')
+  assert.equal(h.socket.settled(),true)
+  h.socket.close()
+  assert.equal(worker.terminated,true)
 })
 
 test('a probe decoder can take over only between utterances without replacing the session',async()=>{
@@ -1438,4 +1557,19 @@ test('native Qwen uses its own pinned endpoint and rejects a Whisper identity',a
     assert.deepEqual(calls,['http://127.0.0.1:17869/health'])
     assert.equal(h.worker,undefined)
   }
+})
+
+test('reopening before the last decode completes keeps both recordings',async()=>{
+  const h=harness('lite')
+  await h.start()
+  h.audio(1000,12)
+  h.socket.finishCapture()
+  h.socket.resumeCapture()
+  h.audio(2000,12)
+  h.socket.finishCapture()
+  h.finish(0,'first')
+  h.finish(1,'second')
+  assert.equal(h.tasks.length,2)
+  assert.equal(h.socket.settled(),true)
+  h.socket.close()
 })

@@ -197,7 +197,7 @@
       this.silent = voiced ? 0 : this.silent + samples.length
       if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
         this.finish(queue)
-      } else if (!queue.remote && !queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
+      } else if (!queue.finishing && !queue.remote && !queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
         this.nextDraft = this.length + RATE * (queue.draftInterval || .6)
         queue.push(this, false)
       }
@@ -302,7 +302,9 @@
     push(target, final) {
       if (this.remote && (!final || target.orphan || target.blocked ||
           !target.meta.field || !target.meta.tab || !target.meta.page)) return
-      if (this.waiting.length >= 8) throw new Error('识别队列已满，请重新开启麦克风。')
+      // After capture ends only the bounded timeline tail remains. Never
+      // discard already queued results to make room for its last finals.
+      if (!this.finishing && this.waiting.length >= 8) throw new Error('识别队列已满，请重新开启麦克风。')
       // Keep the full target buffer intact for final correction. Copy from
       // the tail, including only the needed suffix of the boundary frame.
       const length = final ? target.length : Math.min(target.length, PREVIEW_SAMPLES)
@@ -465,6 +467,11 @@
       // cannot promote a custom term into the decoder prompt.
       this.names = Array.isArray(manual) && Number.isSafeInteger(bindingCount) && bindingCount>0
         ? vocabulary(manual.slice(0,Math.min(bindingCount,128))) : []
+      // Retract names even from captured jobs that have not reached the
+      // decoder yet. Never add a new binding to an older recording.
+      const allowed=new Set(this.names)
+      for(const job of this.queue.waiting)if(job.names)job.names=job.names.filter(name=>allowed.has(name))
+      if(this.queue.busy?.names)this.queue.busy.names=this.queue.busy.names.filter(name=>allowed.has(name))
       if(this.orphan)this.applyNames(this.orphan)
       this.context = context === true
       for (const t of this.targets.values()) {
@@ -712,6 +719,23 @@
       }
     }
 
+    finishCapture() {
+      if (this.queue.finishing) return
+      this.queue.finishing = true
+      // Drain only confirmed intervals to editors. Keep protected intervals
+      // masked and let the existing local-only gap policy handle the tail.
+      for (const t of this.targets.values()) {
+        if (!t.blocked && !t.closed) this.deliver(t, true)
+      }
+      this.recover(Infinity)
+      this.closeOrphan()
+    }
+
+    settled() {
+      return !this.queue.busy && !this.queue.waiting.length && !this.orphan?.live &&
+        !Array.from(this.targets.values()).some(t => t.live || t.jobs)
+    }
+
     // Reclaim unassigned speech even when the upstream silence gate has
     // stopped sending frames. Never unload a pending verification or decode.
     canSleep(now) {
@@ -725,8 +749,7 @@
           if (target.length) target.finish(this.queue)
         }
       }
-      return !this.queue.busy && !this.queue.waiting.length && !this.orphan?.live &&
-        !Array.from(this.targets.values()).some(t => t.live || t.jobs)
+      return this.settled()
     }
 
     status(now) {
@@ -1023,6 +1046,7 @@
             if (settings.type === 'polish') timeline.setPolish(settings.enabled)
             return
           }
+          if (timeline.queue.finishing) return
           // Replay advances the capture clock, never the wall clock of a later focus.
           const now = replay ? new DataView(packet).getFloat64(0,true)+20 : Date.now()
           timeline.frame(packet, now)
@@ -1062,6 +1086,15 @@
         return pending
       }
 
+      function takeWorker(next, accept) {
+        if (api || stopped || socket || !ready || !worker || next !== mode || !accept?.(next, worker)) return false
+        // The receiving socket now owns the worker and its decoder registry
+        // entry. Detach this preparation's abort listener without terminating it.
+        worker = null
+        close()
+        return true
+      }
+
       function connect({speaker,standalone=false,relayEnabled} = {}) {
         if (relayEnabled) allowRequest=relayEnabled
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
@@ -1069,12 +1102,21 @@
         // Whisper encodes a full 30-second window even for a short draft.
         if (mode.startsWith('whisper-')) timeline.queue.draftInterval = 4
         socket = { readyState:1, bufferedAmount:0, send, close:abort,
+          finishCapture(){
+            if (stopped) return
+            try {
+              timeline.finishCapture()
+              if (!worker && !timeline.settled()) void wake()
+            } catch (error) { close(error) }
+          },
+          resumeCapture(){if(!stopped)timeline.queue.finishing=false},
+          settled:()=>stopped || (timeline.settled() && !timeline.frames.some(f=>isVoiced(f.samples))),
           running:()=>!!timeline?.queue.busy, busy:()=>!worker || !!waking || timeline.queue.waiting.length>=5 }
         if (!api) Object.assign(socket,{sleep,wake})
         // Take ownership only after the probe finished and no live sentence,
         // queued decode or voiceprint could still depend on the old decoder.
         if (!api && !speaker) socket.adopt=(next,prepared)=>{
-          if(stopped || waking || !worker || !prepared || next===mode ||
+          if(stopped || waking || !worker || !prepared || next===mode || timeline.queue.finishing ||
             !Object.hasOwn(models,next) || next==='campp' || !timeline.canSleep(Date.now()))return false
           releaseDecoder()
           mode=next
@@ -1083,6 +1125,7 @@
           timeline.queue.draftInterval=mode.startsWith('whisper-')?4:0
           return true
         }
+        if (socket.adopt) socket.adoptPrepared=(next,prepared)=>prepared?.takeWorker?.(next,socket.adopt) ?? false
         if (!standalone) document.addEventListener('tab-dictation:request', request)
         queueMicrotask(() => {
           if (stopped) return
@@ -1107,7 +1150,7 @@
             if (!api) decoders.get(source).loaded = true
             if (!ready) {
               ready = true
-              resolve({ connect, close:abort, model:mode, lowMemory:memoryConstrained() })
+              resolve({ connect, close:abort, model:mode, lowMemory:memoryConstrained(), ...(!api && {takeWorker}) })
             } else if (waking) {
               timeline.queue.worker = source
               finishWake(true)

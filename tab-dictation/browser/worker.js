@@ -97,7 +97,7 @@ if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
       const samples = new Float32Array(data.samples.length + 2 * pad)
       if (privateOnly) privateSamples = samples
       samples.set(data.samples, pad)
-      const { text, event, confidence } = recognize ? {text:await recognize(samples,data.names)} : await sttRecognize(samples)
+      const { text, event, confidence } = recognize ? {text:await recognize(samples,data.names,data.final)} : await sttRecognize(samples)
       const speech = (!event || event === 'Speech') && /[\p{L}\p{N}]/u.test(text)
       const result={ type:'result', id:data.id, text:speech ? text.trim() : '' }
       if(speech && Number.isFinite(confidence))result.confidence=confidence
