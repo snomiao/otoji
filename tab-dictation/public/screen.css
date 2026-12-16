@@ -180,7 +180,6 @@ body.td-screen {
 body.td-screen.td-short { --gap: 5px; }
 .td-short > header, .td-short > header:has(#install-app:not([hidden])) { min-height: 40px; height: auto; padding: 2px; }
 .td-short > footer { display: block; font-size: 11px; padding: 0; }
-.td-short > footer > span:last-child { display: none; }
 .td-short .log-note, .td-short .monitor, .td-short .chip { display: none; }
 .td-short > .panel { max-height: 24dvh; padding: 6px 12px; gap: 3px; }
 .td-short #toggle { padding: 7px 10px; }
@@ -304,11 +303,9 @@ body.td-screen.td-short { --gap: 5px; }
 }
 
 .td-screen > footer { display:flex; flex-flow:row nowrap; align-items:center; gap:6px; }
-footer > span:last-child { margin-inline-start:auto; }
 #refresh-app { background:transparent; border:1px solid currentColor; border-radius:6px; color:#166348; font:inherit; line-height:1.25; padding:2px 6px; white-space:nowrap; cursor:pointer; }
 #refresh-app:hover:enabled { background:#e5f4ec; }
 #refresh-app:disabled { color:#63736c; cursor:default; }
-@media(max-width:490px) { footer > span:last-child { display:none; } }
 
 #about-button, #about button { font:inherit; color:#28604e; cursor:pointer; border:0; padding:2px 4px; background:transparent; white-space:nowrap; }
 #about-button:hover { text-decoration:underline; }
@@ -549,7 +546,6 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #access-open:hover { background:#dcebfa; }
 .td-screen > footer { flex-wrap:wrap; row-gap:3px; }
 @media(max-width:700px) {
-  footer > span:last-child { display:none; }
   footer #service-badges > span, #access-open { font-size:10px; padding:2px 5px; }
 }
 #access-panel { color:#153731; padding:18px; width:min(520px,94vw); box-sizing:border-box;
@@ -762,7 +758,22 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #translate-trigger {grid-column:2/-1;display:flex;align-items:center;gap:6px}
 #translate-name {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 #second-options, #translate-menu {inset:0;margin:auto;height:fit-content;max-height:85dvh;padding:14px}
-#second-model-trigger {grid-column:2}
+#second-home[hidden] {display:none!important}
+#asr-model-menu #second-pass {
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 6px;
+  margin:5px 0;padding:5px 7px;border-radius:9px;background:#edf6f1;font-size:12px
+}
+#second-pass > label {
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
+  font:500 12px/1.4 system-ui;color:#245444;cursor:pointer
+}
+#second-pass > button {padding:4px 6px;font-size:12px}
+#second-pass #second-plan {font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#265444}
+#second-options #second-model-trigger {max-width:100%;min-width:0}
+#second-options {width:min(420px,94vw);overflow:auto;box-sizing:border-box}
+#second-options p {font-size:13px;line-height:1.5;white-space:normal}
+#second-status {grid-column:1/-1;overflow-wrap:anywhere}
+#second-status:empty {display:none}
 #second-options label {display:flex;justify-content:space-between;margin:8px 0;gap:5px}
 #second-options input {max-width:6em}
 .model-app-row .model-icon,.single-menu .model-icon,#translate-menu .model-icon,#capability-trigger .model-icon {display:inline-flex;width:15px;height:15px;vertical-align:-2px;margin-right:5px;color:#16754c}
@@ -778,6 +789,8 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 
 #routing-settings :is(button,input,select) {font:inherit;max-width:100%;min-width:0}
 #routing-settings [hidden],#routing-live[hidden],#routing-live button[hidden] {display:none!important}
+#routing-live:not(:has(button:not([hidden]))),#routing-current:empty {display:none}
+#routing-current {overflow-wrap:anywhere}
 #routing-live {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #routing-live button,#routing-settings button {padding:3px 7px}
 #routing-hold {touch-action:none;user-select:none}

@@ -18,7 +18,7 @@ function setup(run){
   nodes['second-enable'].checked=true
   nodes['second-enable'].dispatchEvent(new Event('change'))
   const msg={target:'field',start:1000,finalized:1,reason:'written',sentences:['普通文字'],segments:[{start:1000,end:1500,confidence:.2}]}
-  return {stage,nodes,calls,msg,reason:window.OtojiSecondPass.reason}
+  return {stage,nodes,calls,msg,planner:window.OtojiSecondPass.planner,reason:window.OtojiSecondPass.reason}
 }
 test('second-pass signals decoding only after setup and drops late activity on cancellation',async()=>{
   let begin,finish
@@ -62,4 +62,38 @@ test('only matching audio is decoded once and wiped, never crossing a gap or a s
   stage.capture(new ArrayBuffer(648),1480)
   stage.observe(msg)
   assert.equal(stage.refine(msg,0),undefined)
+})
+
+test('shared models prioritize latency then quality within recent speech throughput',()=>{
+  let time=0
+  const plan=setup().planner(()=>time)
+  const rows=[['lite',3,110,.6],['qwen',.5,1200,.98],['base',2,320,.8],['byok',5,10,1]]
+    .map(([mode,rate,delay,quality])=>({mode,rate,delay,quality,safe:true,enabled:true}))
+  assert.equal(plan.first(rows).mode,'lite')
+  time=60000
+  const choose=(seconds,backlog=0)=>plan.candidates(rows,'lite',plan.load(seconds),backlog)[0]?.mode
+  assert.equal(choose(12),'qwen')
+  assert.equal(choose(35),'base')
+  assert.equal(choose(0,2),undefined)
+  time+=61000
+  plan.measured('qwen',0,0)
+  assert.equal(choose(5),'base')
+  time+=31000
+  assert.equal(choose(0),'qwen')
+  rows[1].enabled=false
+  rows[2].safe=false
+  assert.equal(choose(0),undefined)
+})
+
+test('a bundled final keeps both bounded segments and an automatic skip delivers the first pass',async()=>{
+  const {stage,nodes,msg}=setup(async()=>({skip:'busy'}))
+  nodes['second-model'].value='auto'
+  nodes['second-rule'].value='always'
+  for(let stamp=1000;stamp<2000;stamp+=20)stage.capture(new ArrayBuffer(648),stamp)
+  msg.sentences.push('第二句')
+  msg.segments.push({start:1500,end:2000})
+  msg.finalized=2
+  stage.observe(msg)
+  assert.equal(await stage.refine(msg,0),'普通文字')
+  assert.equal(await stage.refine(msg,1),'第二句')
 })

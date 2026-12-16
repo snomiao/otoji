@@ -12,12 +12,52 @@
     }
     return ''
   }
-  function mount(signal,{config,run,configure,announce}){
+  // Rates are seconds of audio processed per wall second. Count only
+  // finalized speech selected for review, never the duration of an open mic.
+  function planner(now=Date.now){
+    const recent=[],observed=new Map()
+    let since=now()
+    function load(seconds){
+      const time=now()
+      while(recent.length && recent[0].at<=time-60000)recent.shift()
+      if(seconds>0)recent.push({at:time,seconds})
+      return Math.min(1,recent.reduce((n,r)=>n+r.seconds,0)/Math.min(60,Math.max(10,(time-since)/1000)))
+    }
+    const speed=row=>observed.get(row.mode)?.rate || row.rate
+    const usable=row=>row.safe && row.enabled && row.mode!=='byok' && !row.failed && !(observed.get(row.mode)?.until>now())
+    const quick=row=>row.delay>0?row.delay:speed(row)>0?2000/speed(row):Infinity
+    const rank=row=>row.mode.includes('qwen')?4:row.mode.includes('native')?3:row.mode.includes('base')?2:row.mode.includes('lite')?1:0
+    function first(rows){
+      return rows.filter(usable).sort((a,b)=>quick(a)-quick(b) ||
+        (speed(b)||0)-(speed(a)||0) || Number(b.mode.includes('lite'))-Number(a.mode.includes('lite')))[0]
+    }
+    function candidates(rows,current,demand,backlog){
+      if(backlog>=2)return []
+      const original=rows.find(r=>r.mode===current)
+      return rows.filter(row=>{
+        if(!usable(row) || row.mode===current)return false
+        if(original?.quality!=null && row.quality!=null && row.quality<original.quality)return false
+        if(row.quality==null && original && rank(row)<=rank(original))return false
+        const rate=speed(row)
+        if(rate>0)return rate*.85>=demand && (!backlog || rate>=demand*1.5)
+        return !backlog && (row.quality!=null || !original || rank(row)>rank(original))
+      }).sort((a,b)=>(b.quality??-1)-(a.quality??-1) || rank(b)-rank(a) || quick(a)-quick(b))
+    }
+    function measured(mode,seconds,ms){
+      const old=observed.get(mode)?.rate
+      if(!(seconds>0 && ms>0)){observed.set(mode,{until:now()+30000});return}
+      const rate=seconds*1000/ms
+      observed.set(mode,{rate:old>0?old*.55+rate*.45:rate})
+    }
+    return {first,candidates,load,measured,reset(){recent.length=0;observed.clear();since=now()}}
+  }
+  function mount(signal,{config,run,configure,announce,release,patch}){
     const $=id=>document.getElementById(id)
     const check=$('second-enable'),select=$('second-model'),rule=$('second-rule'),status=$('second-status')
     if(!check || !select || !rule)return
     const threshold=$('second-threshold'),root=$('second-pass')
     const store='otoji.second.v1'
+    const plan=planner()
     let dedicated,api,session=new AbortController(),pending=0,decoding=0
     function phase(failed=false){
       select.dataset.phase=decoding?'running':pending?'loading':failed?'error':'idle'
@@ -39,6 +79,9 @@
     }
     function reset(){
       session.abort()
+      release?.()
+      plan.reset()
+      delete select.dataset.active
       session=new AbortController()
       for(const f of frames)f.pcm.fill(0)
       frames.length=0
@@ -95,16 +138,17 @@
         if(targets.size>40)targets.delete(targets.keys().next().value)
       }
       const count=msg.finalized
-      if(count>t.last){
-        const i=count-1,segment=msg.segments?.[i]
-        const start=segment?.start??(count===1?msg.speechStart:t.end)
-        const end=segment?.end??msg.speechEnd
+      if(count>msg.sentences.length)return
+      for(let i=t.last;i<count;i++){
+        const segment=msg.segments?.[i]
+        const start=segment?.start??(i===0?msg.speechStart:t.end)
+        const end=segment?.end??(i===count-1?msg.speechEnd:undefined)
         const raw=msg.sentences[i]
         const why=rule.value==='always'?'每句':reason(raw,t.preview,segment?.confidence,Number(threshold.value))
-        if(why && (segment || (t.last===i && count===msg.sentences.length))){
+        if(why && (segment || (i===count-1 && count===msg.sentences.length))){
           t.jobs.set(i,{start,end,raw,why})
         }
-        t.last=count
+        t.last=i+1
         t.end=end
         t.preview=''
       }
@@ -121,6 +165,8 @@
       if(!span.length||span.length>750 ||span[0].stamp-start>21||end-span.at(-1).stamp>41 ||
         span.some((f,i)=>i && Math.abs(f.stamp-span[i-1].stamp-20)>2))return
       const mode=select.value,token=session.signal
+      const demand=plan.load((end-start)/1000)
+      if(mode==='auto' && pending>=2){status.textContent='精听积压，保留首遍';return}
       if(pending>=3 || (mode==='byok' && (!api||api!==(dedicated||config()))))return
       const pcm=new Int16Array(span.length*320)
       span.forEach((f,i)=>pcm.set(f.pcm,i*320))
@@ -137,18 +183,21 @@
           phase()
         }
         try{
-          const result=await run(mode,pcm,AbortSignal.any([token,AbortSignal.timeout(16000)]),api,onDecode)
+          const result=await run(mode,pcm,AbortSignal.any([token,AbortSignal.timeout(16000)]),api,onDecode,
+            {plan,demand,backlog:pending-1,active:name=>{if(!token.aborted)select.dataset.active=name}})
           if(token.aborted)return
+          if(result?.skip){status.textContent=result.skip;return row.raw}
           const text=result?.text?.trim()
           if(!text || text.length>Math.min(480,row.raw.length*3+24) || /[\r\n]/u.test(text))throw Error()
           status.textContent=why+' · '+text
+          if(text!==row.raw)patch?.(start,end,text)
           return text
         }catch{failed=true;if(!token.aborted)status.textContent=why+' · 精听不可用，保留原文。'}
         finally{
           pcm.fill(0)
           if(!token.aborted){
             if(running)decoding--
-            if(!--pending)delete root.dataset.busy
+            if(!--pending){delete root.dataset.busy;delete select.dataset.active}
             phase(failed)
           }
         }
@@ -157,5 +206,5 @@
     }
     return {capture,observe,refine,reset(){dedicated=null;reset()},enabled:()=>check.checked}
   }
-  window.OtojiSecondPass={mount,reason}
+  window.OtojiSecondPass={mount,reason,planner}
 })()
