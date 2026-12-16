@@ -84,17 +84,18 @@ try {
     const root=document.createElement('section')
     root.id='fork'
     document.body.append(root)
-    const paths=['a','a','b'].map((device,i)=>({device,id:String(i),browser:true,label:'model '+i}))
+    const paths=['browser','native','peer'].map((device,i)=>({device,id:String(i),browser:true,label:'model '+i}))
     const busy=new Set()
     window.stats={peak:0,count:0,collision:false}
     TabDictationLatency.mount({root,current:()=>paths[0],paths:()=>paths,liveTrack:()=>original,
       benchmark:async(path,pcm)=>{
-        if(busy.has(path.device)) stats.collision=true
-        busy.add(path.device)
+        const machine=path.device==='native'?'browser':path.device
+        if(busy.has(machine)) stats.collision=true
+        busy.add(machine)
         stats.peak=Math.max(stats.peak,busy.size)
         if(pcm.some(x=>x))stats.count++
         await new Promise(resolve=>setTimeout(resolve,25))
-        busy.delete(path.device)
+        busy.delete(machine)
         return {text:'sample'}
       }})
   })
