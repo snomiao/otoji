@@ -1319,8 +1319,6 @@ dependencies = [
 [[package]]
 name = "qwen3-asr"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f9ea3e78524f8b7768f70b4b659dc2b2b69978c75b5d7575ac1afd586a8ae7b"
 dependencies = [
  "anyhow",
  "candle-core",
