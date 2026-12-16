@@ -90,7 +90,7 @@ export default defineConfig({
         navigateFallback: "/graph/index.html",
         navigateFallbackAllowlist: [/^\/graph(?:\/|\?|$)/],
         navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
-        globIgnores: ["index.html", "editor/**", "auth/**", "dictation/**"], // Standalone pages load their own assets.
+        globIgnores: ["index.html", "play/**", "editor/**", "auth/**", "dictation/**"], // Standalone pages load their own assets.
         // NOTE: no huggingface.co route here on purpose — HF `resolve` URLs
         // 302 to cdn-lfs, and a CacheFirst replay of a redirected response
         // makes the SECOND fetch throw "Failed to fetch" (hit live). Model
@@ -117,12 +117,27 @@ export default defineConfig({
         ],
       },
     }),
+    // The graph worker would otherwise prefetch its entire application
+    // when a user opens the standalone playground.
+    {
+      name: "playground-without-graph-worker",
+      enforce: "post",
+      transformIndexHtml: {
+        order: "post",
+        handler(html: string, context: {path:string}) {
+          return context.path.startsWith("/play/")
+            ? html.replace('<script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>', "")
+                  .replace('<link rel="manifest" href="/manifest.webmanifest">', "")
+            : html;
+        }
+      }
+    },
   ],
-  resolve: { alias: rguiAliases },
+  resolve: { alias: { ...rguiAliases, "lz-string": url("./node_modules/lz-string/libs/lz-string.js") } },
   // rgui source lives outside web/ (submodule / sibling worktree); let the dev
   // server read it.
-  server: { fs: { allow: [url("."), url("../packages/voiceprint-web/src"), dirname(rguiAlias)] } },
-  build: { outDir: "dist", sourcemap: true, rollupOptions: { input: url("./graph/index.html") } },
+  server: { fs: { allow: [url("."), url("../tab-dictation/public"), url("../cli"), url("../packages/voiceprint-web/src"), dirname(rguiAlias)] } },
+  build: { outDir: "dist", sourcemap: true, rollupOptions: { input: [url("./graph/index.html"), url("./play/index.html")] } },
   test: {
     environment: "jsdom",
     globals: true,
