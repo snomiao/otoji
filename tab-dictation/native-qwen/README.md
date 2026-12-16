@@ -24,7 +24,10 @@ tied output projection retain their original precision. This differs from the
 browser ONNX export. Keep model files immutable while the service is running.
 The Q4 process drops its model after roughly two minutes without inference.
 A subsequent request includes conversion and warmup costs. Speed and character
-accuracy depend on the device, memory pressure and material.
+accuracy depend on the device, memory pressure and material. In a Mandarin
+sample with an English product name, the 1.7B Q4 path returned an English
+translation. Automatic review requires local speed and accuracy measurements
+before using that path. Compare several recordings in your own languages.
 
 The default login agent
 `org.otoji.native-qwen` loads the model into unified memory at login. Metal is
