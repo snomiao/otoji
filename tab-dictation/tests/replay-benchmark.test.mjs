@@ -11,7 +11,7 @@ function runtime(overrides = {}) {
   const env = {
     window, navigator:{}, document:{ baseURI:'https://jr.example/otoji/' },
     location:{ origin:'https://jr.example' }, performance:{ now:() => 0 },
-    URL, FormData, Blob, TextEncoder, Int16Array, AbortController, setTimeout, clearTimeout,
+    URL, FormData, Blob, TextEncoder, Int16Array, AbortController, AbortSignal, setTimeout, clearTimeout,
     ...overrides,
   }
   vm.runInNewContext(code, env)
@@ -170,6 +170,117 @@ function fakeBrowser(overrides = {}) {
   return { ...runtime({ Worker, ...overrides }), events,
     path:{mode:'browser-lite'}, options:{cacheBrowserModel:async()=>events.push('cache')} }
 }
+
+test('second pass reuses one prepared worker, changes modes, expires after 30 s and can reset',async()=>{
+  const timers=new Map()
+  const {createReviewer,events,path,options}=fakeBrowser({
+    setTimeout(fn,ms){timers.set(fn,ms);return fn},
+    clearTimeout(fn){timers.delete(fn)}
+  })
+  const reviewer=createReviewer()
+  options.onDecode=()=>events.push('started')
+  const decode=(mode=path.mode)=>reviewer.run({mode},sample,null,options)
+  const results=await Promise.all([decode(),decode()])
+  assert.deepEqual(results.map(r=>r.text),['chunk 1','chunk 2'])
+  assert.deepEqual(events,['cache','worker','prepare','started','decode','started','decode'])
+  assert.deepEqual([...timers.values()],[30000])
+  await decode('browser-whisper-base')
+  assert.deepEqual(events.slice(-6),['terminate','cache','worker','prepare','started','decode'])
+  assert.deepEqual([...timers.values()],[30000])
+  for(const retire of timers.keys())retire()
+  assert.equal(events.at(-1),'terminate')
+  assert.equal(timers.size,0)
+  await decode()
+  reviewer.close()
+  reviewer.close()
+  await decode()
+  reviewer.close()
+  assert.equal(events.filter(e=>e==='terminate').length,4)
+  assert.equal(timers.size,0)
+})
+
+test('second pass abort and close release active and queued work, errors never reuse a failed worker',async()=>{
+  const events=[]
+  class Worker {
+    postMessage(message){
+      events.push(message.type)
+      if(message.type==='prepare')this.onmessage({data:{type:'ready'}})
+      else if(events.filter(e=>e==='decode').length===2)this.onerror()
+    }
+    terminate(){events.push('terminate')}
+  }
+  const {createReviewer,path,options}=fakeBrowser({Worker})
+  const reviewer=createReviewer()
+  const ctrl=new AbortController()
+  const first=reviewer.run(path,sample,ctrl.signal,options)
+  await new Promise(setImmediate)
+  ctrl.abort()
+  await assert.rejects(first,{name:'AbortError'})
+  await assert.rejects(reviewer.run(path,sample,null,options),/中断/)
+  const active=reviewer.run(path,sample,null,options)
+  const queued=reviewer.run(path,sample,null,options)
+  await new Promise(setImmediate)
+  reviewer.close()
+  await Promise.all([active,queued].map(result=>assert.rejects(result,{name:'AbortError'})))
+  assert.deepEqual(events,Array(3).fill(['prepare','decode','terminate']).flat())
+})
+
+test('second pass uses only requested routes, sends BYOK individually, and keeps no warm model across API runs',async()=>{
+  const urls=[]
+  const {createReviewer,path,options,events}=fakeBrowser({fetch:async url=>{
+    urls.push(url)
+    return {ok:true,json:async()=>({text:'ok'})}
+  }})
+  const reviewer=createReviewer()
+  await assert.rejects(reviewer.run({},sample),/15/)
+  await assert.rejects(reviewer.run(path,new Int16Array(240001)),/15/)
+  assert.deepEqual(events,[])
+  const api={endpoint:'https://api.example/v1/audio/transcriptions',model:'test',token:'dummy'}
+  await reviewer.run(path,sample,null,options)
+  for(let i=0;i<2;i++)await reviewer.run({mode:'byok'},sample,null,{api,onDecode:()=>events.push('api')})
+  assert.deepEqual(events,['cache','worker','prepare','decode','terminate','api','api'])
+  assert.deepEqual(urls,[api.endpoint,api.endpoint])
+  reviewer.close()
+})
+
+test('reviewer reset during stalled preparation frees the next request',async()=>{
+  const {createReviewer,path,options,events}=fakeBrowser()
+  const reviewer=createReviewer()
+  const pending=reviewer.run(path,sample,null,{cacheBrowserModel:()=>new Promise(()=>{})})
+  await new Promise(setImmediate)
+  reviewer.close()
+  await assert.rejects(pending,{name:'AbortError'})
+  await reviewer.run(path,sample,null,options)
+  reviewer.close()
+  assert.deepEqual(events,['cache','worker','prepare','decode','terminate'])
+})
+
+test('second pass JR sends a full 15 seconds and starts a new socket per sample',async()=>{
+  const audio=new Int16Array(15*16000)
+  audio[audio.length-1]=1234
+  const events=[]
+  class WebSocket {
+    bufferedAmount=0
+    n=0
+    constructor(url){
+      events.push(url.search)
+      queueMicrotask(()=>this.onmessage({data:JSON.stringify({type:'ready',resources:{model:'qwen'}})}))
+    }
+    send(packet){
+      if(++this.n===750)events.push(new DataView(packet).getInt16(646,true))
+      if(this.n===790)queueMicrotask(()=>this.onmessage({data:JSON.stringify({type:'log',reason:'no-target',done:true,text:'ok'})}))
+    }
+    close(){events.push('close')}
+  }
+  const reviewer=runtime({WebSocket,setTimeout:(fn,ms)=>ms===120000?setTimeout(fn,ms):setImmediate(fn),
+    clearTimeout:id=>{clearTimeout(id);clearImmediate(id)}}).createReviewer()
+  for(let i=0;i<2;i++){
+    const result=await reviewer.run({mode:'qwen'},audio,null,{onDecode:()=>events.push('decode')})
+    assert.equal(result.text,'ok')
+  }
+  reviewer.close()
+  assert.deepEqual(events,Array(2).fill(['?model=qwen','decode',1234,'close']).flat())
+})
 
 test('successful benchmarks can transfer ownership after detaching all worker handlers', async () => {
   const {run, path, options, events} = fakeBrowser()

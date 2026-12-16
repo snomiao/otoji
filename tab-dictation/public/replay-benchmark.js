@@ -86,18 +86,18 @@
       throw Error('可用内存不足，跳过浏览器测试')
     }
     if (mode === 'qwen' || mode === 'whisper-tiny-gpu') {
-      const adapter = await navigator.gpu?.requestAdapter()
+      const adapter = await interruptible(navigator.gpu?.requestAdapter(),signal)
       signal.throwIfAborted()
       if (!adapter?.features.has('shader-f16') || typeof Float16Array === 'undefined') {
         throw Error('此设备不支持 WebGPU FP16')
       }
     }
     const source = localURL('./worker.js')
-    const models = await engine?.modelStatus?.()
+    const models = await interruptible(engine?.modelStatus?.(),signal)
     signal.throwIfAborted()
     if (!models?.[mode]?.downloaded) {
       if (!cacheBrowserModel || (!managed && navigator.onLine === false)) throw Error('浏览器模型尚未下载')
-      await cacheBrowserModel(signal, () => {}, mode)
+      await interruptible(cacheBrowserModel(signal, () => {}, mode),signal)
       signal.throwIfAborted()
     }
     return new Worker(source, { type:'module' })
@@ -118,6 +118,7 @@
       decoding = true
       const samples = Float32Array.from(sample, value => value / 32768)
       options.onDecode?.()
+      signal.throwIfAborted()
       submitted = performance.now()
       worker.postMessage({ type:'decode', id, samples, final:true }, [samples.buffer])
     }
@@ -145,7 +146,7 @@
     return pending
   }
 
-  function remote(mode, sample, signal) {
+  function remote(mode, sample, signal, onDecode) {
     const url = localURL('live')
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('model', mode)
@@ -182,6 +183,8 @@
         if (msg.resources?.model && msg.resources.model !== mode) return finish(null, Error('服务端模型不匹配'))
         memory(msg.resources)
         ready = true
+        onDecode?.()
+        signal.throwIfAborted()
         submitted = performance.now()
         pump()
       }
@@ -207,7 +210,7 @@
       if (mode === 'byok') result = await byok(sample, signal, options.api, options.onDecode)
       else if (options.inBrowser || mode.startsWith('browser-'))
         result = await browser(mode.replace(/^browser-/, ''), sample, signal, options, batch)
-      else result = await remote(mode, sample, signal)
+      else result = await remote(mode, sample, signal, options.onDecode)
       signal.throwIfAborted()
       const elapsedMs=performance.now()-start
       return { ...result, elapsedMs, latencyMs:result.latencyMs ?? elapsedMs }
@@ -228,12 +231,72 @@
     tails.set(device, next)
     return job
   }
-  async function run(path, sample, signal, options = {}) {
+  function checkedMode(path, sample) {
     const mode = path?.mode
     if (!modes.has(mode) || !(sample instanceof Int16Array) || !sample.length || sample.length > 15 * rate) {
       throw Error('请选择识别路径和最长 15 秒的测试录音')
     }
+    return mode
+  }
+  async function run(path, sample, signal, options = {}) {
+    const mode = checkedMode(path, sample)
     return enqueue(path, mode, options, signal, () => execute(mode, sample, signal, options))
+  }
+
+  // Keep only one decoder, never the recording, API credentials or a live
+  // remote socket. Rejoin the normal device queue for each utterance.
+  function createReviewer() {
+    let batch, idle, lifetime = new AbortController(), tail = Promise.resolve()
+    function release() {
+      clearTimeout(idle)
+      const worker = batch?.worker
+      batch = null
+      if (worker) {
+        worker.onerror = worker.onmessageerror = null
+        worker.terminate()
+      }
+    }
+    function park(current) {
+      // Keep only the batch in this closure, not the previous run's arguments.
+      const retire = () => { if (batch === current) release() }
+      current.worker.onerror = current.worker.onmessageerror = retire
+      idle = setTimeout(retire, 30000)
+    }
+    function close() {
+      lifetime.abort()
+      lifetime = new AbortController()
+      release()
+    }
+    async function run(path, sample, parent, options = {}) {
+      const mode = checkedMode(path, sample)
+      const settings = { ...options, api:options.api && { ...options.api }, offer:undefined }
+      const device = path.device
+      const signal = parent ? AbortSignal.any([lifetime.signal,parent]) : lifetime.signal
+      signal.throwIfAborted()
+      const reusable = mode !== 'byok' && (settings.inBrowser || mode.startsWith('browser-'))
+      const job = tail.then(() => {
+        signal.throwIfAborted()
+        if (!reusable || batch?.mode !== mode || batch?.device !== device) release()
+        return enqueue({device}, mode, settings, signal, async () => {
+          signal.throwIfAborted()
+          clearTimeout(idle)
+          const current = reusable ? batch ??= {worker:null, id:0, mode, device} : undefined
+          try {
+            const result = await execute(mode, sample, signal, settings, current)
+            signal.throwIfAborted()
+            if (current?.worker) park(current)
+            return result
+          } catch (error) {
+            if (batch === current) release()
+            throw error
+          }
+        })
+      })
+      // A cancelled waiter returns promptly but cannot overtake its predecessor.
+      tail = job.then(() => {}, () => {})
+      return interruptible(job, signal)
+    }
+    return {run,close}
   }
 
   // Disk reads and output callbacks may stall. Cancellation must still free
@@ -274,5 +337,5 @@
       finally { batch.worker?.terminate() }
     })
   }
-  window.OtojiBenchmark = { run, review }
+  window.OtojiBenchmark = { run, review, createReviewer }
 })()

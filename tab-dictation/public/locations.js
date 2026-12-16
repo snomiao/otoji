@@ -142,6 +142,14 @@
     button.setAttribute('aria-expanded','false')
     button.popoverTargetElement=panel
     panel.append(title,hint,guide,list)
+    const home=stage==='asr' && $('second-home')
+    const second=home && home.querySelector?.('#second-pass')
+    const secondModel=second && $('second-model')
+    const secondEnable=second && $('second-enable')
+    if(second){
+      panel.insertBefore(second,list)
+      signal.addEventListener('abort',()=>home.append(second),{once:true})
+    }
     if(stage==='asr' && window.OtojiBenchmark){
       const test=make('button','model-connect','测试已启用模型 · 智能路由')
       test.type='button'
@@ -210,6 +218,14 @@
       signal.addEventListener('abort',()=>clearInterval(ticker),{once:true})
     }
     on(select,'otoji-model-activity',liveCaption)
+    if(second){
+      const sync=()=>queueMicrotask(()=>{if(!signal.aborted)paint()})
+      on(secondModel,'change',sync)
+      on(secondEnable,'change',sync)
+      const observer=new MutationObserver(sync)
+      observer.observe(secondModel,{attributes:true,attributeFilter:['data-phase','data-active'],childList:true,subtree:true})
+      signal.addEventListener('abort',()=>observer.disconnect(),{once:true})
+    }
     function modelName(id){
       const provider=cloud(id) && (stage==='polish'?window.TabDictationLocations.polishProvider?.(id):entry.config)
       if(provider?.model)return 'API · '+provider.model
@@ -221,11 +237,12 @@
       live=enabled() && window.TabDictationLocations.liveStage?.(stage)
       previous=JSON.stringify(live)
       const active=live && (live.label || (live.id!=='auto' && modelName(live.id)))
-      const caption=active || (names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭'))
+      const reviewing=second && secondEnable.checked && ['running','loading'].includes(secondModel.dataset.phase)
+      const caption=reviewing?'精听 · '+(secondModel.dataset.active||secondModel.selectedOptions[0].textContent):active || (names.length>1?'自动 · '+names.length+' 项':names[0]||(enabled()?'自动':'关闭'))
       if(button.textContent!==caption)button.textContent=caption
       const id=live?.id || (values.length===1?values[0]:null)
       const base=id && [...slots.values()].find(item=>item.id===id)
-      const state=displayState(live,base) || (!enabled()?'disabled':base?.state==='running'?'idle':base?.state||'idle')
+      const state=reviewing?secondModel.dataset.phase:displayState(live,base) || (!enabled()?'disabled':base?.state==='running'?'idle':base?.state||'idle')
       const label=state===base?.state?base.label:statuses[state][0]
       if(indicator.parentElement!==button)button.prepend(indicator)
       icon(indicator,state,label)

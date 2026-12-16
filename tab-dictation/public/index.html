@@ -67,6 +67,7 @@
     </div>
     <div class="line sleep-summary">
       <span id="sleep-state" role="status"></span>
+      <span id="routing-current" role="status"></span>
       <button type="button" id="sleep-wake">立即唤醒</button>
     </div>
     <fieldset id="routing-settings">
@@ -218,12 +219,6 @@
             <option value="privacy">隐私</option>
           </select>
           <button id="sleep-config" type="button" aria-haspopup="dialog" aria-controls="sleep-dialog" aria-expanded="false" aria-label="配置唤醒规则">配置</button>
-          <div id="routing-live" hidden>
-            <span id="routing-current" role="status"></span>
-            <button type="button" id="routing-hold" hidden>按住说话</button>
-            <button type="button" id="routing-resume" hidden>恢复听写</button>
-          </div>
-          <span id="sleep-status" role="status"></span>
         </div>
         <div id="asr-picker" class="step" hidden>
           <label title="关闭后不识别语音。本地录音单独控制。"><small>1b</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
@@ -234,23 +229,28 @@
           </select>
           <button type="button" id="words-config" aria-label="配置语音识别、声纹和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
         </div>
-        <div class="step" id="second-pass">
-          <label><small>1c</small><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
+        <div id="second-home" hidden>
+        <div id="second-pass">
+          <label><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
+          <span id="second-plan">首遍低延迟 · 二遍高准确率</span>
+          <button type="button" popovertarget="second-options">配置</button>
+          <div id="second-options" popover role="dialog" class="model-menu" aria-label="精听规则" data-no-dictation data-no-reading>
+            <strong>二次精听 · 先听音频，再润稿</strong>
           <select id="second-model" aria-label="精听模型">
+            <option value="auto">自动 · 共用勾选模型</option>
             <option value="browser-qwen">浏览器 · Qwen3-ASR 0.6B</option>
             <option value="browser-native">本机 App · Whisper Small</option>
             <option value="byok">云端 · Whisper API</option>
           </select>
-          <button type="button" popovertarget="second-options">配置</button>
-          <div id="second-options" popover role="dialog" class="model-menu" aria-label="精听规则" data-no-dictation data-no-reading>
-            <strong>二次精听 · 先听音频，再润稿</strong>
-            <label>触发条件 <select id="second-rule"><option value="auto">自动 · 首遍有疑点</option><option value="always">每句</option></select></label>
+            <p>自动模式从上方勾选的可用模型中选择。首遍优先低延迟，二遍只重听语音片段，按近期语音量和实测速度选择能跟上的高准确率模型。没有合适的第二个模型时保留首遍。手动指定会覆盖自动选择。</p>
+            <label>触发条件 <select id="second-rule"><option value="auto">自动 · 首遍有疑点</option><option value="always" selected>每句</option></select></label>
             <label>候选分差阈值 <input id="second-threshold" type="number" min="0" max="1" step="0.05" value="0.35"></label>
             <p>浏览器 SenseVoice 分差越低，候选越接近。分差不是准确率。没有分数时仍检查重复和识别修订。仅重听边界明确、最长 15 秒的定稿。声纹开启时跳过。</p>
             <p>浏览器模型需已下载。云端可单独配置转写 API，授权仅本次开麦有效。</p>
             <button type="button" id="second-configure">配置转写 API</button>
           </div>
           <span id="second-status" role="status"></span>
+        </div>
         </div>
         <div id="polish-picker" class="step" hidden>
           <label><small>2a</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
@@ -401,6 +401,10 @@
       <section class="panel" aria-labelledby="state">
         <div class="line">
           <span class="status"><b></b><span id="state" role="status" aria-live="polite">麦克风已关闭</span></span>
+          <div id="routing-live" hidden>
+            <button type="button" id="routing-hold" hidden>按住说话</button>
+            <button type="button" id="routing-resume" hidden>恢复听写</button>
+          </div>
           <span class="chip" id="echo">回声消除待检测</span>
         </div>
         <div class="monitor" aria-hidden="true">
@@ -690,7 +694,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.66</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.67</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
@@ -699,7 +703,6 @@
       <span id="service-byok" hidden>BYOK</span>
     </span>
     <button type="button" id="access-open" aria-haspopup="dialog" aria-controls="access-panel" hidden>自部署</button>
-    <span>请勿口述密码或支付信息。</span>
   </footer>
   <dialog id="access-panel" aria-labelledby="access-heading" data-no-dictation data-no-reading>
     <div class="line">
@@ -771,6 +774,7 @@
     <img src="./icon-512.png" alt="" width="80" height="80">
     <h2>OTOJI · 音字</h2>
     <p>叫我「小音小音」。在当前页开启麦克风，向其他标签页听写。</p>
+    <p>请勿口述密码或支付信息。</p>
     <a href="https://github.com/snomiao/otoji" target="_blank" rel="noopener noreferrer">GitHub</a>
   </aside>
 </body>

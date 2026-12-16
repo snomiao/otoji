@@ -1278,19 +1278,70 @@
         if(current?.key)announce(current.key)
       })
     }
+    const reviewer=window.OtojiBenchmark?.createReviewer?.()
+    function autoPair(){
+      return $('second-enable')?.checked && $('second-model')?.value==='auto' && !speaker?.checked
+    }
+    function pairRows(){
+      return paths().filter(row=>row.enabled && row.safe && row.mode!=='byok' &&
+        (!isMetal(row.mode)||locations?.nativeKnown?.has(row.mode)) &&
+        (!row.remote || navigator.onLine!==false) &&
+        !(lowMemory && row.browser && decoderMode(row.mode)==='qwen'))
+        .map(row=>({...row,...latency?.profile?.(row)}))
+    }
+    function pairName(mode){return whisperNames[mode] || metalNames[mode] || asrNames[decoderMode(mode)] || mode}
+    function showPair(){
+      const label=$('second-plan')
+      if(!label)return
+      const mode=current?.actual || resolveChoice()
+      label.textContent=autoPair()?pairName(mode)+' → 自动精听':$('second-enable')?.checked?'指定精听模型':'首遍低延迟 · 二遍高准确率'
+    }
     const second=window.OtojiSecondPass?.mount(ui.signal,{
       config:()=>locations?.config('asr'),configure:cb=>{if(current){$('second-status').textContent='请在开麦前配置精听 API。';return}locations?.secondPresets?.(cb)},
       announce:()=>{if(current?.key)announce(current.key)},
-      async run(mode,pcm,signal,api,onDecode){
-        if(!current || current.gated || current.registering || current.sleeping || current.catching)throw Error()
-        const item=path(mode)
-        if(mode!=='byok' && (!item.safe || mode==='browser-native' && !locations?.nativeKnown?.has(mode)))throw Error()
-        const engine=mode==='byok'?undefined:await browserRuntime()
-        if(mode==='browser-qwen' && !(await engine.modelStatus())?.qwen?.downloaded)throw Error()
-        signal.throwIfAborted()
-        return window.OtojiBenchmark.run(item,pcm,signal,{engine,api,inBrowser,onDecode})
+      release:()=>reviewer?.close(),
+      patch:(...args)=>journal.patch?.(...args),
+      async run(mode,pcm,signal,api,onDecode,{plan,demand,backlog,active}){
+        const s=current
+        if(!s || s.gated || s.registering || s.sleeping || s.catching)throw Error()
+        const primary=s.actual||s.choice
+        const auto=mode==='auto'
+        const rows=auto ? plan.candidates(pairRows().filter(r=>
+          (!r.remote || !inBrowser && ['qwen','lite'].includes(primary)) &&
+          !(r.browser && lowMemory)),primary,demand,backlog) : [path(mode)]
+        for(const item of rows){
+          if(item.mode!=='byok' && (!item.safe || isMetal(item.mode) && !locations?.nativeKnown?.has(item.mode)))continue
+          const engine=item.browser?await browserRuntime():undefined
+          if(engine && !isMetal(item.mode) && !(await engine.modelStatus())?.[decoderMode(item.mode)]?.downloaded)continue
+          signal.throwIfAborted()
+          if(current!==s || s.gated || s.sleeping || auto && (s.switching || s.externalAudio))break
+          active(pairName(item.mode))
+          if(auto)$('second-plan').textContent=pairName(primary)+' → '+pairName(item.mode)
+          let start=performance.now()
+          try{
+            const result=await (reviewer||window.OtojiBenchmark).run(item,pcm,signal,{engine,api,inBrowser,
+              onDecode(){start=performance.now();onDecode()}})
+            if(auto && !signal.aborted)plan.measured(item.mode,pcm.length/16000,performance.now()-start)
+            return result
+          }catch(error){
+            if(auto && !signal.aborted)plan.measured(item.mode,0,0)
+            throw error
+          }
+        }
+        if(auto)return {skip:'暂无能跟上的已选模型，保留首遍'}
+        throw Error()
       }
     })
+    for(const id of ['second-model','second-enable','asr-model']){
+      if($(id))listen($(id),'change',()=>{
+        showPair()
+        const s=current
+        if(id!=='asr-model' && s && !s.gated && !s.externalAudio && !s.noASR && choice==='auto' && autoPair()){
+          const next=resolveChoice()
+          if(next!=='byok' && next!==s.actual && next!==s.choice)s.replaceModel?.(s.requested=next)
+        }
+      })
+    }
     const translation=window.OtojiTranslation?.mount(ui.signal,history)
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
       root:$('polish-settings'),
@@ -2183,7 +2234,7 @@
         idle:()=>!review?.busy() && spare(),
         adopt:(path,worker)=>{
           const s=current
-          if(!s || s.gated || s.externalAudio || choice!=='auto' || s.actual===path.mode ||
+          if(!s || autoPair() || s.gated || s.externalAudio || choice!=='auto' || s.actual===path.mode ||
              !s.ws?.adopt?.(decoderMode(path.mode),worker))return false
           s.choice=s.actual=path.mode
           $('model').textContent=whisperNames[path.mode] || asrNames[decoderMode(path.mode)]
@@ -2205,9 +2256,14 @@
       watchBenchmarkPressure($('asr-benchmark'))
       listen(document,'change',()=>{latency.refresh(); speakerStatus(current?.key?'逐句验证':'待登记')})
     }
+    if($('asr-model-menu'))listen($('asr-model-menu'),'toggle',showPair)
     function resolveChoice() {
       if (locations?.apiOnly('asr')) return 'byok'
       if (choice!=='auto') return choice
+      if(autoPair()){
+        const quick=window.OtojiSecondPass?.planner?.().first(pairRows())
+        if(quick)return quick.mode
+      }
       const checked = paths().filter(p=>p.enabled)
       const candidates = checked.filter(p=>p.safe)
       const ids=candidates.map(p=>p.id)
@@ -2419,7 +2475,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.66', latestLoader = '1.4.4'
+    const latestClient = '1.19.67', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
