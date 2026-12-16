@@ -682,6 +682,7 @@
   function popupLinks(signal,locations) {
     if(typeof HTMLDialogElement==='undefined' || !window.history?.replaceState)return
     const views=new Map([
+      ['chain-dialog',()=>$('chain-open')?.click()],
       ['asr-benchmark',()=>document.querySelector('#latency > button')?.click()],
       ['asr-online',()=>locations?.openPresets?.()],
       ['telegram-guide',()=>$('telegram-open')?.click()],
@@ -3882,13 +3883,14 @@
       return next
     },()=>current?.isQuiet?.() ?? true))
     window.TabDictationScreen?.mount({signal:ui.signal})
+    const importing=window.OtojiChain?.mount(ui.signal,()=>!!current,locations)
     popupLinks(ui.signal,locations)
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     publishIdleNames()
     if (carry) void start(carry)
     else if (hintOnLoad) hintMic()
-    else if (!offlineJR) restoreMic()
+    else if (!offlineJR && !importing) restoreMic()
   }
 
   // Only fixed, same-origin assets can be loaded. A revision is an opaque

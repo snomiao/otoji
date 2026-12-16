@@ -810,6 +810,23 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #route-word-list {display:flex;gap:5px;flex-wrap:wrap}
 #route-word-list span {background:#edf6f1;border-radius:8px;padding:2px 7px;overflow-wrap:anywhere;max-width:100%}
 
+footer #chain-open {white-space:nowrap;background:none;color:#18664e;cursor:pointer;border:none;font:inherit;padding:2px}
+#chain-dialog {width:min(600px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;border:none;border-radius:18px;padding:16px;color:#173b32;background:#fff;font:14px/1.45 system-ui}
+#chain-dialog::backdrop {background:#0c292577}
+#chain-dialog :is(form,.chain-bar) {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#chain-dialog form {justify-content:space-between;font-size:17px;margin-bottom:10px}
+#chain-dialog :is(button,select) {color:inherit;background:#f4f8f6;border:1px solid #d4e2dc;border-radius:8px;cursor:pointer;padding:5px 9px;font:500 13px system-ui}
+#chain-formats {display:flex;gap:2px;margin-left:auto}
+#chain-dialog :is([aria-pressed=true],#chain-copy,#chain-apply) {color:#fff;background:#18654d}
+#chain-dialog p {margin:8px 0;font-size:13px}
+#chain-dialog #chain-code {display:block;width:100%;height:clamp(120px,38dvh,360px);box-sizing:border-box;background:#f5f9f7;border:1px solid #d4e2dc;border-radius:10px;font:13px/1.55 ui-monospace,monospace;color:#183e32;resize:vertical;padding:10px;margin-bottom:10px;white-space:pre;overflow:auto}
+#chain-dialog details {margin-top:10px;font-size:13px}
+#chain-dialog summary {cursor:pointer}
+#chain-dialog code {display:block;margin-top:8px}
+#chain-confirm {background:#fff4d9;padding:10px;border-radius:8px}
+#chain-status {color:#196349}
+@media(max-width:490px){.td-screen>footer:has(#chain-open){flex-wrap:wrap;row-gap:0}}
+
 /* GENERATED REPLAY STYLES */
 #replay-dialog {
   --ink:#163e34;

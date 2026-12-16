@@ -691,6 +691,7 @@
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
   <footer><span id="identity">OTOJI.org v1.19.65</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+    <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>
       <span id="service-lan" hidden>LAN</span>
@@ -732,6 +733,33 @@
         </form>
       </div>
     </fieldset>
+  </dialog>
+  <dialog id="chain-dialog" aria-labelledby="chain-title" data-no-dictation data-no-reading>
+    <form method="dialog"><strong id="chain-title">接入应用</strong><button aria-label="关闭接入应用">关闭</button></form>
+    <div class="chain-bar">
+      <select id="chain-part" aria-label="配置分区"><option value="dictation">听写 · dictation</option><option value="ext">指令与朗读 · ext</option></select>
+      <div id="chain-formats" role="group" aria-label="导出格式">
+        <button type="button" data-format="js">JS</button><button type="button" data-format="json">JSON</button><button type="button" data-format="yaml">YAML</button>
+      </div>
+    </div>
+    <label id="chain-embed-row"><input type="checkbox" id="chain-embed"> 嵌入应用内运行</label>
+    <p id="chain-summary"></p>
+    <textarea id="chain-code" readonly wrap="off" spellcheck="false" aria-label="配置或接入代码"></textarea>
+    <div class="chain-bar">
+      <button id="chain-copy" type="button">复制代码</button><button id="chain-save" type="button">下载</button>
+      <button id="chain-sdk" type="button">下载 SDK</button><button id="chain-import" type="button">导入 JSON</button>
+      <input hidden type="file" id="chain-file" accept=".json,application/json">
+    </div>
+    <p id="chain-status" role="status"></p>
+    <div id="chain-confirm" hidden>
+      <p>只导入可信配置。应用后可能改变自动输入、口令发送、延时发送和朗读行为。不会自动开麦。</p>
+      <button type="button" id="chain-apply">确认应用</button><button type="button" id="chain-discard">取消导入</button>
+    </div>
+    <details id="chain-info"><summary>安装与配置范围</summary>
+      <code>npm install ./otoji-browser.tgz</code>
+      <p>在按钮点击事件中调用示例，打开 OTOJI 并确认配置。嵌入式听写还需要同源模型运行文件。扩展宿主需提供编辑器和存储适配器。</p>
+      <p id="chain-omitted"></p>
+    </details>
   </dialog>
   <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
     <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
