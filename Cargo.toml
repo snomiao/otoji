@@ -10,7 +10,13 @@ description = "音字 — realtime speech ⇄ text. SenseVoice / iFlytek ASR + T
 readme = "README.md"
 keywords = ["asr", "speech", "tts", "realtime", "sensevoice"]
 categories = ["command-line-utilities", "multimedia::audio"]
-exclude = ["*.pcm", "test_*.md", "16k_*.md", "docs/", "scripts/", "front/"]
+# crates.io rejects a .crate over 10 MiB. The web and demo apps below are
+# built and shipped on their own; build.rs and src/ compile none of them in,
+# and `cargo install otoji` never reads them.
+exclude = [
+  "*.pcm", "test_*.md", "16k_*.md", "docs/", "scripts/", "front/",
+  "/demos/", "/tab-dictation/", "/web/", "/assets/", "/packages/", "/signal/",
+]
 
 [lib]
 name = "otoji"
