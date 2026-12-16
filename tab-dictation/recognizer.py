@@ -36,6 +36,36 @@ def join_text(parts):
     return result
 
 
+def loses_japanese(draft, correction, hotwords):
+    """Detect a whole-utterance script switch between independent ASR passes."""
+    # SenseVoice receives no page prompt. Require Japanese evidence beyond a
+    # borrowed name, and never discard a mixed-script refinement or infer the
+    # speaker's language from Han characters alone.
+    def normalized(text):
+        return unicodedata.normalize("NFKC", text).casefold()
+
+    draft, correction = normalized(draft), normalized(correction)
+    kana = r"[ぁ-ゖァ-ヺ]"
+    if not re.search(kana, draft) or re.search(kana, correction):
+        return False
+    evidence = draft
+    body = correction
+    for word in hotwords:
+        term = normalized(word).strip()
+        if not term:
+            continue
+        # Never drop a newly recognized delivery name or replace it by a
+        # phonetic guess. Named routing consumes the same final transcript.
+        if term in correction and term not in draft:
+            return False
+        evidence = evidence.replace(term, "")
+        body = body.replace(term, "")
+    return (len(re.findall(r"[㐀-鿿]", body)) >= 3
+            and not any(c.isalpha() and not "㐀" <= c <= "鿿" for c in body)
+            and len(re.findall(kana, evidence)) >= 4
+            and len(re.findall(r"[ぁ-ゖ]", evidence)) >= 2)
+
+
 # Keep the existing partial cadence but bound the native pass to four seconds.
 # Advancing by ~2 s leaves another ~2 s for matching each overlapping window.
 PREVIEW_WINDOW = 4 * RATE // WINDOW
@@ -334,14 +364,17 @@ class Recognizer:
         # First pass and refinement run concurrently. Never publish an old partial
         # over the refinement, even when a short sentence finishes out of order.
         correction = self._spawn(self.models.decode(audio, precise=True, hotwords=hotwords))
+        draft = ""
         try:
-            publish(await provisional)
+            draft = await provisional
+            publish(draft)
         finally:
             result = await correction
             # Suppress a model reciting a run of consecutive prompt terms.
             compact = re.sub(r"[\W_]", "", result).casefold()
             words = [re.sub(r"[\W_]", "", w).casefold() for w in hotwords]
-            if not any("".join(words[i:i+5]) in compact for i in range(len(words) - 4)):
+            if (not any("".join(words[i:i+5]) in compact for i in range(len(words) - 4))
+                    and not loses_japanese(draft, result, hotwords)):
                 publish(result)
 
     def end(self):

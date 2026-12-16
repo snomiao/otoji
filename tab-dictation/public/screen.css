@@ -429,7 +429,7 @@ footer > span:last-child { margin-inline-start:auto; }
 #reply-dialog { width:min(720px,94vw); box-sizing:border-box; }
 #reply-dialog #reading-settings { padding:10px 0; margin:0; border:none; }
 
-.td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto auto;column-gap:4px}
+.td-screen .pipeline #named-settings.step {grid-template-columns:max-content minmax(0,1fr) auto auto;column-gap:4px}
 .pipeline #named-settings #name-style {grid-column:2}
 .pipeline #named-settings .naming-actions {gap:4px;flex-wrap:nowrap}
 #naming-help {border:1px solid currentColor;border-radius:50%;width:19px;height:19px;padding:0;background:none;color:#396758;font:600 13px/1 system-ui;cursor:pointer}
@@ -439,7 +439,7 @@ footer > span:last-child { margin-inline-start:auto; }
 #wake-bindings span button:last-child {border-radius:0 12px 12px 0}
 #wake-bindings input {width:12em;max-width:50vw}
 @media(max-width:1000px) {
-  .td-screen .pipeline #named-settings.step {grid-template-columns:8em minmax(0,1fr) auto}
+  .td-screen .pipeline #named-settings.step {grid-template-columns:max-content minmax(0,1fr) auto}
   .pipeline #named-settings .naming-send {grid-column:1/-1}
 }
 
@@ -794,6 +794,38 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #vad-compare table {width:100%;font-size:12px;font-variant-numeric:tabular-nums;text-align:left}
 #vad-compare :is(th,td){text-align:left;padding:3px 2px}
 #vad-compare .line{margin-top:8px;flex-wrap:wrap;gap:6px}
+
+
+.td-screen .pipeline .delivery-cell button.route-terms {
+  display:inline-flex;align-items:center;white-space:nowrap;flex:none;min-height:20px;
+  padding:1px 6px;border:1px solid #cbe5da;border-radius:12px;background:#eaf7f1;color:#175d47;
+  font:600 11px/1.3 system-ui;font-variant-numeric:tabular-nums;cursor:pointer
+}
+.td-screen .pipeline .delivery-cell button.route-terms[data-empty=true] {background:transparent;color:#63736d;border-color:#dce3df}
+.td-screen .pipeline .delivery-cell button.route-terms:is(:hover,:focus-visible) {border-color:#258266}
+#route-word-panel {position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(390px,92vw);max-height:65dvh;overflow:auto;background:white;color:#173b32;border:1px solid #d9e8e0;border-radius:16px;padding:16px;box-shadow:0 8px 36px #143b302b;font:14px/1.55 system-ui}
+#route-word-panel::backdrop {background:#102a2422}
+#route-word-panel button {float:right;cursor:pointer;background:none;border:none;color:inherit;padding:0 4px;font-size:19px}
+#route-word-note {font-size:13px;color:#50655e;margin:7px 0}
+#route-word-list {display:flex;gap:5px;flex-wrap:wrap}
+#route-word-list span {background:#edf6f1;border-radius:8px;padding:2px 7px;overflow-wrap:anywhere;max-width:100%}
+
+footer #chain-open {white-space:nowrap;background:none;color:#18664e;cursor:pointer;border:none;font:inherit;padding:2px}
+#chain-dialog {width:min(600px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;border:none;border-radius:18px;padding:16px;color:#173b32;background:#fff;font:14px/1.45 system-ui}
+#chain-dialog::backdrop {background:#0c292577}
+#chain-dialog :is(form,.chain-bar) {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#chain-dialog form {justify-content:space-between;font-size:17px;margin-bottom:10px}
+#chain-dialog :is(button,select) {color:inherit;background:#f4f8f6;border:1px solid #d4e2dc;border-radius:8px;cursor:pointer;padding:5px 9px;font:500 13px system-ui}
+#chain-formats {display:flex;gap:2px;margin-left:auto}
+#chain-dialog :is([aria-pressed=true],#chain-copy,#chain-apply) {color:#fff;background:#18654d}
+#chain-dialog p {margin:8px 0;font-size:13px}
+#chain-dialog #chain-code {display:block;width:100%;height:clamp(120px,38dvh,360px);box-sizing:border-box;background:#f5f9f7;border:1px solid #d4e2dc;border-radius:10px;font:13px/1.55 ui-monospace,monospace;color:#183e32;resize:vertical;padding:10px;margin-bottom:10px;white-space:pre;overflow:auto}
+#chain-dialog details {margin-top:10px;font-size:13px}
+#chain-dialog summary {cursor:pointer}
+#chain-dialog code {display:block;margin-top:8px}
+#chain-confirm {background:#fff4d9;padding:10px;border-radius:8px}
+#chain-status {color:#196349}
+@media(max-width:490px){.td-screen>footer:has(#chain-open){flex-wrap:wrap;row-gap:0}}
 
 /* GENERATED REPLAY STYLES */
 #replay-dialog {

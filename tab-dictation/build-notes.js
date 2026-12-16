@@ -6,7 +6,8 @@ const file='public/screen.js'
 const source=readFileSync(file,'utf8').split(marker)[0].trimEnd()
 const build=await Bun.build({entrypoints:['notes.js'],target:'browser',format:'iife',minify:true})
 if(!build.success)throw new AggregateError(build.logs)
-const replay = await Bun.build({entrypoints:['replay-entry.js'],target:'browser',format:'iife',minify:true})
+const sdk=await import('./build-browser-sdk.js').then(m=>m.packBrowserSDK())
+const replay = await Bun.build({define:{OTOJI_BROWSER_PACKAGE:JSON.stringify(sdk.toString('base64'))},entrypoints:['replay-entry.js'],target:'browser',format:'iife',minify:true})
 if(!replay.success)throw new AggregateError(replay.logs)
 const styles='public/screen.css'
 const cssMarker='/* GENERATED REPLAY STYLES */'

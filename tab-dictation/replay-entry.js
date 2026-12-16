@@ -16,3 +16,5 @@ import './public/voice-rules.js'
 import './public/voice-private.js'
 import './public/voice-router.js'
 import './public/vad-compare.js'
+
+import './public/chain-ui.js'

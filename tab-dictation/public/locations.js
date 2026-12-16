@@ -760,6 +760,21 @@
         el.tagName===focused.tagName&&el.value===focused.value)
       target?.focus({preventScroll:true})
     }
+    if(stage==='asr'){
+      entry.portable=()=>selected()
+      entry.importModels=values=>{
+        if(select.disabled || entry.config || !values.length || localChoices(values).length!==values.length)return false
+        applying=true
+        try{
+          picked=values
+          storePicks(values)
+          select.value=values.length===1?values[0]:'auto'
+          select.dispatchEvent(new Event('change',{bubbles:true}))
+        }finally{applying=false}
+        paint()
+        return true
+      }
+    }
     entry.allowed=()=>select.value==='auto'?picked:undefined
     entry.sync=()=>{if(!picked && !applying && preferred.length)restorePicks();paint()}
     entry.resetMenu=()=>{picked=undefined;paint()}
@@ -1027,7 +1042,7 @@
       if(!busy)reset()
     }
     signal.addEventListener('abort',()=>{reset();entries.clear()},{once:true})
-    return {config,apiOnly,active,secondPresets:cb=>entries.get('asr')?.openPresets?.(cb),get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
+    return {config,apiOnly,active,portable:()=>entries.get('asr')?.portable?.(),importModels:v=>entries.get('asr')?.importModels?.(v),secondPresets:cb=>entries.get('asr')?.openPresets?.(cb),get nativeKnown(){return nativeKnown},openPresets:()=>entries.get('asr')?.openPresets?.(),allowed:key=>entries.get(key)?.allowed?.(),refresh(){for(const e of entries.values())e.update()}}
   }
   window.TabDictationLocations={statusIcon,mount,decorate(...args){decorate?.(...args)}}
 })()

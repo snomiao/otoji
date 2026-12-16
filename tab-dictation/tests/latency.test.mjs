@@ -9,6 +9,7 @@ class Node {
   appendChild(item) { this.children.push(item) }
   replaceChildren() { this.children.length=0 }
   setAttribute(name,value) { this[name]=value }
+  removeAttribute(name) { delete this[name] }
   get text() { return [this.textContent,...this.children.map(c=>c.text)].join(' ') }
   find(tag) { return this.tag===tag ? this : this.children.map(c=>c.find(tag)).find(Boolean) }
 }
@@ -185,6 +186,59 @@ function bench(overrides={}) {
       await done
     }}
 }
+
+test('sortable headers use raw numeric metrics, keep missing last and leave recommendations alone',async()=>{
+  const h=bench()
+  h.results[0].elapsedMs=1000
+  h.results[0].memoryBytes=9*1048576
+  h.results[0].gpuBufferPeakBytes=32*1048576
+  h.results[1].elapsedMs=90
+  h.results[1].latencyMs=1200
+  const headers=h.root.find('thead').children[0].children
+  const order=()=>h.root.find('tbody').children.map(row=>row.children[0].textContent)
+  const speed=headers[5].children[0]
+  assert.equal(speed.type,'button')
+  assert.equal(headers[5].scope,'col')
+  h.consent()
+  speed.onclick()
+  assert.equal(headers[5]['aria-sort'],'ascending')
+  assert.match(speed['aria-label'],/当前升序/)
+  await h.record()
+  assert.deepEqual(order(),['jr','本地','低内存'])
+  speed.onclick()
+  assert.equal(headers[5]['aria-sort'],'descending')
+  assert.deepEqual(order(),['本地','jr','低内存'])
+  headers[5].children[1].onclick()
+  assert.deepEqual(order(),['jr','本地','低内存'])
+  headers[5].children[2].onclick()
+  assert.deepEqual(order(),['本地','jr','低内存'])
+  headers[6].children[0].onclick()
+  assert.equal(headers[5]['aria-sort'],undefined)
+  assert.deepEqual(order(),['本地','jr','低内存'])
+  headers[6].children[1].onclick()
+  assert.deepEqual(order(),['本地','jr','低内存'])
+  headers[4].children[0].onclick()
+  assert.deepEqual(order(),['本地','jr','低内存'])
+  headers[4].children[0].onclick()
+  h.api.refresh()
+  assert.deepEqual(order(),['jr','本地','低内存'])
+  assert.equal(h.api.best(['local','server'],true),'local')
+  assert.deepEqual(h.calls.map(c=>c.path.id),['local','server'])
+  assert.deepEqual(h.paths.map(p=>p.id),['local','server','unsafe','off'])
+})
+
+test('sorting output delay leaves selection untouched and binds the action to its original path',()=>{
+  const {root,row,choices,active}=setup()
+  const button=root.find('thead').children[0].children[0].find('button')
+  button.onclick()
+  button.onclick()
+  assert.match(row(0).text,/^ B /)
+  assert.ok(row(0).find('button').disabled)
+  assert.deepEqual(choices,[])
+  active(-1)
+  row(0).find('button').onclick()
+  assert.deepEqual(choices,['b'])
+})
 
 test('benchmark requires fresh consent, serializes isolated PCM, excludes unchecked and unsafe paths',async()=>{
   const h=bench()

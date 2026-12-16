@@ -563,7 +563,13 @@ class Session:
                         await ws.send(json.dumps(msg, ensure_ascii=False))
                     current = [(key, t) for key, t in active_timeline.targets.items() if
                                not t.mode and not t.released and not t.engine.closed and now - t.confirmed < 600]
+                    # Include unclaimed notes and pending refinements, even
+                    # after the originating editor has lost focus.
+                    pending = any(t.engine.live or getattr(t.engine, "jobs", ())
+                                  for rows in (active_timeline.targets, active_timeline.gaps)
+                                  for t in rows.values())
                     await ws.send(json.dumps({"type": "status", "target": bool(current),
+                                              "through": stamp, "pending": pending,
                                               "route": max(current, key=lambda pair: pair[1].start)[0] if current else "",
                                               "speech": any(t.engine.live for _, t in current)}))
         except ConnectionClosed:
