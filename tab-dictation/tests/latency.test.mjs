@@ -420,3 +420,16 @@ test('multi-clip tests separate latency from total time and qualify for routing'
   assert.match(h.root.text,/0.67× · 延迟 130 ms.*2 段/)
   assert.equal(h.api.best(['local']),'local')
 })
+
+test('score Chinese scripts equally, keep exact script scores and real substitutions',()=>{
+  const window={}
+  runInNewContext(source,{window})
+  const {benchmarkQuality,accuracy}=window.TabDictationLatency
+  const clip={label:'真人 · 普通话 · 观点',reference:'我觉得这毫无道理；显然不公平。'}
+  const text='我覺得這毫無道理，顯然不公平。'
+  assert.equal(Math.round(accuracy(text,clip.reference)*100),69)
+  assert.equal(benchmarkQuality(text,clip),1)
+  assert.ok(benchmarkQuality(text.replace('道','到'),clip)<1)
+  assert.ok(benchmarkQuality(text,{...clip,label:'真人 · 日语'})<1)
+  assert.equal(benchmarkQuality('聽寫測試',{label:'中文',reference:'听写测试'}),1)
+})
