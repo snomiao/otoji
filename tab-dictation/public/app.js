@@ -2214,7 +2214,7 @@
       const id=JSON.stringify([mode,provider?.endpoint,provider?.model,gate,p,$('polish-range')?.value,history.endpointMs,wake?.checked])
       const allowed=locations?.allowed?.('asr')
       const enabled=recognize?.checked!==false && (choice!=='auto' ? choice===mode :
-        allowed ? allowed.includes(mode) : !browserASR(mode) && mode!=='byok')
+        allowed ? allowed.includes(mode) : mode!=='byok')
       let unavailableReason=''
       const qwen=decoderMode(mode)==='qwen'
       if(provider && (!writing() || wake?.checked))
@@ -2535,7 +2535,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.79', latestLoader = '1.4.4'
+    const latestClient = '1.19.80', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []

@@ -45,6 +45,8 @@ try {
   await connect()
   assert.equal(await inputs.count(),3)
   assert.deepEqual(await menu.locator('td[data-place=native]').first().locator('.model-name').allTextContents(),['Metal · BF16','Metal · Q4'])
+  assert.equal(await menu.locator('td[data-place=native] input:checked').count(),3)
+  await inputs.nth(0).uncheck()
   await inputs.nth(1).check()
   await inputs.nth(2).check()
   assert.ok(!await inputs.nth(0).isChecked())

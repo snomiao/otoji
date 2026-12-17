@@ -301,17 +301,17 @@ test('installation card distinguishes missing, old and current client versions n
   const data = h.document.documentElement.dataset
   data.tabDictationWords = '128'
   const row = h.field('script-version')
-  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.79/)
+  assert.match(row.textContent, /当前版本未知，建议更新 · 最新 1\.19\.80/)
   assert.equal(h.field('loader-version').hidden, true)
   data.tabDictationVersion = '1.9.9'
   h.emit('installed')
-  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.79 · 有更新/)
+  assert.match(row.textContent, /当前 1\.9\.9 · 最新 1\.19\.80 · 有更新/)
   assert.equal(h.field('install').textContent, '更新用户脚本')
   assert.equal(h.field('toggle').disabled, false)
-  data.tabDictationVersion = '1.19.79'
+  data.tabDictationVersion = '1.19.80'
   h.emit('installed')
   assert.equal(row.dataset.status, 'current')
-  data.tabDictationVersion = '1.19.80'
+  data.tabDictationVersion = '1.19.81'
   h.emit('installed')
   assert.equal(row.dataset.status, 'newer')
   delete data.tabDictation
@@ -326,7 +326,7 @@ test('a current Dev client can report an older installed loader separately', () 
   const row = h.field('loader-version')
   assert.equal(row.hidden,false)
   assert.match(row.textContent,/当前版本未知/)
-  data.tabDictationVersion = '1.19.79'
+  data.tabDictationVersion = '1.19.80'
   data.tabDictationLoaderVersion = '1.4.0'
   h.emit('installed')
   assert.equal(h.field('script-version').dataset.status,'current')
@@ -1664,7 +1664,7 @@ test('managed browser Qwen is separate from native Qwen, uses mirrored cache and
   const states=[]
   h.document.addEventListener('tab-dictation:state',e=>states.push(JSON.parse(e.detail)))
   const rows=h.metrics.paths()
-  assert.deepEqual(Array.from(rows.filter(p=>p.enabled),p=>p.mode),['qwen','lite'])
+  assert.deepEqual(Array.from(rows.filter(p=>p.enabled),p=>p.mode),['qwen','lite','browser-qwen','browser-lite','browser-whisper-tiny-gpu','browser-whisper-tiny','browser-whisper-base'])
   assert.match(rows.find(p=>p.mode==='qwen').label,/remote\.example/)
   assert.equal(rows.find(p=>p.mode==='qwen').remote,true)
   const qwen=rows.find(p=>p.mode==='browser-qwen')
@@ -1704,7 +1704,7 @@ test('missing FP16 blocks private browser Qwen before any model download or ASR 
 test('auto considers a browser path only when checked, even with prior latency measurements',async()=>{
   for(const optIn of [false,true]){
     const locations={refresh(){},active(){},config(){},apiOnly(){return false},
-      allowed(key){return key==='asr' && optIn ? ['lite','browser-lite'] : undefined}}
+      allowed(key){return key==='asr' ? (optIn ? ['lite','browser-lite'] : ['qwen','lite']) : undefined}}
     const h=fixture({privateBrowser:true,locations,metrics:true})
     h.bestMode='browser-lite'
     await h.start()
