@@ -322,7 +322,10 @@
       // Freeze the voiced range with its PCM so a delayed result cannot
       // acquire timing from the following sentence on the same target.
       const speech = {start:target.speechStart, end:target.speechEnd}
-      this.waiting.push({ target, index:target.results.length - 1, samples, final, rolling, speech, words:target.words, names:target.names, start:target.sampleStart, end:target.sampleEnd })
+      const index = target.results.length - 1
+      this.waiting.push({ target, index, samples, final, rolling, speech, words:target.words, names:target.names, start:target.sampleStart, end:target.sampleEnd,
+        // Only a negotiated incremental decoder learns the utterance range.
+        ...(this.worker?.incremental === true && {stream:{key:target.id + ':' + index, start:target.sampleStart, end:target.sampleEnd}}) })
       this.next()
     }
 
@@ -371,6 +374,7 @@
       }
       const packet={type:'decode',id:++this.id,samples,final}
       if(!this.remote && job.names?.length)packet.names=job.names
+      if(job.stream && this.worker.incremental === true)packet.stream=job.stream
       if(final){
         job.decodeAt=globalThis.performance?.now()
         job.audioMs=samples.length/16
@@ -394,9 +398,11 @@
       if (job.decoded) this.complete()
     }
 
-    result({ id, text, confidence }) {
+    result({ id, text, confidence, whole }) {
       const job = this.busy
       if (!job || id !== this.id || job.decoded) return
+      // A streamed draft is the whole utterance so far, not a rolling tail.
+      job.whole = whole === true
       job.elapsedMs=globalThis.performance?.now()-job.decodeAt
       if(job.final && job.speech && Number.isFinite(confidence))job.speech.confidence=confidence
       job.decoded = true
@@ -405,7 +411,7 @@
     }
 
     complete() {
-      const { target, index, words, final, rolling, speech, text, allowed, audioMs, elapsedMs } = this.busy
+      const { target, index, words, final, rolling, whole, speech, text, allowed, audioMs, elapsedMs } = this.busy
       this.busy = null
       target.jobs--
       // Drain both workers before advancing so even rapid failures cannot
@@ -416,7 +422,7 @@
         // Even an empty final supersedes the preview. Never promote draft
         // words rejected by the full decode into an automatic send.
         const recognized = restore(text || '', words)
-        const next = rolling ? mergePreview(target.results[index], recognized) : recognized
+        const next = rolling && !whole ? mergePreview(target.results[index], recognized) : recognized
         target.speechTimes[index] = next ? speech : undefined
         if (next !== target.results[index]) {
           target.results[index] = next
@@ -846,21 +852,94 @@
     ['native-qwen-17-q4', {port:17871,model:'Qwen3-ASR 1.7B Q4'}]
   ])
   // A local decoder has the worker interface but no provider URL, token or fallback.
-  function nativeDecoder(mode='native') {
+  // With {incremental:true}, and only if /health advertises stream:1, drafts
+  // and finals of one utterance share a /stream session that receives each
+  // sample once (native-qwen/STREAMING.md). Any failure decodes the final
+  // PCM once via /decode; every decode id gets exactly one reply.
+  function nativeDecoder(mode='native', {incremental=false}={}) {
     if(!nativeModels.has(mode))throw Error('未知本机模型')
     const {port,model}=nativeModels.get(mode)
     const controller=new AbortController()
     const base='http://127.0.0.1:'+port
-    let ready=false
+    const sessions=new Map()
+    let ready=false, negotiated=false
+    const options=(timeout,signal=controller.signal)=>({credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
+      signal:AbortSignal.any([signal,AbortSignal.timeout(timeout)])})
+    const pcm16=samples=>Int16Array.from(samples,n=>Math.max(-32768,Math.min(32767,Math.round(n*32768))))
+    const sessionId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+    function cancel(key){
+      const session=sessions.get(key)
+      sessions.delete(key)
+      if(!session?.id)return
+      // Best effort and independent of the aborted decoder signal. The
+      // service also expires abandoned sessions.
+      fetch(base+'/stream/cancel?session='+session.id,{...options(2000,new AbortController().signal),method:'POST',
+        headers:{'Content-Type':'application/octet-stream'},body:new Uint8Array(0)}).catch(()=>{})
+    }
+    async function legacy(samples){
+      const response=await fetch(base+'/decode',{...options(30000),method:'POST',
+        headers:{'Content-Type':'application/octet-stream'},body:pcm16(samples)})
+      const data=await response.json()
+      if(!response.ok || typeof data?.text!=='string' || data.text.length>8192)throw Error()
+      return data.text.trim()
+    }
+    // Returns the whole-utterance text, or undefined to use the legacy path.
+    async function stream(samples,final,{key,start,end}){
+      if(typeof key!=='string' || ![start,end].every(Number.isSafeInteger) || end-start<samples.length)return
+      const from=end-samples.length
+      let session=sessions.get(key)
+      if(!session){
+        // A session must begin at the first sample of the utterance. A final
+        // without earlier drafts is a single complete decode.
+        if(final || from!==start)return
+        for(const old of sessions.keys())if(sessions.size>=8)cancel(old)
+        session={id:sessionId(),seq:0,sent:start,text:''}
+        sessions.set(key,session)
+      }
+      if(session.broken){
+        if(final)sessions.delete(key)
+        return
+      }
+      const offset=session.sent-from
+      // A gap (skipped drafts beyond the window) or rewind cannot be streamed.
+      if(offset<0 || session.sent>end || (final && from!==start)){
+        cancel(key)
+        if(!final)sessions.set(key,{broken:true})
+        return
+      }
+      const fresh=samples.subarray(offset)
+      if(!fresh.length && !final)return session.text
+      try{
+        const url=base+'/stream?session='+session.id+'&seq='+session.seq+'&offset='+(session.sent-start)+(final?'&final=1':'')
+        const body=pcm16(fresh)
+        session.seq++
+        session.sent=end
+        const response=await fetch(url,{...options(30000),method:'POST',headers:{'Content-Type':'application/octet-stream'},body})
+        const data=await response.json()
+        if(!response.ok || typeof data?.text!=='string' || data.text.length>8192 || data.final!==final)throw Error()
+        session.text=data.text.trim()
+        if(final)sessions.delete(key)
+        return session.text
+      }catch(error){
+        if(controller.signal.aborted)throw error
+        cancel(key)
+        if(!final)sessions.set(key,{broken:true})
+        // A failed draft changes nothing; the final still decodes every sample.
+        return final?undefined:''
+      }
+    }
     return {
-      terminate(){controller.abort()},
-      async postMessage({type,id,samples}){
+      get incremental(){return incremental===true && negotiated},
+      terminate(){
+        for(const key of [...sessions.keys()])cancel(key)
+        controller.abort()
+      },
+      async postMessage({type,id,samples,final,stream:range}){
         if(controller.signal.aborted)return
         try{
-          const init={credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
-            signal:AbortSignal.any([controller.signal,AbortSignal.timeout(type==='prepare'?8000:30000)])}
           if(type==='prepare'){
-            ready=false
+            ready=negotiated=false
+            const init=options(8000)
             const response=await fetch(base+'/health',init)
             const data=await response.json()
             if(!response.ok || data?.ok!==true || data.service!=='otoji-native' || data.gpu!=='Metal' ||
@@ -871,26 +950,26 @@
                 signal:AbortSignal.any([controller.signal,AbortSignal.timeout(mode.endsWith("-q4")?90000:30000)])})
               if(!warm.ok || (await warm.json()).ok!==true)throw Error()
             }
+            negotiated=data.stream===1
             ready=true
             if(!controller.signal.aborted)this.onmessage?.({data:{type:'ready'}})
           }else if(type==='decode' && ready){
-            const pcm=Int16Array.from(samples,n=>Math.max(-32768,Math.min(32767,Math.round(n*32768))))
+            let text=this.incremental && range ? await stream(samples,final===true,range) : undefined
+            const whole=text!==undefined
+            if(!whole)text=await legacy(samples)
             samples.fill(0)
-            const response=await fetch(base+'/decode',{...init,method:'POST',
-              headers:{'Content-Type':'application/octet-stream'},body:pcm})
-            const data=await response.json()
-            if(!response.ok || typeof data?.text!=='string' || data.text.length>8192)throw Error()
-            if(!controller.signal.aborted)this.onmessage?.({data:{type:'result',id,text:data.text.trim()}})
+            if(!controller.signal.aborted)this.onmessage?.({data:{type:'result',id,text,...(whole&&{whole})}})
           }
         }catch{
+          samples?.fill?.(0)
           if(!controller.signal.aborted)this.onmessage?.({data:{type:'error',message:'本机 Metal 识别不可用，请检查 Otoji 本机服务及浏览器本地网络权限。'}})
         }
       }
     }
   }
 
-  async function prepare(progress = () => {}, signal, model = 'auto') {
-    if (nativeModels.has(model)) return startWorker(progress,signal,model,nativeDecoder(model))
+  async function prepare(progress = () => {}, signal, model = 'auto', options = {}) {
+    if (nativeModels.has(model)) return startWorker(progress,signal,model,nativeDecoder(model,{incremental:options?.incremental===true}))
     if (typeof model==='string' && model.startsWith('native-')) throw Error('未知本机模型')
     if (model === 'qwen' || model === 'lite' || model === 'whisper-tiny' || model === 'whisper-base' || model === 'whisper-tiny-gpu') return startWorker(progress, signal, model)
     if (model === 'auto') {

@@ -38,7 +38,7 @@ function harness(mode = 'auto', hints = {}) {
     Date:{ now:() => now }, crypto:webcrypto, TextDecoder, atob }
   runInNewContext(engine, context)
   const pending = mode === 'api' ? context.TabDictationBrowser.prepareApi(hints.api,controller.signal) :
-    context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode)
+    context.TabDictationBrowser.prepare(message => progress.push(message), controller.signal, mode, hints.prepareOptions)
   return {
     engine:context.TabDictationBrowser,
     get worker() { return worker }, tasks, pending, controller, events, progress, errors, modes,
@@ -1624,5 +1624,206 @@ test('reopening before the last decode completes keeps both recordings',async()=
   h.finish(1,'second')
   assert.equal(h.tasks.length,2)
   assert.equal(h.socket.settled(),true)
+  h.socket.close()
+})
+
+// A fake native-qwen service that enforces the /stream contract of
+// native-qwen/STREAMING.md and records every sample it receives.
+function fakeQwen({stream=1,fail=()=>false}={}){
+  const calls=[], sessions=new Map(), received=new Map(), closed=[]
+  const fetch=async(url,init)=>{
+    calls.push({url,init})
+    const u=new URL(url), body=init.body
+    const reply=(data,status=200)=>({ok:status===200,status,json:async()=>data})
+    if(u.pathname==='/health')return reply({service:'otoji-native',ok:true,gpu:'Metal',prepare:true,model:'Qwen3-ASR 0.6B',...(stream&&{stream})})
+    if(u.pathname==='/prepare')return reply({ok:true})
+    if(u.pathname==='/decode')return reply({text:' legacy '+body.length+' '})
+    const id=u.searchParams.get('session')
+    assert.match(id,/^[0-9a-f]{32}$/)
+    assert.equal(init.credentials,'omit')
+    if(u.pathname==='/stream/cancel'){closed.push(id);sessions.delete(id);return reply({},204)}
+    assert.equal(u.pathname,'/stream')
+    if(fail(u))return reply({},500)
+    const seq=Number(u.searchParams.get('seq')), offset=Number(u.searchParams.get('offset')), last=u.searchParams.get('final')==='1'
+    const s=sessions.get(id) ?? (seq===0 && offset===0 ? {seq:0,offset:0,words:0} : null)
+    if(!s || s.seq!==seq || s.offset!==offset)return reply({},409)
+    sessions.set(id,s)
+    s.seq++
+    s.offset+=body.length
+    received.set(id,[...(received.get(id)||[]),...body])
+    if(last){sessions.delete(id);closed.push(id);return reply({text:'final '+s.offset,stable:'',revision:s.seq,final:true})}
+    s.words=Math.floor(s.offset/8000)
+    return reply({text:Array.from({length:s.words},(_,i)=>'w'+i).join(' '),stable:'',revision:s.seq,final:false})
+  }
+  return {fetch,calls,sessions,received,closed}
+}
+
+test('incremental native Qwen is opt-in and negotiated, otherwise packets and /decode stay legacy',async()=>{
+  for(const [incremental,stream,expected] of [[false,1,false],[true,0,false],[true,1,true]]){
+    const fake=fakeQwen({stream})
+    const context={AbortSignal,AbortController,fetch:fake.fetch,crypto:webcrypto,document:new EventTarget(),URL,queueMicrotask,CustomEvent,DOMException,TextDecoder,atob,Date}
+    runInNewContext(engine,context)
+    const decoder=context.TabDictationBrowser.nativeDecoder('native-qwen',{incremental})
+    const packets=[]
+    decoder.onmessage=({data})=>packets.push(data)
+    assert.equal(decoder.incremental,false)
+    await decoder.postMessage({type:'prepare'})
+    assert.equal(decoder.incremental,expected)
+    await decoder.postMessage({type:'decode',id:1,samples:new Float32Array(4),final:false,stream:{key:'k:0',start:0,end:4}})
+    assert.equal(fake.calls.at(-1).url.split('?')[0],'http://127.0.0.1:17869/'+(expected?'stream':'decode'))
+    assert.equal(packets.at(-1).whole,expected||undefined)
+    decoder.terminate()
+  }
+  // A worker without negotiation never receives the utterance range.
+  const h=harness()
+  await h.start()
+  h.query(a,1000,1000)
+  h.audio(1000,23)
+  h.query(a,1000,1460)
+  assert.ok(h.tasks.length)
+  assert.ok(h.tasks.every(t=>!('stream' in t)))
+})
+
+function directDecoder(fake){
+  const context={AbortSignal,AbortController,fetch:fake.fetch,crypto:webcrypto,document:new EventTarget(),URL,queueMicrotask,CustomEvent,DOMException,TextDecoder,atob,Date}
+  runInNewContext(engine,context)
+  const decoder=context.TabDictationBrowser.nativeDecoder('native-qwen',{incremental:true})
+  const packets=[]
+  decoder.onmessage=({data})=>data.type==='result' && packets.push(data)
+  const fill=(n,v=.5)=>new Float32Array(n).fill(v)
+  return {decoder,packets,fill}
+}
+
+test('incremental drafts send only new samples, a short tail and a final flush',async()=>{
+  const fake=fakeQwen()
+  const {decoder,packets,fill}=directDecoder(fake)
+  await decoder.postMessage({type:'prepare'})
+  // Utterance at absolute samples 1000..: drafts are rolling windows.
+  await decoder.postMessage({type:'decode',id:1,samples:fill(9000),final:false,stream:{key:'t:0',start:1000,end:10000}})
+  await decoder.postMessage({type:'decode',id:2,samples:fill(9000),final:false,stream:{key:'t:0',start:1000,end:17000}})
+  await decoder.postMessage({type:'decode',id:3,samples:fill(16001),final:true,stream:{key:'t:0',start:1000,end:17001}})
+  const streamed=fake.calls.filter(c=>c.url.includes('/stream?'))
+  assert.deepEqual(streamed.map(c=>c.init.body.length),[9000,7000,1])
+  assert.deepEqual([...fake.received.values()].map(r=>r.length),[16001])
+  assert.deepEqual(packets.map(p=>[p.id,p.text,p.whole]),[[1,'w0',true],[2,'w0 w1',true],[3,'final 16001',true]])
+  assert.equal(fake.calls.some(c=>c.url.includes('/decode')),false)
+  // Duplicate drafts with no new samples cost no request.
+  await decoder.postMessage({type:'decode',id:4,samples:fill(10),final:false,stream:{key:'u:0',start:0,end:10}})
+  const before=fake.calls.length
+  await decoder.postMessage({type:'decode',id:5,samples:fill(10),final:false,stream:{key:'u:0',start:0,end:10}})
+  assert.equal(fake.calls.length,before)
+  assert.equal(packets.at(-1).id,5)
+  decoder.terminate()
+})
+
+test('gaps and failures fall back to one legacy decode without double delivery',async()=>{
+  // Window starts after the utterance start: no session, legacy rolling draft.
+  {
+    const fake=fakeQwen()
+    const {decoder,packets,fill}=directDecoder(fake)
+    await decoder.postMessage({type:'prepare'})
+    await decoder.postMessage({type:'decode',id:1,samples:fill(100),final:false,stream:{key:'g:0',start:0,end:500}})
+    assert.deepEqual(packets.map(p=>[p.text,p.whole]),[['legacy 100',undefined]])
+    decoder.terminate()
+  }
+  // A skipped stretch after a session started cancels it; the final decodes once.
+  {
+    const fake=fakeQwen()
+    const {decoder,packets,fill}=directDecoder(fake)
+    await decoder.postMessage({type:'prepare'})
+    await decoder.postMessage({type:'decode',id:1,samples:fill(100),final:false,stream:{key:'g:0',start:0,end:100}})
+    await decoder.postMessage({type:'decode',id:2,samples:fill(100),final:false,stream:{key:'g:0',start:0,end:300}})
+    await decoder.postMessage({type:'decode',id:3,samples:fill(300),final:true,stream:{key:'g:0',start:0,end:300}})
+    assert.equal(fake.closed.length,1)
+    assert.deepEqual(packets.map(p=>[p.id,p.text]),[[1,''],[2,'legacy 100'],[3,'legacy 300']])
+    decoder.terminate()
+  }
+  // A failing final stream request is decoded once via /decode.
+  {
+    const fake=fakeQwen({fail:u=>u.searchParams.get('final')==='1'})
+    const {decoder,packets,fill}=directDecoder(fake)
+    await decoder.postMessage({type:'prepare'})
+    await decoder.postMessage({type:'decode',id:1,samples:fill(100),final:false,stream:{key:'f:0',start:0,end:100}})
+    await decoder.postMessage({type:'decode',id:2,samples:fill(150),final:true,stream:{key:'f:0',start:0,end:150}})
+    assert.deepEqual(packets.map(p=>[p.id,p.text,p.whole]),[[1,'',true],[2,'legacy 150',undefined]])
+    assert.equal(fake.calls.filter(c=>c.url.includes('/decode')).length,1)
+    assert.equal(fake.closed.length,1)
+    decoder.terminate()
+  }
+  // A failing draft replies once, empty, and later drafts use the legacy path.
+  {
+    let n=0
+    const fake=fakeQwen({fail:()=>++n===2})
+    const {decoder,packets,fill}=directDecoder(fake)
+    await decoder.postMessage({type:'prepare'})
+    await decoder.postMessage({type:'decode',id:1,samples:fill(100),final:false,stream:{key:'d:0',start:0,end:100}})
+    await decoder.postMessage({type:'decode',id:2,samples:fill(200),final:false,stream:{key:'d:0',start:0,end:200}})
+    await decoder.postMessage({type:'decode',id:3,samples:fill(300),final:false,stream:{key:'d:0',start:0,end:300}})
+    assert.deepEqual(packets.map(p=>[p.id,p.text,p.whole]),[[1,'',true],[2,'',true],[3,'legacy 300',undefined]])
+    decoder.terminate()
+  }
+})
+
+test('terminate cancels open sessions and no reply follows',async()=>{
+  const fake=fakeQwen()
+  const {decoder,packets,fill}=directDecoder(fake)
+  await decoder.postMessage({type:'prepare'})
+  for(let i=0;i<10;i++)await decoder.postMessage({type:'decode',id:i,samples:fill(10),final:false,stream:{key:'s:'+i,start:0,end:10}})
+  // Client-side sessions are bounded; the oldest are cancelled.
+  assert.equal(fake.closed.length,2)
+  decoder.terminate()
+  assert.equal(fake.calls.filter(c=>c.url.includes('/stream/cancel')).length,10)
+  const count=packets.length
+  await decoder.postMessage({type:'decode',id:99,samples:fill(10),final:true,stream:{key:'s:9',start:0,end:10}})
+  assert.equal(packets.length,count)
+})
+
+test('repeated long speech through the queue streams every sample exactly once',async()=>{
+  const fake=fakeQwen()
+  const h=harness('native-qwen',{AbortSignal,AbortController,fetch:fake.fetch,prepareOptions:{incremental:true}})
+  await h.start()
+  h.query(a,1000,1000)
+  let t=1000
+  const speak=async frames=>{
+    for(let i=0;i<frames;i+=10){
+      h.query(a,1000,t)
+      h.audio(t,10)
+      t+=200
+      for(let k=0;k<4;k++)await settled()
+    }
+  }
+  const quiet=async frames=>{
+    for(let i=0;i<frames;i+=10){
+      h.query(a,1000,t)
+      h.audio(t,10,()=>0)
+      t+=200
+      for(let k=0;k<4;k++)await settled()
+    }
+  }
+  await speak(150)
+  // Streamed drafts are visible but never part of the finalized prefix that
+  // commands and auto-send act on.
+  const draft=h.query(a,1000,t).body
+  assert.match(draft.text,/^w0 w1/)
+  assert.equal(draft.finalLength,0)
+  await speak(100)
+  await quiet(30)
+  await speak(250)
+  await quiet(30)
+  const streams=fake.calls.filter(c=>c.url.includes('/stream?'))
+  assert.ok(streams.length>4,'drafts streamed')
+  assert.equal(fake.calls.filter(c=>c.url.includes('/decode')).length,0)
+  // Two utterances, two sessions, each closed by its final flush.
+  assert.equal(fake.received.size,2)
+  assert.equal(fake.closed.length,2)
+  for(const samples of fake.received.values()){
+    // Every request continued at the previous offset (else the fake answers
+    // 409 and the queue would fall back to /decode), so no prefix was resent.
+    assert.ok(samples.length>=16000*5 && samples.length<16000*5.6,String(samples.length))
+  }
+  const log=h.logs.at(-1)
+  assert.equal(log.sentences.length,2)
+  assert.ok(log.sentences.every(s=>/^final \d+$/.test(s)),JSON.stringify(log.sentences))
+  assert.equal(log.finalized,2)
   h.socket.close()
 })
