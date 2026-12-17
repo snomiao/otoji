@@ -36,9 +36,9 @@ try {
   // The native installer and the browser build share all the target code.
   // Exercise two instances with separate documents, one fake manager and
   // deterministic native inference replies. The hub has no focus or input.
-  await page.evaluate(({script,local,base})=>{
+  await page.evaluate(({script,local,base,micPage})=>{
     if (location.href !== base+'chat/') throw Error('Expected loopback fixture')
-    const hub = document.implementation.createHTMLDocument('Test microphone')
+    const hub = micPage ? document : document.implementation.createHTMLDocument('Test microphone')
     let remoteBadge
     const create = hub.createElement.bind(hub)
     hub.createElement = name => {
@@ -112,7 +112,7 @@ try {
       'GM_addValueChangeListener','GM_registerMenuCommand','GM_openInTab','GM_xmlhttpRequest','GM_removeValueChangeListener',script)
     const gm = [(key,d)=>store.get(key)??d,set,key=>set(key,null),listen,noop,noop,request,unlisten]
     mount(hub,new URL(base),...gm)
-    mount(document,location,...gm)
+    if(!micPage)mount(document,location,...gm)
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
     hub.addEventListener('tab-dictation:ordinary-final',e=>{
       const row=JSON.parse(e.detail)
@@ -270,7 +270,7 @@ try {
       }
     })
     advertise()
-  },{script,local,base})
+  },{script,local,base,micPage:process.argv.includes('--mic-page')})
   const field = page.locator('#message')
   const chord = async (modifier='Meta') => {
     assert.equal(page.url(),base+'chat/')
@@ -278,6 +278,22 @@ try {
   }
   const wait = (fn,arg) => page.waitForFunction(fn,arg,{timeout:9000})
   const value = text => wait(t=>document.getElementById('message').value===t,text)
+  if(process.argv.includes('--mic-page')){
+    await page.evaluate(()=>{
+      document.getElementById('message').id='test'
+      window.fixture.enableWake()
+      window.fixture.focusSend=true
+      window.fixture.setting('local')
+    })
+    await page.locator('#test').focus()
+    await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+    await page.evaluate(()=>window.fixture.mixed())
+    await wait(()=>document.getElementById('test').value==='Just a sentence.')
+    await page.waitForTimeout(1700)
+    assert.equal(await page.locator('#test').inputValue(),'Just a sentence.')
+    assert.deepEqual(await page.evaluate(()=>window.fixture.sent),[])
+    console.log('Mic page test field receives ordinary text once and never sends')
+  }else{
   const locked = (expected=true) => wait(e=>window.fixture.active()===e,expected)
   const start = async (mode='local',modifier='Meta')=>{
     await page.evaluate(mode=>{window.fixture.fresh();window.fixture.setting(mode)},mode)
@@ -930,6 +946,7 @@ try {
   assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage|send me|send again|orbit|Sample reading area|ExampleToken|Late result/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
+  }
 } catch (error) {
   console.error('Fixture state',await page.evaluate(()=>({
     focus:document.activeElement?.id, current:document.querySelector('#message')?.value,
