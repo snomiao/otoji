@@ -117,6 +117,46 @@ struct Task {
     finished: bool,
 }
 impl Task {
+    fn text_only(&self, session: &Value) -> bool {
+        let Some(fields) = session.as_object() else {
+            return false;
+        };
+        let only = |key: &str, value: &str| {
+            session[key]
+                .as_array()
+                .is_some_and(|v| v.len() == 1 && v[0] == value)
+        };
+        match self.model.as_str() {
+            "qwen3.8-livetranslate-flash-realtime" => {
+                only("input_modalities", "audio")
+                    && only("output_modalities", "text")
+                    && fields.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "input_modalities" | "output_modalities" | "translation" | "audio"
+                        )
+                    })
+                    && session["audio"]
+                        .as_object()
+                        .is_some_and(|a| a.len() == 1 && a.contains_key("input"))
+            }
+            "qwen3.5-livetranslate-flash-realtime" => {
+                only("modalities", "text")
+                    && fields.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "modalities"
+                                | "sample_rate"
+                                | "input_audio_format"
+                                | "turn_detection"
+                                | "translation"
+                                | "input_audio_transcription"
+                        )
+                    })
+            }
+            _ => false,
+        }
+    }
     fn accept(&mut self, msg: &Message) -> bool {
         if self.finished {
             return false;
@@ -138,7 +178,9 @@ impl Task {
         };
         if self.live {
             match data["type"].as_str() {
-                Some("session.update") if !self.started => self.started = true,
+                Some("session.update") if !self.started && self.text_only(&data["session"]) => {
+                    self.started = true
+                }
                 Some("input_audio_buffer.append") if self.started => {
                     return data["audio"]
                         .as_str()
@@ -391,10 +433,39 @@ mod tests {
         assert!(t.accept(&Message::text(r#"{"header":{"action":"finish-task"}}"#)));
         assert!(!t.accept(&frame));
         let mut t = Task {
+            model: "qwen3.8-livetranslate-flash-realtime".into(),
             live: true,
             ..task()
         };
-        assert!(t.accept(&Message::text(r#"{"type":"session.update"}"#)));
+        let update = |config: Value| {
+            Message::text(json!({"type":"session.update","session":config}).to_string())
+        };
+        let mut config = json!({"input_modalities":["audio"],"output_modalities":["text"],"audio":{"input":{"format":{"type":"pcm","sample_rate":16000}}},"translation":{"language":"en"}});
+        assert!(!t.accept(&update(json!({}))));
+        for (key, value) in [
+            ("input_modalities", json!(["audio", "video"])),
+            ("output_modalities", json!(["text", "audio"])),
+            ("modalities", json!(["audio"])),
+            ("audio", json!({"output":{"voice":"default"}})),
+            ("enable_voice_clone", json!(true)),
+        ] {
+            let mut invalid = config.clone();
+            invalid[key] = value;
+            assert!(!t.accept(&update(invalid)));
+        }
+        assert!(t.accept(&update(config.take())));
+        let mut legacy = Task {
+            model: "qwen3.5-livetranslate-flash-realtime".into(),
+            live: true,
+            ..task()
+        };
+        assert!(!legacy.accept(&update(json!({"modalities":["text","audio"]}))));
+        assert!(!legacy.accept(&update(
+            json!({"modalities":["text"],"output_modalities":["audio"]})
+        )));
+        assert!(legacy.accept(&update(
+            json!({"modalities":["text"],"translation":{"language":"zh"}})
+        )));
         assert!(!t.accept(&frame));
         assert!(t.accept(&Message::text(
             r#"{"type":"input_audio_buffer.append","audio":"AAA="}"#

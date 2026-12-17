@@ -14,6 +14,16 @@ For the private dashboard, replace the argument with its exact HTTPS origin, suc
 
 The installer includes `otoji-live-relay` when the pinned source release contains it. It never starts the relay automatically. Older releases can still run the existing `otoji-connect` file client. No API keys are accepted in process arguments or endpoint URLs.
 
+## Use the caption panel
+
+1. Start the trusted relay for the dashboard origin. Enable the microphone with browser recognition or a connected local model.
+2. Open **实时字幕** in the footer. Select the workspace region and model. For a translation model, choose a target. LiveTranslate 3.5 also allows explicit source selection.
+3. Enter your workspace ID and temporary key. Read the cost and privacy notice, check the consent box, then click **开始字幕**. Changing settings requires fresh consent.
+4. Speak when the panel indicates it is connected. Original and translated text remain separate from notes, input delivery and voice commands. **复制定稿** copies only confirmed content.
+5. **停止并定稿** stops new audio and waits for terminal events. **关闭** cancels immediately and clears both text fields. There is no key or subtitle persistence.
+
+The dashboard forwards eligible 16 kHz Float32 frames after masking sensitive or paused speech. The panel accepts only new samples after the session becomes ready. It trims overlapping samples, rejects old buffered audio and converts to PCM16 before sending. There is no microphone request from the panel itself. A failed external session leaves local recognition available.
+
 ## Start one session
 
 Load `browser/qwen-live.js` as a script. Only call `open` in response to explicit consent for this session. Use fresh PCM captured after consent. Feed signed mono 16 kHz PCM16 frames at capture speed and keep local fallback available.
@@ -60,7 +70,7 @@ The browser allows 15 seconds to open, 30 seconds of input inactivity, 30 second
 ## Verification
 
 ```sh
-node --test tests/qwen-live.test.mjs
+node --test tests/qwen-live.test.mjs tests/live-panel.test.mjs
 cargo test --locked --offline --manifest-path connector/Cargo.toml
 ```
 
