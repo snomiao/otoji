@@ -141,32 +141,9 @@
     if(!weight)return
     return {ms:Math.exp((Math.log(1500)+logs)/(1+weight)),quality:accuracy/total,weight,successful}
   }
-  function fastest(rows){
-    const measured=rows.filter(r=>r.estimate?.successful>0)
-    if(!measured.length)return
-    const threshold=Math.max(.4,Math.max(...measured.map(r=>r.estimate.quality))-.15)
-    return measured.filter(r=>r.estimate.quality>=threshold)
-      .sort((a,b)=>a.estimate.ms-b.estimate.ms)[0]?.path.id
-  }
   // Native Metal and WebGPU compete for the same local GPU and memory.
   const deviceKey=(p,fallback)=>p.peerId || (p.device==='native'?'browser':p.device) || fallback
-  function sampleDevices(rows){
-    const groups=new Map()
-    for(const row of rows){
-      const key=deviceKey(row.path,row.path.mode)
-      if(!groups.has(key))groups.set(key,[])
-      groups.get(key).push(row)
-    }
-    return Array.from(groups.values(),group=>{
-      // Random exploration with preference for missing or stale observations.
-      const unknown=group.filter(r=>!r.estimate)
-      if(unknown.length)return unknown[Math.floor(Math.random()*unknown.length)].path
-      const weights=group.map(r=>1/(.2+r.estimate.weight))
-      let n=Math.random()*weights.reduce((a,b)=>a+b,0)
-      return (group.find((_,i)=>(n-=weights[i])<0)||group[0]).path
-    })
-  }
-  function mount({root,signal,idle,adopt,canProbe=()=>true,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
+  function mount({root,signal,idle,chainContext,applyChain,canProbe=()=>true,current,paths,choose,benchmark,liveTrack=()=>null,canBenchmark=()=>true,environment=()=>({}),onEnvironment}) {
     const rates=new Map(), samples=new Map(), pending=new Map(), trials=new Map(), failures=new Set()
     let armed, message='', closed=false, run, finishCapture, consentKey='', lastMic='', lastNoise
     // The route may contain a private endpoint. Keep only a digest and numeric metrics.
@@ -216,6 +193,7 @@
     function usage(mode,audioMs,elapsedMs){
       const route=paths().find(p=>p.mode===mode)
       if(route)recordRate(route.id,audioMs,elapsedMs,'usage')
+      if(audioMs>=800 && elapsedMs>0)optimizer?.sample('rate',audioMs/elapsedMs)
     }
     // Incremental timing per utterance: speech start to first nonempty draft,
     // median time between changed drafts, speech end to final and decode
@@ -302,6 +280,7 @@
       close.onclick=()=>panel.close()
       toggle.setAttribute('aria-haspopup','dialog')
       panel.onclose=()=>{
+        optimizer?.close()
         stopPreview()
         demoConsent.checked=false
         run?.abort()
@@ -316,7 +295,7 @@
     const note = add(panel,'p')
     note.setAttribute('role','status')
     const setting='otoji.smartASR.v1'
-    let smart, info, timer, probe, status='', snapshot='', tickBusy=false
+    let smart, info, optimizer
     const observations=new Map()
     const enabledSmart=()=>!!smart?.checked
     const statsKey=path=>setting+'.score2.'+(path.browser?'browser.':'host.')+path.mode
@@ -334,35 +313,9 @@
       }
       return observations.get(path.id)
     }
-    const observe=(path,elapsed,quality,duration)=>{
-      // Standardize to four seconds. Persist no audio, transcripts, device IDs or API URLs.
-      const history=historyFor(path)
-      history.push({...env(),at:Date.now(),ms:elapsed*4/Math.max(.5,duration),quality})
-      if(history.length>32)history.shift()
-      if(path.mode!=='byok'){
-        try{localStorage.setItem(statsKey(path),JSON.stringify(history.map(({at,ms,quality,workload})=>({at,ms,quality,workload}))))}catch{}
-      }
-    }
-    function estimates(list){
-      const context=env()
-      const rows=list.map(path=>({path,estimate:posterior(historyFor(path).filter(v=>fresh(v,context))),
-        actual:live(samples,path.id,context)}))
-      // A user-visible write includes segmentation and polishing, while a probe
-      // includes model preparation. Only mix the two when all contenders have writes.
-      const measured=rows.filter(r=>r.estimate)
-      if(measured.length && measured.every(r=>r.actual.length>=2)){
-        for(const row of measured){
-          const weight=Math.min(.85,row.actual.length/(row.actual.length+2))
-          row.estimate.ms=weight*median(row.actual.map(v=>v.delay))+(1-weight)*row.estimate.ms
-        }
-      }
-      return rows
-    }
     function recommend(ids){
-      if(!enabledSmart())return
-      const list=eligible().filter(p=>ids.includes(p.id))
-      if(list.length<2)return
-      return fastest(estimates(list))
+      const mode=optimizer?.pick()?.mode
+      if(mode)return eligible().find(p=>p.mode===mode&&ids.includes(p.id))?.id
     }
     // Passive measurements remain useful with smart probing disabled. Reading
     // a profile never schedules a benchmark or changes the selected path.
@@ -386,85 +339,7 @@
       const quality=middle(tests.map(t=>t.quality)) ?? estimate?.quality
       return {rate,delay,quality,failed:failures.has(id)}
     }
-    function interrupt(){
-      if(probe && !probe.signal.aborted)probe.abort()
-    }
-    function schedule(delay){
-      clearTimeout(timer)
-      if(!closed && enabledSmart())timer=setTimeout(tick,delay)
-    }
-    async function tick(){
-      if(closed || !enabledSmart() || tickBusy)return
-      tickBusy=true
-      let attempted=false
-      async function round(){
-        if(closed || !enabledSmart() || run || preview || !canBenchmark() || !idle())return
-        const list=eligible()
-        if(matrix().length<2 || !list.length)return
-        const ids=list.map(p=>p.id).join('\n')
-        const valid=()=>!closed && enabledSmart() && !run && !preview && canBenchmark() && idle() &&
-          eligible().map(p=>p.id).join('\n')===ids
-        const controller=probe=new AbortController()
-        const signal=controller.signal
-        let sample
-        try{
-          const targets=sampleDevices(estimates(list.filter(p=>canProbe(p))))
-          if(!targets.length)return
-          const index=Math.floor(Math.random()*window.otojiDemoCommonCount)
-          ;[sample]=await window.otojiDemoAudio(String(index))
-          if(!valid() || signal.aborted)return
-          attempted=true
-          status='抽测中 · '+targets.map(p=>p.label).join('、')
-          refresh()
-          let ok=0
-          await Promise.allSettled(targets.map(async path=>{
-            const pcm=sample.pcm.slice()
-            let worker
-            try{
-              if(!valid() || signal.aborted || !canProbe(path))return
-              const result=await benchmark(path,pcm,signal,adopt && path.browser ? candidate=>{
-                if(signal.aborted)return false
-                worker=candidate
-                return true
-              }:undefined)
-              if(!valid() || signal.aborted)return
-              if(typeof result?.text!=='string' || !Number.isFinite(result.elapsedMs))throw Error()
-              const quality=benchmarkQuality(result.text,sample)
-              observe(path,result.elapsedMs,quality,sample.pcm.length/16000)
-              recordRate(path.id,sample.pcm.length/16,result.elapsedMs,'probe')
-              ok++
-              if(worker && quality>=.6 && valid()){
-                const rows=estimates(list)
-                const active=rows.find(r=>r.path.id===current()?.id)
-                const next=rows.find(r=>r.path.id===path.id)
-                if(active?.path.browser && active.estimate?.weight>=1 && next.estimate?.weight>=1 &&
-                  next.estimate.ms<active.estimate.ms*.85 && fastest(rows)===path.id &&
-                  adopt(path,worker))worker=undefined
-              }
-            }catch{
-              if(!signal.aborted && valid())observe(path,30000,0,4)
-            }finally{worker?.terminate();if(pcm.byteLength)pcm.fill(0)}
-          }))
-          status=signal.aborted?'抽测已让位给听写或手动测试':'上轮 '+sample.label+' · '+ok+'/'+targets.length+' 成功'
-        }finally{
-          sample?.pcm.fill(0)
-          if(probe===controller)probe=undefined
-        }
-      }
-      try{
-        if(navigator.locks?.request)
-          await navigator.locks.request('otoji-asr-probe',{ifAvailable:true},lock=>lock&&round())
-        else await round()
-      }catch{status='暂时无法抽测，稍后重试'}
-      finally{
-        tickBusy=false
-        if(!closed){
-          const warming=attempted && estimates(eligible().filter(p=>canProbe(p))).some(row=>!row.estimate)
-          schedule(attempted&&!warming?180000+Math.random()*180000:30000)
-          refresh()
-        }
-      }
-    }
+    function interrupt(){optimizer?.interrupt()}
     if(modal && idle){
       const box=add(panel,'section')
       box.className='smart-routing'
@@ -476,30 +351,26 @@
       add(label,'strong','智能路由')
       info=add(box,'span')
       info.setAttribute('role','note')
-      add(box,'small','首次每 30 秒补测，随后空闲时每 3–6 分钟随机抽测已选模型，每台设备一次。仅用内置真人中英样音，可能下载模型并调用已授权的远端或计费 API。结合实测写入延迟和准确率。浏览器模型空闲时切换，跨设备下次开麦生效。')
+      add(box,'small','连续 3 次低置信度、低于 0.95× 或延迟超过 2 秒，才在空闲时本机优化。正常使用不换模型。未录样音时用内置中文。')
+      add(box,'small','自动检测时比较 Silero、WebRTC 和自适应音量。唤醒口令需单独录制。按准确率、平均耗时和倍速选链路。耗时含断句等待估算，不含投送。')
       try{smart.checked=localStorage.getItem(setting)==='on'}catch{}
       smart.onchange=event=>{
         if(!event.isTrusted)return
         try{localStorage.setItem(setting,smart.checked?'on':'off')}catch{}
-        interrupt()
-        schedule(5000)
-        refresh()
+        optimizer?.toggle()
       }
-      function changedNetwork(){
-        interrupt()
-        for(const p of paths().filter(remote)){
-          observations.delete(p.id)
-          samples.delete(p.id)
-          trials.delete(p.id)
-          try{localStorage.removeItem(statsKey(p))}catch{}
-        }
-        status='网络已变化，等待重新抽测'
-        schedule(12000)
-        refresh()
+      if(chainContext && window.otojiMountOptimizer){
+        optimizer=window.otojiMountOptimizer({box,signal,enabled:enabledSmart,eligible,env,current,benchmark,quality:benchmarkQuality,
+          idle,canBenchmark,canProbe,remote,context:chainContext,apply:applyChain,refresh,
+          record:async(signal,onReady)=>{
+            const result=await capture(signal,onReady,liveTrack())
+            if(result){
+              lastMic=result.mic;lastNoise=result.noise
+              onEnvironment?.({mic:lastMic,noise:lastNoise})
+            }
+            return result?.pcm
+          }})
       }
-      window.addEventListener('online',changedNetwork,{signal})
-      navigator.connection?.addEventListener?.('change',changedNetwork,{signal})
-      schedule(12000)
     }
     let source, prompt, hint, report, consent, destinations, start, finish, cancel
     const clips=window.otojiDemoClips || []
@@ -562,6 +433,7 @@
       const row=add(panel,'section')
       row.className='sample-row'
       source=add(row,'select')
+      source.id='demo-audio-choice'
       source.setAttribute('aria-label','选择样音')
       for(const [key,label] of Object.entries(bundles))
         add(source,'option',label+' · '+sizes[key]+' 段').value=key
@@ -711,7 +583,7 @@
       refresh()
     }
     async function testAll(demo=false) {
-      if (closed || run || !canBenchmark()) return
+      if (closed || run || optimizer?.busy() || !canBenchmark()) return
       const available=eligible()
       const approved=key(available)
       const authorized=demo ? demoConsent.checked && demoKey===approved : consent.checked && consentKey===approved
@@ -840,6 +712,8 @@
     }
     function refresh() {
       if (closed) return
+      optimizer?.sync(!!run||!!preview)
+      const optimizing=!!optimizer?.busy()
       toggle.disabled=!!run
       const active=current(), context=env(), list=matrix()
       if(benchmark)for(const path of paths())restoreResults(path.id)
@@ -849,8 +723,8 @@
         if (key(available)!==consentKey) consent.checked=false
         consent.disabled=!!run
         consent.hidden=destinations.hidden=!remotePaths.length
-        source.disabled=play.disabled=!!run
-        testDemo.disabled=!canBenchmark() || !available.length || !!run
+        source.disabled=play.disabled=!!run||optimizing
+        testDemo.disabled=optimizing||!canBenchmark() || !available.length || !!run
         if(key(available)!==demoKey)demoConsent.checked=false
         demoConsent.disabled=!!run
         demoConsent.hidden=demoDest.hidden=!remotePaths.length
@@ -860,7 +734,7 @@
         destinations.textContent='同意将这次录音发给 '+hosts+'。服务商可能留存录音并收费。'+optional
         demoDest.textContent='同意将所选样音（'+(sizes[source.value]||1)+' 段）发给 '+hosts+'，可能收费。'+optional
         start.hidden=!!run
-        start.disabled=!canBenchmark() || !available.length
+        start.disabled=optimizing||!canBenchmark() || !available.length
         finish.hidden=!finishCapture
         cancel.hidden=!run
       }
@@ -873,11 +747,7 @@
       const winner=enabledSmart()?route:(benchmark?best(ids):undefined)
       const provisional=benchmark && !winner && !enabledSmart()?best(ids,true):undefined
       if(smart){
-        const state=JSON.stringify(ids)
-        if(snapshot!==state){if(snapshot && enabledSmart())schedule(12000);snapshot=state;interrupt();status=''}
-        const selected=list.find(p=>p.id===route)
-        info.textContent=!enabledSmart()?'已关闭':list.length<2?'请勾选至少两个模型':
-          [selected?(active?.id===selected.id?'当前最优 ':'优先 ')+selected.label:'等待空闲抽测',status].filter(Boolean).join(' · ')
+        info.textContent=!enabledSmart()?'已关闭':route?'已优化':'按需优化'
       }
       for (const path of list) {
         const tr=add(body,'tr')
@@ -979,6 +849,7 @@
       const output = Math.max(row.write,row.finish || 0)
       const delay = output - row.end, total = output - row.start
       if (delay < 0 || delay > TTL) return
+      optimizer?.sample('delay',delay)
       const values = samples.get(row.id) || []
       values.push({...env(),at:Date.now(),delay,total})
       failures.delete(row.id)
@@ -1004,6 +875,7 @@
       if (!data?.clear) record(data?.target,'write')
     }
     function log(msg) {
+      optimizer?.log(msg)
       if (!msg || ['edited','cancelled','no-target','paused','sensitive'].includes(msg.reason)) return
       const now = Date.now()
       const {speechStart:start,speechEnd:end,recognizedAt:recognized,finalized} = msg
@@ -1030,6 +902,7 @@
       complete(row)
     }
     function stop() {
+      optimizer?.stop()
       if(recordingRun)run?.abort()
       pending.clear()
       armed = undefined
@@ -1038,7 +911,6 @@
     }
     function dispose() {
       closed = true
-      if(timer)clearTimeout(timer)
       interrupt()
       stopPreview()
       run?.abort()
@@ -1053,7 +925,7 @@
     if (signal?.aborted) dispose()
     else signal?.addEventListener('abort',dispose,{once:true})
     refresh()
-    return {log,speed,usage,streaming,streamProfile,profile,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
+    return {log,speed,usage,streaming,streamProfile,profile,recommend,interrupt,busy:()=>!!run||!!optimizer?.running(),optimized:()=>optimizer?.pick(),polished:target=>record(target,'finish'),best,refresh,stop}
   }
   window.TabDictationLatency = {mount,benchmarkQuality,accuracy}
 })()

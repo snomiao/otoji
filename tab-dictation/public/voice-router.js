@@ -243,7 +243,7 @@
       return {...msg,sentences:parts,text,delivered:msg.reason==='written'?text:'',
         voiceFlags:flags,voiceOriginal:original,voiceLength:length}
     }
-    return {enabled,ptt,badge,consume,route,paused:()=>!!privateState,
+    return {enabled,ptt,badge,consume,route,settings:()=>structuredClone(config),paused:()=>!!privateState,
       stop(){active=pointer=pressed=false;heldUntil=0;remote.clear();seen.clear();detector.stop();router.reset()}}
   }
   window.OtojiVoiceRouter={mount}

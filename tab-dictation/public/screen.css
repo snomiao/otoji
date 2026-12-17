@@ -672,6 +672,13 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #asr-benchmark .smart-routing {padding:8px 10px;background:#edf6f0;border-radius:9px}
 #asr-benchmark .smart-routing strong {display:inline;padding:0 8px 0 4px}
 #asr-benchmark .smart-routing small {display:block}
+#asr-benchmark .smart-routing :is(summary,p) {overflow-wrap:anywhere}
+#asr-benchmark .smart-routing summary {cursor:pointer;padding:4px 0}
+#asr-benchmark .smart-routing details {border-top:1px solid #d0dfd7;margin-top:5px}
+#asr-benchmark .smart-routing input[type=text] {flex:1 1 190px;min-width:0;padding:7px;border:1px solid #bcd4ca;border-radius:7px}
+#asr-benchmark .smart-routing .sample-row label {flex:1 1 160px}
+#asr-benchmark #smart-optimize:enabled {background:#18654d;color:white}
+#asr-benchmark .smart-routing [hidden] {display:none}
 #asr-benchmark > strong {display:block;padding:12px;background:#edf6f0;border-radius:8px;margin:10px 0}
 #asr-benchmark label {line-height:1.6;overflow-wrap:anywhere}
 #asr-benchmark input {accent-color:#18614c;vertical-align:middle}

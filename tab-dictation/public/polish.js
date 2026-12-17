@@ -43,7 +43,7 @@
 
   // Untrusted providers may return arbitrary content. Limit decoded bytes
   // before parsing, and only consider a completed plain-text assistant reply.
-  async function chatResult(response) {
+  async function boundedJSON(response) {
     const reader = response.body.getReader()
     const bytes = new Uint8Array(65536)
     let length = 0
@@ -57,11 +57,31 @@
       bytes.set(value,length)
       length += value.byteLength
     }
-    const data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,length)))
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,length)))
+  }
+
+  async function chatResult(response) {
+    const data = await boundedJSON(response)
     const choice = data?.choices?.[0], message = choice?.message
     if (data?.error || choice?.finish_reason !== 'stop' || message?.role !== 'assistant' ||
         message.refusal || message.tool_calls || message.function_call) throw new Error('Invalid completion')
     return {text:message.content}
+  }
+
+  function post(endpoint, token, body, signal, affinity) {
+    return fetch(endpoint, {
+      method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
+      mode:'cors', cache:'no-store', signal,
+      headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token,
+        ...(affinity && {'X-Session-Affinity':affinity})},
+      body
+    })
+  }
+
+  function validEdit(edit,text,token) {
+    return safe(edit,Math.min(768,Array.from(text).length * 2 + 32)) &&
+      !/<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(edit) &&
+      !(token && edit.includes(token))
   }
 
   function publicTerms(value) {
@@ -217,13 +237,8 @@
             return
           }
         } else {
-          const response = await fetch(endpoint, {
-            method:'POST', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error',
-            mode:'cors', cache:'no-store', signal:controller.signal,
-            headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token,
-              ...(!byok && {'X-Session-Affinity':page.affinity})},
-            body:byok ? chatBody(model,job.trace.request) : body
-          })
+          const response = await post(endpoint,token,byok ? chatBody(model,job.trace.request) : body,
+            controller.signal,!byok && page.affinity)
           if (!open || controller.signal.aborted) return
           job.trace.status = response.status
           if (!response.ok) {
@@ -236,9 +251,7 @@
         }
         if (!open || controller.signal.aborted) return
         const edit = result?.text
-        if (!safe(edit,Math.min(768,Array.from(text).length * 2 + 32)) ||
-            /<\s*\/?\s*(?:think(?:ing)?|reasoning|analysis)\b/i.test(edit) ||
-            (token && edit.includes(token))) throw new Error('Unexpected suggestion')
+        if (!validEdit(edit,text,token)) throw new Error('Unexpected suggestion')
         if (offline && typeof result.model === 'string' && /^[\p{L}\p{N}._:/ +()-]{1,96}$/u.test(result.model))
           job.trace.provider = model==='browser' ? '浏览器 · Gemini Nano' : '本机 · ' + result.model
         const cacheInfo = offline || byok ? '' : recordUsage(page,plan,history.length,result.usage)
@@ -322,7 +335,7 @@
     return {update,close,running:()=>[...pages.values()].some(page=>page.pending>0)}
   }
 
-  function mount({root,send,state,onPolish,onOutput,localRequest,localModels,onTranslation,delivery=false}) {
+  function mount({root,send,state,onPolish,onOutput,localRequest,localModels,allowedModels,onTranslation,delivery=false}) {
     const available = typeof localRequest === 'function' && document.documentElement?.dataset?.browser !== 'true'
     const lifetime = new AbortController()
     const slots = new Map()
@@ -350,6 +363,13 @@
     const ranges = {auto:'同源历史与提示词', sentence:'仅当前句', page:'本页历史与提示词'}
     let scope = Object.hasOwn(ranges,state.range) ? state.range : state.includeContext === false ? 'sentence' : 'auto'
     let selected = 'auto', installed = new Map(), inventory = ''
+    let preferred
+    const trials = new Set()
+    function resetTrials() {
+      preferred = undefined
+      for (const controller of trials) controller.abort()
+      trials.clear()
+    }
     // Persist only this origin's local model preference. The inventory check below
     // binds saved Qwen names to the current host. Never restore an API provider,
     // its credentials, authorization or write-back permissions.
@@ -475,6 +495,8 @@
         }
       }).catch(()=>{})
       model.addEventListener('change',() => {
+        // The visible value can stay "auto" while the checked subset changes.
+        resetTrials()
         const value = model.value
         if (value === selected || !['auto','api','byok'].includes(value) && !installed.has(value) && !(value==='browser' && browserReady)) {
           model.value = selected
@@ -568,6 +590,7 @@
     notice.setAttribute('role','status')
     let provider, popup, agent, endpoint, token, requestedModel, reportedModel, ready = false
     const clearPending = () => {
+      resetTrials()
       agent?.close()
       agent = null
       reportedModel = undefined
@@ -732,10 +755,80 @@
       return window.OtojiBrowserPolish.request(body,signal)
     }
 
+    function allowed(id) {
+      if (!installed.has(id)) return false
+      if (selected !== 'auto') return selected === id
+      const choices = allowedModels?.()
+      return choices == null || (Array.isArray(choices) && choices.includes(id))
+    }
+
+    function trialPaths() {
+      if (!agent || starting || lifetime.signal.aborted) return []
+      if (!offline) return provider && token
+        ? [{id:provider.id,label:new URL(endpoint).host+' · '+provider.model,remote:true}] : []
+      if (inBrowser()) return browserReady
+        ? [{id:'browser',label:'浏览器 · Gemini Nano',remote:false}] : []
+      const host = globalThis.location?.hostname || ''
+      const remote = !/^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/.test(host)
+      return [...installed.keys()].filter(allowed).map(id=>({id,label:(host || 'Ollama')+' · '+id,remote}))
+    }
+
+    // These requests never enter conversations(), the log, or the delivery
+    // pipeline. The caller must obtain consent for the trial sample itself.
+    async function trial(id,text,signal) {
+      signal?.throwIfAborted()
+      if (!trialPaths().some(path=>path.id===id) || !safe(text,512) || (token && text.includes(token)))
+        throw Error('Invalid polish trial')
+      const request = {text,context:[],history:[]}
+      const controller = new AbortController()
+      const cancel = () => controller.abort()
+      trials.add(controller)
+      signal?.addEventListener('abort',cancel,{once:true})
+      const timer = setTimeout(cancel,offline ? 120000 : 20000)
+      const run = async () => {
+        if (offline) {
+          const sendTrial = id==='browser' ? requestBrowser : localRequest
+          return sendTrial({...request,model:id,includeContext:false},controller.signal)
+        }
+        const body = id==='byok' ? chatBody(requestedModel,request) : JSON.stringify(request)
+        const response = await post(endpoint,token,body,controller.signal)
+        if (!response.ok) throw Error()
+        controller.signal.throwIfAborted()
+        return id==='byok' ? chatResult(response) : boundedJSON(response)
+      }
+      try {
+        const cancelled = new Promise((_,reject)=>controller.signal.addEventListener(
+          'abort',()=>reject(controller.signal.reason),{once:true}))
+        const result = await Promise.race([run(),cancelled])
+        controller.signal.throwIfAborted()
+        if (!trialPaths().some(path=>path.id===id) || result?.error || !validEdit(result?.text,text,token))
+          throw Error()
+        return result.text
+      } catch {
+        controller.signal.throwIfAborted()
+        throw Error('Polish trial failed')
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort',cancel)
+        trials.delete(controller)
+      }
+    }
+
+    function preferTrial(id) {
+      if (id == null) { preferred=undefined; return true }
+      if (!offline || !agent || selected!=='auto' || trials.size || agent.running() || !allowed(id)) return false
+      preferred=id
+      return true
+    }
+
+    function localModel() {
+      return selected==='auto' && preferred && allowed(preferred) ? preferred : selected
+    }
+
     const createAgent = () => offline
       ? conversations('', '', report, delivery?onPolish:undefined, inBrowser()
           ? requestBrowser
-          : localRequest,{model:selected,scope,onOutput,delivery})
+          : (body,signal)=>localRequest({...body,model:localModel()},signal),{model:selected,scope,onOutput,delivery})
       : byok() ? conversations(endpoint, token, report, delivery?onPolish:undefined, undefined,{scope,model:requestedModel,byok:true,onOutput,delivery})
         : conversations(endpoint, token, report, onPolish, undefined,{scope,onOutput,delivery})
 
@@ -888,6 +981,7 @@
     reflect()
 
     return {
+      trialPaths,trial,preferTrial,
       receipt(key,index,message) {
         const trace = entries.get(key)?.get(index)?.trace
         if (!trace) return
@@ -909,8 +1003,9 @@
         if(agent.running()){
           if(!offline)return {id:provider.id,state:'running',label:'API · '+provider.model}
           if(inBrowser())return {id:'browser',state:'running',label:'浏览器 · Gemini Nano'}
-          if(selected==='auto')return {id:'auto',state:'running',label:'Qwen · 自动选择'}
-          return {id:selected,state:'running',label:selected}
+          const id=localModel()
+          if(id==='auto')return {id:'auto',state:'running',label:'Qwen · 自动选择'}
+          return {id,state:'running',label:id}
         }
         // Ollama's auto choice is only known when a successful result arrives.
         return offline && selected==='auto' && reportedModel ?
@@ -918,7 +1013,7 @@
       },
       activeModel() {
         if (!agent) return null
-        return offline ? selected : byok() ? 'byok:' + requestedModel : 'api'
+        return offline ? localModel() : byok() ? 'byok:' + requestedModel : 'api'
       },
       isLocal() { return offline },
       suggestionsOnly() { return !delivery && (offline || (!!agent && byok())) },

@@ -1355,7 +1355,7 @@
     }
     const translation=window.OtojiTranslation?.mount(ui.signal,history)
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
-      root:$('polish-settings'),
+      root:$('polish-settings'),allowedModels:()=>locations?.allowed?.('polish'),
       localModels:inBrowser ? undefined : async ()=>{
         const response=await fetch(asset('local-models'),{signal:ui.signal,cache:'no-store',headers:{'X-TD-Dashboard':'1'}})
         if (!response.ok) return []
@@ -2200,7 +2200,7 @@
         else if(qwen && navigator.deviceMemory>0 && navigator.deviceMemory<=4)
           unavailableReason='浏览器报告设备内存不超过 4 GiB，已跳过 Qwen 测试。'
       }
-      return {id,label,mode,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe:!unavailableReason,unavailableReason,browser,remote:!browser}
+      return {id,label,mode,trialEndpoint:provider?.endpoint,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe:!unavailableReason,unavailableReason,browser,remote:!browser}
     }
     const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...Object.keys(metalNames).filter(id=>locations?.nativeKnown?.has(id)),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
@@ -2243,21 +2243,41 @@
     if ($('latency') && window.TabDictationLatency) {
       latency=window.TabDictationLatency.mount({root:$('latency'),signal:ui.signal,current:currentPath,paths,choose,
         idle:()=>!review?.busy() && spare(),
-        adopt:(path,worker)=>{
+        chainContext:()=>{
+          const settings={...sleepUI?.get(),sleepGate,endpointMs:history.endpointMs,smartTurn:!!$('smart-turn')?.checked}
+          const rules=voiceRouter?.settings?.()
+          const polishes=polish?.trialPaths?.()||[]
+          return {settings,rules,polishes,
+            blocked:voiceRouter?.paused() || voiceRouter?.ptt?.()?'请先退出隐私暂停或按住说话模式。':
+              speaker?.checked?'声纹筛选正在启用，暂不支持整链路模拟。':
+              ($('polish-enabled')?.checked||polish?.activeModel?.())&&!polishes.length?'请先准备已选润稿模型。':
+              lowMemory?'内存不足，暂缓优化。':'',
+            pipeline:{
+              replay:(pcm,settings,signal)=>window.otojiWakeReplay({pcm,settings,signal,asset}),
+              polish:(id,text,signal)=>polish.trial(id,text,signal),
+              route:text=>{
+                if(!rules || rules.mode==='all')return text
+                const decision=window.OtojiVoiceRules.create({phonetic:window.otojiSoundsAlike}).decide(text,rules)
+                return decision.allow?decision.text:''
+              }
+            }
+          }
+        },
+        applyChain:(result,live)=>{
+          polish?.preferTrial?.(result?.model??null)
           const s=current
-          if(!s || autoPair() || s.gated || s.externalAudio || choice!=='auto' || s.actual===path.mode ||
-             !s.ws?.adopt?.(decoderMode(path.mode),worker))return false
-          s.choice=s.actual=path.mode
-          $('model').textContent=whisperNames[path.mode] || asrNames[decoderMode(path.mode)]
-          return true
+          if(!result||!live||!s||s.gated||s.externalAudio||s.noASR)return
+          if(choice==='auto'&&result.mode!=='byok'&&result.mode!==s.actual)
+            s.replaceModel?.(s.requested=result.mode)
+          if(sleepUI?.get()?.vad==='auto')s.gate?.reset()
         },
         canProbe:p=>!p.browser || !(lowMemory && (inBrowser || browserASR(current?.choice))) &&
           !(current && (inBrowser || browserASR(current.choice)) && decoderMode(p.mode)==='qwen'),
         environment,liveTrack:()=>current?.stream?.getAudioTracks()[0],canBenchmark:()=>!current?.registering,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
-        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal,offer)=>{
+        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal,offer,batch)=>{
           const item=paths().find(p=>p.id===candidate.id)
           if(current?.registering || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
-          return window.OtojiBenchmark.run(item,sample,signal,{
+          return (batch||window.OtojiBenchmark).run(item,sample,signal,{
             offer,inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
             api:item.mode==='byok'?locations.config('asr'):undefined
           })
@@ -2271,6 +2291,8 @@
     function resolveChoice() {
       if (locations?.apiOnly('asr')) return 'byok'
       if (choice!=='auto') return choice
+      const optimized=latency?.optimized?.()
+      if(optimized)return optimized.mode
       if(autoPair()){
         const quick=window.OtojiSecondPass?.planner?.().first(pairRows())
         if(quick)return quick.mode
@@ -2486,7 +2508,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.73', latestLoader = '1.4.4'
+    const latestClient = '1.19.74', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3040,7 +3062,11 @@
           let nextLevel=0
           sleepUI.setBrowser?.(canRelease)
           s.gate = sleepGate({
-            read:sleepUI.get, send:transmit, stop:fail,
+            read:()=>{
+              const cfg=sleepUI.get()
+              const best=latency?.optimized?.()
+              return cfg.vad==='auto' && best && best.mode===s.actual ? {...cfg,vad:best.vad}:cfg
+            }, send:transmit, stop:fail,
             activity:(stamp,loud)=>s.idleWatch?.sample(stamp,loud),
             native:!useBrowser, endpoint:()=>history.endpointMs,
             vad:{
@@ -3613,6 +3639,7 @@
                 connect(job.socket)
                 if(job.ready)s.ws.onmessage({data:JSON.stringify(job.ready)})
               }
+              if(adopted && sleepUI?.get()?.vad==='auto' && latency?.optimized?.())s.gate?.reset()
               $('model').textContent=metalNames[next]||whisperNames[next]||asrNames[decoderMode(s.actual)]||s.actual
               updatePicker()
               label.textContent=''
