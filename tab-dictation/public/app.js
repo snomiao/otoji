@@ -849,6 +849,21 @@
     const routing=()=>!!voiceRouter?.enabled()
     const classifyVoice=()=>wake?.checked||routing()
     window.OtojiVadCompare?.mount({signal:ui.signal,track:()=>current?.stream?.getAudioTracks()[0],asset})
+    window.otojiMountTurn?.({signal:ui.signal,create:()=>new Worker(asset('worker.js?mode=smart-turn'),{type:'module'})})
+    const streamBox=$('metal-stream')
+    try{if(streamBox)streamBox.checked=localStorage.getItem('otoji.metal.stream')==='on'}catch{}
+    streamBox?.addEventListener('change',()=>{
+      try{localStorage.setItem('otoji.metal.stream',streamBox.checked?'on':'off')}catch{}
+    },{signal:ui.signal})
+    const streamOptions=()=>({incremental:!!streamBox?.checked})
+    const live=window.otojiMountLive?.({signal:ui.signal,canStart:()=>{
+      const s=current
+      return !!(s?.ready && s.engine && s.key && !s.gated && !s.registering && !s.noASR &&
+        !s.micOff && !s.externalAudio && !s.catching && !s.replaying && !s.sleeping &&
+        !voiceRouter?.paused() && s.stream?.getAudioTracks().some(t=>t.enabled && t.readyState==='live'))
+    }})
+    let foregroundAt=Date.now()
+    window.addEventListener('focus',()=>{foregroundAt=Date.now()},{signal:ui.signal})
     const sleepUI = window.mountSleep?.(document, (settings,action)=>{
       if (action==='wake') current?.gate?.wake('button')
       else if (current?.externalAudio && settings.enabled && settings.mode==='wake')
@@ -2471,7 +2486,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.72', latestLoader = '1.4.4'
+    const latestClient = '1.19.73', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2692,6 +2707,7 @@
     }
     ui.signal.addEventListener('abort',clearMicHint,{once:true})
     function stop(reason = '', transfer = false) {
+      live?.stop()
       micRequest=null
       const s = current
       if (!s) return
@@ -3104,6 +3120,7 @@
           s.pauseCapture=()=>{
             if(!s.node || s.updating || (!count && !s.recognizing && !s.pendingDecode && !s.partialNote && !s.ws?.bufferedAmount && !s.ws?.running?.() &&
               !s.ws?.busy?.() && s.ws?.settled?.()!==false && !(Date.now()-s.lastSound<2500)))return false
+            live?.stop()
             s.micOff=true
             s.recordOnlyUntil=Date.now()
             s.source.disconnect()
@@ -3339,7 +3356,7 @@
               try {
                 prepared = s.choice==='byok'
                   ? await engine.prepareApi(locations.config('asr'),boot.signal)
-                  : await engine.prepare(progress, boot.signal, decoderMode(s.choice))
+                  : await engine.prepare(progress, boot.signal, decoderMode(s.choice),streamOptions())
               } catch (error) {
                 if (boot.signal.aborted || isMetal(s.choice) || !buffered || current!==s || offlineJR || navigator.onLine===false) throw error
                 progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
@@ -3448,7 +3465,7 @@
             notice('网络中断，正在切换至本机 '+name)
             let prepared
             try{
-              prepared=await runtime.prepare(()=>{},s.abort.signal,decoderMode(mode))
+              prepared=await runtime.prepare(()=>{},s.abort.signal,decoderMode(mode),streamOptions())
             }catch{continue}
             if(current!==s){prepared.close();return false}
             s.gate?.dispose()
@@ -3608,7 +3625,7 @@
               if(job!==warm)return
               return runtime.prepare(detail=>{
                 if(job===warm)label.textContent=detail+' · 原模型继续识别'
-              },job.abort.signal,decoderMode(next))
+              },job.abort.signal,decoderMode(next),streamOptions())
             }).then(prepared=>{
               if(job!==warm)return prepared?.close()
               job.prepared=prepared
@@ -3632,7 +3649,12 @@
         function connect(preloaded) {
           s.waitingSince=null
           if(!s.gated && (!useBrowser || s.choice==='byok') && navigator.onLine===false)return reconnect('网络离线，正在寻找本机模型')
-          const ws = s.ws = preloaded || (useBrowser ? s.engine.connect({speaker:s.worker,relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint))
+          const ws = s.ws = preloaded || (useBrowser ? s.engine.connect({speaker:s.worker,caption:(pcm,left,orphan)=>{
+            // Unassigned notebook audio is eligible only while the consenting
+            // mic page itself has remained foreground since capture.
+            if(current===s && (!orphan || (!document.hidden && document.hasFocus() && left>=foregroundAt*16)))
+              live?.feed(pcm,left)
+          },relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint))
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
           ws.onclose = ws.onerror = () => reconnect(useBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
@@ -3640,6 +3662,7 @@
             if (s !== current || s.ws!==ws || s.switching) return
             s.waitingSince=null
             let msg = JSON.parse(e.data)
+            if(useBrowser && msg.type==='stream-metrics')return latency?.streaming?.(s.actual,msg)
             if(useBrowser && msg.type==='local-speed')return latency?.usage?.(s.actual,msg.audioMs,msg.elapsedMs)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()

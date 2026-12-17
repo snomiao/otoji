@@ -18,3 +18,7 @@ import './public/voice-router.js'
 import './public/vad-compare.js'
 
 import './public/chain-ui.js'
+import {mountTurn} from './public/smart-turn.js'
+import './browser/qwen-live.js'
+import './public/live-panel.js'
+window.otojiMountTurn=mountTurn
