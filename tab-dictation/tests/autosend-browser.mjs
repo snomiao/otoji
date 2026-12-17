@@ -121,7 +121,8 @@ try {
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
       {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,holdPolish:!!f.hold,level:f.level??4,autoSend:!!f.mode&&!f.phrase,
-        voicePTT:f.ptt,voiceRoute:f.route,voiceRouting:!!f.route})}))
+        wakePhase:f.phase,sleeping:['light','deep','word'].includes(f.phase),voicePTT:f.ptt,voiceRoute:f.route,voiceRouting:!!f.route})}))
+    f.phaseChange=phase=>{f.phase=phase;advertise()}
     f.holds=[]
     hub.addEventListener('tab-dictation:route-ptt',e=>f.holds.push(JSON.parse(e.detail)))
     f.routed=()=>{
@@ -312,6 +313,10 @@ try {
   await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('Unassigned sample'))
   assert.equal(await field.inputValue(),'')
   await copyCaption('Unassigned sample')
+  for(const [phase,label] of [['light','浅眠'],['deep','深眠'],['loading','正在唤醒'],['word','等待唤醒口令'],['disabled','唤醒规则已关闭'],['on','清醒']]){
+    await page.evaluate(v=>window.fixture.phaseChange(v),phase)
+    await wait(s=>window.fixture.rootFor('#td-wake-state')?.querySelector('#td-wake-state').getAttribute('aria-label')===s,label)
+  }
   assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.stored).includes('Unassigned sample')),false)
   const onset=await page.evaluate(()=>{
     const at=Date.now()

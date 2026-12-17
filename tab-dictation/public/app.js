@@ -2177,6 +2177,7 @@
           sendPhrase:phrase?.checked ? sendPhrase : '',
           phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
+          wakePhase:sleepUI?.get()?.enabled===false?'disabled':current?.wakePhase,
           sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:routeReady && !voiceRouter?.paused() && !current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, filterVoice:$('notes-auto')?.checked!==false, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
           wake:!!(key && classifyVoice()), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
@@ -2518,7 +2519,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.77', latestLoader = '1.4.4'
+    const latestClient = '1.19.78', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3139,6 +3140,7 @@
             show:phase=>current===s && !s.micOff && sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
               deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase],phase),
             notify:(phase,armed,tone)=>{
+              s.wakePhase=phase
               s.sleeping=['light','deep','word'].includes(phase)
               if (s.armed && !armed) s.ignoreThrough=Date.now()
               s.armed=armed
@@ -3676,6 +3678,7 @@
                 s.ready=s.catching=s.recognizing=false
                 s.gate?.dispose()
                 s.gate=null
+                s.wakePhase=undefined
                 s.sleeping=false
                 useBrowser=local
                 s.bufferEngine=local?'browser':'server'

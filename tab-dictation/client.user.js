@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.77
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-17 · 指名投送支持拼音近音匹配。
+// @version      1.19.78
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-17 · 徽标实时显示唤醒状态。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -570,7 +570,7 @@
   }
   GM_addValueChangeListener(STATE, (_name, _old, next) => {
     state(next)
-    debug?.showSleep(!!next?.sleeping)
+    debug?.showSleep(next)
   })
 
   // Only hubs in this userscript's storage partition can negotiate a handoff.
@@ -697,7 +697,8 @@
         GM_setValue(TITLE, null)
         GM_setValue(EXCLUDED, null)
       }
-      const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping, echo: status.echo, context: status.context,
+      const next = {key: status.key, at: status.at, browserSession:status.browserSession===true, sleeping:!!status.sleeping,
+        wakePhase:['on','light','deep','word','loading','disabled'].includes(status.wakePhase)?status.wakePhase:'', echo: status.echo, context: status.context,
         voiceRouting:status.voiceRouting===true,voiceRoute:typeof status.voiceRoute==='string'?status.voiceRoute.slice(0,60):'',
         voicePTT:['F8','F9','Space','KeyV'].includes(status.voicePTT)?status.voicePTT:'',
         holdPolish:status.holdPolish===true, scope:status.scope, wordWeights:status.wordWeights, topK:status.topK, sendMode:status.sendMode, level:status.level, sendDelay:delayMs(status.sendDelay), sendPhrase:status.sendPhrase,
@@ -707,7 +708,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.77'
+      document.documentElement.dataset.tabDictationVersion = '1.19.78'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -2269,16 +2270,33 @@ SOFTWARE.
       arrow.textContent = pop.hidden ? '⌃' : '⌄'
       if (!pop.hidden && active) refreshDebug(active)
     })
-    const listening=tag.firstChild.data
+    const listening=tag.firstChild.data.replace(/^●\s*/,'')
     const caption=document.createElement('span')
     caption.style.cssText='display:inline-block;vertical-align:bottom;max-width:min(22em,calc(100vw - 122px));overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
-    tag.firstChild.replaceWith(caption)
+    const badgeLabel=tag.getAttribute('aria-label')
+    const phases={
+      on:['清醒','M7 12a5 5 0 1 1 10 0 5 5 0 1 1-10 0 M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2'],
+      light:['浅眠','M20 15A9 9 0 0 1 9 3a9.5 9.5 0 1 0 11 12Z'],
+      deep:['深眠','M17 17A9 9 0 0 1 7 6a8.5 8.5 0 1 0 10 11Z M14 3h7l-7 8h7'],
+      loading:['正在唤醒','M12 2a10 10 0 1 1-10 10'],
+      word:['等待唤醒口令','M4 10a8 8 0 1 1 14 5l-3 3a5 5 0 0 1-10 0 M8 10a4 4 0 1 1 7 3l-3 3'],
+      disabled:['唤醒规则已关闭','M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0 M6 6l12 12'],
+    }
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg')
+    icon.id='td-wake-state'
+    icon.setAttribute('role','img')
+    icon.setAttribute('viewBox','0 0 24 24')
+    icon.style.cssText='width:15px;height:15px;vertical-align:middle;margin-right:4px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round'
+    const hint=document.createElementNS(icon.namespaceURI,'title')
+    const mark=document.createElementNS(icon.namespaceURI,'path')
+    icon.append(hint,mark)
+    tag.firstChild.replaceWith(icon,caption)
     let sleeping=false
     function refreshCaption() {
       const route=GM_getValue(STATE,null)?.voiceRoute
       if(debug?.held && !sleeping && !route && !caption.dataset.routed)return
       let text=listening
-      if (sleeping) text=selectionOnly?'🌙 OTOJI':'🌙 休眠中'
+      if (sleeping) text=selectionOnly?'OTOJI':hint.textContent
       else if (!selectionOnly && wakeMode && active && !active.mode && !active.until &&
                !active.group.dead && !remoteNonce && samePage()) {
         const name=syncWake?.focusName?.(active.group.el,active.routeHint)
@@ -2293,11 +2311,24 @@ SOFTWARE.
         caption.title=text
       }
     }
-    function showSleep(asleep) {
-      sleeping=asleep
+    let spin
+    function showSleep(live) {
+      sleeping=!!live?.sleeping
+      const state=Object.hasOwn(phases,live?.wakePhase)?live.wakePhase:sleeping?'light':'on'
+      if(icon.dataset.state!==state){
+        const [label,d]=phases[state]
+        icon.dataset.state=state
+        hint.textContent=label
+        tag.setAttribute('aria-label',badgeLabel+' · '+label)
+        icon.setAttribute('aria-label',label)
+        mark.setAttribute('d',d)
+        spin?.cancel()
+        if(state==='loading' && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+          spin=icon.animate([{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:850,iterations:Infinity})
+      }
       refreshCaption()
     }
-    showSleep(!!GM_getValue(STATE,null)?.sleeping)
+    showSleep(GM_getValue(STATE,null))
     document.documentElement.appendChild(host)
     const stopPosition = installBadgePosition(host, tag, stack, menu, pop, updateMenu)
     debug = {selectionOnly, showSleep, refreshCaption, stopPosition, paste, status, stats, title, source, words, echo:echoInfo, pop, toast, toastBody, copy, lock, latency:latencyDisplay(root, output)}
