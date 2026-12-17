@@ -25,9 +25,10 @@ try {
   await p.locator('#asr-model-trigger').click()
   await p.locator('.asr-matrix input[value=browser-whisper-base]').waitFor({state:'attached'})
   assert.equal(await p.locator('.asr-matrix [data-place=browser] input').count(),5)
+  assert.equal(await p.locator('.asr-matrix [data-place=browser] input:checked').count(),5)
   for(const id of ['tiny','base','tiny-gpu']){
     const mode='browser-whisper-'+id
-    assert.equal(await p.locator('.asr-matrix input[value="'+mode+'"]').isChecked(),false)
+    assert.equal(await p.locator('.asr-matrix input[value="'+mode+'"]').isChecked(),id==='tiny')
     await p.locator('.asr-matrix button[value="'+mode+'"]').click()
     assert.equal(await p.locator('#asr-model').inputValue(),mode)
     await p.locator('#asr-model-trigger').click()

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         随页听写 · Tab Dictation
 // @namespace    http://127.0.0.1:17860/
-// @version      1.19.79
-// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-17 · 徽标实时显示唤醒状态。
+// @version      1.19.80
+// @description  正式版 · 可与开发版同时启用，开发版加载成功后本页正式版自动暂停。最近更新: 2026-12-17 · 修复听写页「试写一下」的普通听写。
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -708,7 +708,7 @@
       state(next)
     })
     const install = () => {
-      document.documentElement.dataset.tabDictationVersion = '1.19.79'
+      document.documentElement.dataset.tabDictationVersion = '1.19.80'
       if(privateRelay)document.documentElement.dataset.tabDictationBrowser='1'
       document.documentElement.dataset.tabDictationProtocol = '2'
       document.documentElement.dataset.tabDictationAuto = '1'
@@ -1800,7 +1800,10 @@ SOFTWARE.
     decisions=decisions.then(async()=>{
       const box=await seal(await keyFor(key),NORMAL,packet)
       if(key!==session || micOwner!==key || !ordinary || !wakeMode || !inputAllowed() || hot?.signal.aborted)return
-      GM_setValue(NORMAL,box)
+      // The mic page owns both ends of its own test interval. Some managers
+      // only notify other documents, so deliver it directly exactly once.
+      if(intervals.has(target) && local)applyDecision(key,packet)
+      else GM_setValue(NORMAL,box)
       if(!suppress && (GM_getValue(STATE,null)?.focusSend || sendMode==='cloud'))
         document.dispatchEvent(new CustomEvent('tab-dictation:ordinary-final',{detail:JSON.stringify(packet)}))
       setTimeout(()=>{if(GM_getValue(NORMAL,null)?.iv===box.iv)GM_deleteValue(NORMAL)},5000)
@@ -1810,8 +1813,12 @@ SOFTWARE.
     const key=session
     if(!box || !key || !ordinary || !wakeMode || !intervals.size)return
     decisions=decisions.then(async()=>{
-      const r=await openBox(await keyFor(key),NORMAL,box)
+      applyDecision(key,await openBox(await keyFor(key),NORMAL,box))
+    }).catch(()=>{})
+  })
+  function applyDecision(key,r){
       const slice=intervals.get(r.target)
+      if(local && slice?.group.el!==document.getElementById('test'))return
       if(!slice || slice.key!==key || key!==session || !wakeMode || !ordinary ||
          r.tab!==tabId || r.page!==pageId || slice.start!==r.start || slice.group.dead ||
          hot?.signal.aborted || !inputAllowed() || !GM_getValue(STATE,null)?.ordinary ||
@@ -1830,8 +1837,7 @@ SOFTWARE.
       slice.version=r.version
       if(slice.group.terminal)slice.finalVersion=slice.version
       render(slice.group)
-    }).catch(()=>{})
-  })
+  }
   const FLOAT='tab-dictation.floating.v1', VOICE=FLOAT+'.speech'
   let idleSince=0, pendingSpeech=null, published=0, received=0
   function floatingPage(){

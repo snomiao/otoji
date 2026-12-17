@@ -174,7 +174,7 @@
     const link=value=>stage==='speaker'&&Object.hasOwn(places,value)
     const cloud=value=>value==='byok'||value==='api'
     const defaults=()=>options().filter(o=>!o.disabled&&!cloud(o.value)&&!link(o.value)&&
-      (stage!=='asr'||!o.value.startsWith('browser-')) && (stage!=='polish'||o.value!=='browser')).map(o=>o.value)
+      (stage!=='polish'||o.value!=='browser')).map(o=>o.value)
     // The native select represents every multi-pick as "auto". Keep the subset
     // separately, with distinct local and server IDs and no cloud authorizations.
     const prefKey='otoji.matrix.v1.'+site+'.'+stage
