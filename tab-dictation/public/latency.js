@@ -217,6 +217,32 @@
       const route=paths().find(p=>p.mode===mode)
       if(route)recordRate(route.id,audioMs,elapsedMs,'usage')
     }
+    // Incremental timing per utterance: speech start to first nonempty draft,
+    // median time between changed drafts, speech end to final and decode
+    // throughput, each measured separately. Numbers only, in memory only;
+    // a missing measurement stays null and is shown as —.
+    const streams=new Map()
+    const span=n=>Number.isFinite(n) && n>=0 && n<=TTL ? n : null
+    function streaming(mode,metrics){
+      const route=paths().find(p=>p.mode===mode)
+      if(!route || !metrics)return
+      const point={at:Date.now(),firstDraftMs:span(metrics.firstDraftMs),draftGapMs:span(metrics.draftGapMs),
+        finalMs:span(metrics.finalMs),drafts:Number.isSafeInteger(metrics.drafts) && metrics.drafts>=0 ? metrics.drafts : null,
+        rate:metrics.audioMs>0 && metrics.elapsedMs>0 && Number.isFinite(metrics.audioMs/metrics.elapsedMs) ? metrics.audioMs/metrics.elapsedMs : null}
+      if(point.finalMs===null && point.firstDraftMs===null)return
+      streams.set(route.id,[...(streams.get(route.id)||[]),point].slice(-30))
+      refresh()
+    }
+    function streamProfile(path){
+      const route=typeof path==='string'?paths().find(p=>p.mode===path||p.id===path):path
+      const points=(streams.get(route?.id)||[]).filter(p=>Date.now()-p.at<3600000)
+      if(!points.length)return null
+      const pick=key=>{
+        const values=points.map(p=>p[key]).filter(v=>v!==null)
+        return values.length?median(values):null
+      }
+      return {count:points.length,firstDraftMs:pick('firstDraftMs'),draftGapMs:pick('draftGapMs'),finalMs:pick('finalMs'),rate:pick('rate')}
+    }
     async function saveResults(id){
       const key=await digest(id)
       if(!key || closed)return
@@ -861,9 +887,18 @@
         const row={tr,label:path.label,count:values.length}
         rows.push(row)
         add(tr,'td',String(values.length)+(values.length && !currentWrites.length?' · 历史':''))
+        let totalCell
         for (const k of ['delay','total']){
           row[k]=values.length?median(values.map(v=>v[k])):undefined
-          add(tr,'td',values.length ? ms(row[k]) : '—')
+          totalCell=add(tr,'td',values.length ? ms(row[k]) : '—')
+        }
+        const timing=streamProfile(path)
+        if(timing){
+          const show=n=>n===null?'—':ms(n)
+          const detail=add(totalCell,'small','首稿 '+show(timing.firstDraftMs)+' · 稿间 '+show(timing.draftGapMs)+
+            ' · 尾延 '+show(timing.finalMs)+' · '+(timing.rate===null?'—':ratio(timing.rate,1)))
+          detail.style.display='block'
+          detail.title='近一小时 '+timing.count+' 句中位数：开口到首个非空草稿、相邻变化草稿间隔、说完到定稿、识别倍速。— 表示未测到。'
         }
         if (benchmark) {
           const recent=live(trials,path.id,context)
@@ -1018,7 +1053,7 @@
     if (signal?.aborted) dispose()
     else signal?.addEventListener('abort',dispose,{once:true})
     refresh()
-    return {log,speed,usage,profile,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
+    return {log,speed,usage,streaming,streamProfile,profile,recommend,interrupt,busy:()=>!!run,polished:target=>record(target,'finish'),best,refresh,stop}
   }
   window.TabDictationLatency = {mount,benchmarkQuality,accuracy}
 })()

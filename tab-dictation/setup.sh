@@ -14,7 +14,7 @@ otoji_install() (
   export PATH="$HOME/.cargo/bin:$PATH"
   export OTOJI_HOME="${OTOJI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/otoji}"
   export OTOJI_PORT="${OTOJI_PORT:-17860}"
-  rev=${OTOJI_REV:-4f296f7855fa0144d836c4f890160d8d8d15c5a2}
+  rev=${OTOJI_REV:-82593ffd67d91e2c130be34165db84edb3817830}
   remote=${OTOJI_REMOTE:-https://example.invalid/otoji/}
   dry=${OTOJI_DRY_RUN:-0}
   start=1
@@ -72,6 +72,10 @@ otoji_install() (
       [[ -f $src/$component/Cargo.lock ]] || fail "Missing lock file in $component"
       cargo build --release --locked --jobs 1 --manifest-path "$src/$component/Cargo.toml" --target-dir "$stage/target"
     done
+    # The pinned release may predate the optional BYOK transport.
+    if [[ -x $stage/target/release/otoji-live-relay ]]; then
+      mv "$stage/target/release/otoji-live-relay" "$out/bin/otoji-live-relay"
+    fi
     for name in otoji-server otoji-connect; do
       [[ -x $stage/target/release/$name ]] || fail "Missing Rust binary $name"
       mv "$stage/target/release/$name" "$out/bin/$name"

@@ -39,7 +39,7 @@ async function asset(cache, url, digest) {
 }
 
 // Slaney-normalized triangular mel filters for 16 kHz, 400-sample FFT.
-function melFilters() {
+export function melFilters() {
   const maxMel=15+Math.log(8)*27/Math.log(6.4)
   const edges=Array.from({length:82},(_,i)=>{
     const m=i*maxMel/81

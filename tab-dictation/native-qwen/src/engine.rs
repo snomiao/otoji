@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use candle_core::Device;
-use qwen3_asr::{AsrInference, TranscribeOptions};
+use qwen3_asr::{AsrInference, StreamingOptions, StreamingState, TranscribeOptions};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
@@ -38,6 +38,53 @@ impl Engine {
         let result = result?;
         self.1 = Some(std::time::Instant::now());
         Ok(result.text.trim().to_owned())
+    }
+}
+
+/// One incremental utterance. `fed` counts samples so a short final can be
+/// padded for the FFT exactly like `/decode`.
+pub struct Stream {
+    state: StreamingState,
+    fed: usize,
+}
+
+impl crate::sessions::Streamer for Engine {
+    type State = Stream;
+
+    // Automatic language, 1 s chunks, the same final token budget as /decode.
+    fn open(&mut self) -> Result<Stream, ()> {
+        let options = StreamingOptions::default()
+            .with_chunk_size_sec(1.0)
+            // Auto language can switch script between drafts. Conditioning on
+            // prior text then prepending it duplicates speech. Keep incremental
+            // audio encoding, but regenerate each hypothesis from its audio.
+            .with_unfixed_chunk_num(usize::MAX)
+            .with_max_new_tokens_streaming(192)
+            .with_max_new_tokens_final(192);
+        Ok(Stream {
+            state: self.0.init_streaming(options),
+            fed: 0,
+        })
+    }
+
+    fn feed(&mut self, s: &mut Stream, audio: &[f32]) -> Result<Option<String>, ()> {
+        s.fed += audio.len();
+        let result = self.0.feed_audio(&mut s.state, audio).map_err(|_| ())?;
+        Ok(result.map(|r| r.text))
+    }
+
+    fn finish(&mut self, s: &mut Stream) -> Result<String, ()> {
+        if s.fed < 1600 {
+            let pad = vec![0f32; 1600 - s.fed];
+            self.0.feed_audio(&mut s.state, &pad).map_err(|_| ())?;
+        }
+        let result = self.0.finish_streaming(&mut s.state).map_err(|_| ())?;
+        self.1 = Some(std::time::Instant::now());
+        Ok(result.text)
+    }
+
+    fn wipe(&mut self, s: &mut Stream) {
+        s.state.wipe();
     }
 }
 

@@ -146,7 +146,7 @@ pub async fn serve(root: &Path, host: &str, path: &str) -> Option<Response<Full<
         format!(
             "default-src 'none'; manifest-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
              worker-src 'self'; connect-src 'self' {ws}://{host} http://127.0.0.1:17866 http://127.0.0.1:17869 \
-             http://127.0.0.1:17870 http://127.0.0.1:17871 https://*.workers.dev; \
+             http://127.0.0.1:17870 http://127.0.0.1:17871 ws://127.0.0.1:17873 https://*.workers.dev; \
              frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
     };
@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(reply.headers()["cache-control"], "no-store");
         let csp = reply.headers()["content-security-policy"].to_str().unwrap();
         assert!(csp.contains("wss://jr.example.test "));
+        assert!(csp.contains("ws://127.0.0.1:17873 "));
         for port in [17866, 17869, 17870, 17871] {
             assert!(csp.contains(&format!("http://127.0.0.1:{port} ")));
         }

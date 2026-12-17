@@ -106,7 +106,7 @@ self.addEventListener('message',event=>{
 function fallback(request) {
   if (request.method!=='GET') return
   const url = new URL(request.url)
-  const detector=url.pathname===assets+'worker.js' && ['?mode=vad','?mode=vad-webrtc','?mode=private'].includes(url.search)
+  const detector=url.pathname===assets+'worker.js' && ['?mode=vad','?mode=vad-webrtc','?mode=smart-turn','?mode=private'].includes(url.search)
   if (url.origin!==scope.origin || (url.search && !detector) || url.hash) return
   for (const key of request.headers.keys()) {
     if (key.startsWith('x-td-') || key==='authorization' || key==='range') return

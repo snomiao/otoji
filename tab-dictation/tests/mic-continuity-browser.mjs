@@ -126,7 +126,24 @@ try{
   await choose('browser-whisper-tiny')
   await page.waitForFunction(()=>decoders.some(d=>d.mode==='whisper-tiny'&&!d.loaded))
   assert.equal(await page.evaluate(()=>decoders.some(d=>d.mode==='lite'&&!d.stopped)),true)
+  // No provider requests. Verify actual panel wiring with the unassigned
+  // foreground notebook path and an opt-in, in-memory mock.
+  await page.evaluate(()=>{
+    window.forwarded=[]
+    window.OtojiQwenLive={open:async()=>({
+      push(frame){forwarded.push(frame[0]);return true},cancel(){window.cancelled=true}
+    })}
+  })
+  await page.locator('#live-open').click()
+  await page.locator('#live-workspace').fill('test')
+  await page.locator('#live-token').fill('mock')
+  await page.locator('#live-consent').check()
+  await page.locator('#live-start').click()
+  await page.waitForTimeout(120)
   await page.evaluate(()=>speak(3,95))
+  assert.ok(await page.evaluate(()=>forwarded.includes(12288) && !forwarded.includes(8192)))
+  await page.locator('#live-close').click()
+  assert.ok(await page.evaluate(()=>window.cancelled && !document.querySelector('#live-token').value))
   await note('During warmup.')
   assert.deepEqual((await names()).at(-1),['lite','During warmup.'])
   await release('whisper-tiny')

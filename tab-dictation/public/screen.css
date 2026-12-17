@@ -824,11 +824,16 @@ footer #service-badges #service-byok { color:#804808; background:#ffedce; }
 #route-word-list span {background:#edf6f1;border-radius:8px;padding:2px 7px;overflow-wrap:anywhere;max-width:100%}
 
 footer #chain-open {white-space:nowrap;background:none;color:#18664e;cursor:pointer;border:none;font:inherit;padding:2px}
-#chain-dialog {width:min(600px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;border:none;border-radius:18px;padding:16px;color:#173b32;background:#fff;font:14px/1.45 system-ui}
-#chain-dialog::backdrop {background:#0c292577}
+#live-dialog,#chain-dialog {width:min(600px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;border:none;border-radius:18px;padding:16px;color:#173b32;background:#fff;font:14px/1.45 system-ui}
+#live-dialog::backdrop,#chain-dialog::backdrop {background:#0c292577}
 #chain-dialog :is(form,.chain-bar) {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #chain-dialog form {justify-content:space-between;font-size:17px;margin-bottom:10px}
-#chain-dialog :is(button,select) {color:inherit;background:#f4f8f6;border:1px solid #d4e2dc;border-radius:8px;cursor:pointer;padding:5px 9px;font:500 13px system-ui}
+#live-dialog .line {display:flex;align-items:center;justify-content:space-between}
+#live-dialog h2 {font-size:17px;margin:0}
+#live-dialog :is(p,code,output) {overflow-wrap:anywhere}
+#live-dialog button:disabled {opacity:.55;cursor:default}
+#live-dialog #live-start:enabled {color:#fff;background:#18654d}
+#live-dialog :is(button,select),#chain-dialog :is(button,select) {color:inherit;background:#f4f8f6;border:1px solid #d4e2dc;border-radius:8px;cursor:pointer;padding:5px 9px;font:500 13px system-ui}
 #chain-formats {display:flex;gap:2px;margin-left:auto}
 #chain-dialog :is([aria-pressed=true],#chain-copy,#chain-apply) {color:#fff;background:#18654d}
 #chain-dialog p {margin:8px 0;font-size:13px}

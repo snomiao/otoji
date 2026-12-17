@@ -119,6 +119,9 @@
           <option value="energy">固定音量</option>
         </select></label>
         <div class="sleep-detector-row"><span id="sleep-vad-status" role="status">未开麦</span><span class="sleep-live">当前 <span id="sleep-current" aria-live="off">—</span></span></div>
+        <label class="sleep-detector-row"><span><input type="checkbox" id="smart-turn" autocomplete="off"> 语义断句 · Smart Turn 3.2</span><span id="smart-turn-state" role="status"></span></label>
+        <p class="hint">浏览器和本机 App 识别时，未说完的句子最多再等 600 毫秒。首次启用从 Hugging Face 下载 8.7 MB，音频仅在本页判断。</p>
+        <label><input id="metal-stream" type="checkbox" autocomplete="off"> 本机 Qwen · 增量识别（下次加载生效）</label>
         <p id="sleep-vad-info" class="hint"></p>
         <label id="sleep-threshold-row"><span id="sleep-threshold-title">人声阈值</span><input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output></label>
         <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
@@ -697,7 +700,8 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.72</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.73</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+    <button type="button" id="live-open" aria-haspopup="dialog">实时字幕</button>
     <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">
       <span id="service-local" hidden>纯本地</span>

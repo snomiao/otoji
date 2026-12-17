@@ -58,7 +58,7 @@ for (const input of [
 ]) watchFiles.set(normalize(join(web, "src", input)), "browser/worker.js");
 
 for (const name of [
-  "qwen.js", "vad.ts", "silero/silero_vad.onnx", "silero/LICENSE",
+  "qwen.js", "smart-turn.js", "turn-features.mjs", "vad.ts", "silero/silero_vad.onnx", "silero/LICENSE",
   "vad-webrtc.ts", "libfvad/libfvad.wasm", "libfvad/LICENSE", "libfvad/PATENTS",
 ]) {
   watchFiles.set(normalize(join(root, "browser", name)), "browser/worker.js");
