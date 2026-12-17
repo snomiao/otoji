@@ -172,6 +172,10 @@
 
     // Each detector starts empty. No pre-roll can come from any other field.
     feed(samples, queue, left) {
+      if (!queue.finishing && !queue.remote && !queue.speaker && !this.blocked &&
+          !this.discarded && (this.orphan || (this.meta.field && this.meta.tab && this.meta.page))) {
+        queue.caption?.(samples, left, this.orphan)
+      }
       const voiced = isVoiced(samples)
       if (!this.length) this.sampleStart = left
       this.sampleEnd = left + samples.length
@@ -266,7 +270,8 @@
   // and interim jobs are skipped whenever the worker is already busy.
   let verificationId = 0
   class Queue {
-    constructor(worker, speaker, emit) {
+    constructor(worker, speaker, emit, caption) {
+      this.caption = caption
       this.worker = worker
       this.remoteSpeaker = speaker?.remote === true
       this.remote = worker.remote === true || this.remoteSpeaker
@@ -378,10 +383,8 @@
       const packet={type:'decode',id:++this.id,samples,final}
       if(!this.remote && job.names?.length)packet.names=job.names
       if(job.stream && this.worker.incremental === true)packet.stream=job.stream
-      if(final){
-        job.decodeAt=globalThis.performance?.now()
-        job.audioMs=samples.length/16
-      }
+      job.decodeAt=globalThis.performance?.now()
+      if(final)job.audioMs=samples.length/16
       this.worker.postMessage(packet,[samples.buffer])
     }
 
@@ -407,6 +410,14 @@
       // A streamed draft is the whole utterance so far, not a rolling tail.
       job.whole = whole === true
       job.elapsedMs=globalThis.performance?.now()-job.decodeAt
+      // Include all draft work, even unchanged drafts. Measuring only the
+      // incremental tail would credit the entire utterance to one short flush.
+      if(Number.isFinite(job.elapsedMs)){
+        const costs=job.target.decodeCosts ??= new Map()
+        job.elapsedMs+=(costs.get(job.index) || 0)
+        if(job.final)costs.delete(job.index)
+        else costs.set(job.index,job.elapsedMs)
+      }
       if(job.final && job.speech && Number.isFinite(confidence))job.speech.confidence=confidence
       job.decoded = true
       if (job.allowed !== false) job.text = text
@@ -1221,10 +1232,10 @@
         return true
       }
 
-      function connect({speaker,standalone=false,relayEnabled} = {}) {
+      function connect({speaker,standalone=false,relayEnabled,caption} = {}) {
         if (relayEnabled) allowRequest=relayEnabled
         if (stopped || socket) throw new Error('识别会话已结束或正在使用。')
-        timeline = new Timeline(new Queue(worker,speaker,emit), emit)
+        timeline = new Timeline(new Queue(worker,speaker,emit,caption), emit)
         // Whisper encodes a full 30-second window even for a short draft.
         if (mode.startsWith('whisper-')) timeline.queue.draftInterval = 4
         socket = { readyState:1, bufferedAmount:0, send, close:abort,

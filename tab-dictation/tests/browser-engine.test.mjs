@@ -1829,7 +1829,8 @@ test('repeated long speech through the queue streams every sample exactly once',
 })
 
 test('stream metrics use the injected clock, count only changed drafts and carry no text',async()=>{
-  const h=harness()
+  let ticks=0
+  const h=harness('lite',{performance:{now:()=>++ticks*10}})
   await h.start()
   h.query(a,1000,1000)
   h.audio(1000,23)
@@ -1856,6 +1857,7 @@ test('stream metrics use the injected clock, count only changed drafts and carry
   const metrics=h.events.filter(e=>e.type==='stream-metrics')
   assert.equal(metrics.length,1)
   const m=metrics[0]
+  assert.equal(m.elapsedMs,h.tasks.length*10)
   assert.equal(m.firstDraftMs,600)
   assert.equal(m.drafts,2)
   assert.equal(m.draftGapMs,1500)
@@ -1864,4 +1866,33 @@ test('stream metrics use the injected clock, count only changed drafts and carry
   // A cancelled session emits nothing further.
   h.socket.close()
   assert.equal(h.events.filter(e=>e.type==='stream-metrics').length,1)
+})
+
+test('semantic holds defer silence but explicit release still flushes',async()=>{
+  let resets=0
+  const h=harness('lite',{otojiTurn:{hold:()=>true,reset(){resets++}}})
+  await h.start()
+  const t=1790000000000
+  h.now=t
+  h.query(a,t,t)
+  h.audio(t,14,s=>s<t+60?.25:0)
+  h.query(a,t,t+280)
+  assert.equal(h.tasks.length,0)
+  h.query(a,t,t+280,true)
+  assert.equal(h.tasks[0].final,true)
+  assert.ok(resets>0)
+})
+
+test('live captions respect focus masks and require a known target',async()=>{
+  for(const headers of [identity,{}, {...identity,'X-TD-Mode':'sensitive'}, {...identity,'X-TD-Mode':'paused'}]){
+    const h=harness('lite')
+    let n=0
+    await h.start({caption:pcm=>n+=pcm.length})
+    const t=1790000000000
+    h.now=t
+    h.query(a,t,t,false,0,null,headers)
+    h.audio(t,5)
+    h.query(a,t,t+100,false,0,null,headers)
+    assert.equal(n,headers===identity?1600:0)
+  }
 })

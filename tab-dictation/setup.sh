@@ -14,7 +14,7 @@ otoji_install() (
   export PATH="$HOME/.cargo/bin:$PATH"
   export OTOJI_HOME="${OTOJI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/otoji}"
   export OTOJI_PORT="${OTOJI_PORT:-17860}"
-  rev=${OTOJI_REV:-4f296f7855fa0144d836c4f890160d8d8d15c5a2}
+  rev=${OTOJI_REV:-82593ffd67d91e2c130be34165db84edb3817830}
   remote=${OTOJI_REMOTE:-https://example.invalid/otoji/}
   dry=${OTOJI_DRY_RUN:-0}
   start=1
