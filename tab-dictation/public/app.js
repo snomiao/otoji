@@ -839,6 +839,12 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const inputsUI=window.OtojiAudioInputs?.mount({signal:ui.signal,changed:()=>{
+      if(current)return
+      const capture=inputsUI.read()
+      $('action').textContent=capture.display?'开始共享':'开启麦克风'
+      $('detail').textContent=capture.display?'在浏览器选择来源并勾选共享音频。共享内容仅用于笔记和已启用的本地录音。':readyTip()
+    }})
     const voiceRouter=window.OtojiVoiceRouter?.mount({
       signal:ui.signal,engine:browserRuntime,running:()=>!!current?.key,
       ready:()=>scriptReady()&&compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.64')>=0,
@@ -2508,7 +2514,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.74', latestLoader = '1.4.4'
+    const latestClient = '1.19.75', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2529,7 +2535,7 @@
     // A late userscript may join the current capture, but must never
     // displace another mic owner or replay speech from journal-only mode.
     function attachScript(s) {
-      if (!s || current!==s || !s.standalone || !s.ready || !s.key || s.catching ||
+      if (!s || s.display || current!==s || !s.standalone || !s.ready || !s.key || s.catching ||
           s.registering || s.externalAudio || !useScript() || !scriptReady() ||
           (browserASR(s.choice) && document.documentElement.dataset.tabDictationBrowser!=='1'))return false
       if (!document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true}))) {
@@ -2681,7 +2687,7 @@
           s.idleWatch?.interrupt()
           showRefresh()
           await archive?.flush()
-          const frames=await s.pendingFrames?.()
+          const frames=s.display?null:await s.pendingFrames?.()
           if(frames?.length){
             const token=crypto.randomUUID()
             if(!await exchange(token,frames))throw Error()
@@ -2709,7 +2715,13 @@
       document.body.dataset.mode = mode
       $('state').textContent = title
       $('detail').textContent = tip
-      $('action').textContent = current && !current.micOff ? '关闭麦克风' : '开启麦克风'
+      inputsUI?.lock(!!current)
+      const sharing=current?.display || (!current && inputsUI?.read().display)
+      $('action').textContent = current && !current.micOff ? sharing?'停止共享':'关闭麦克风' : sharing?'开始共享':'开启麦克风'
+      if(current?.display && mode==='listening'){
+        $('state').textContent=current.capture.deviceIds.length?'混音 · 仅记录':'共享音频 · 仅记录'
+        $('detail').textContent='共享期间不投送、不执行语音指令。停止共享将结束本次录音。'
+      }
       toggle.setAttribute('aria-pressed', String(!!current && !current.micOff))
       toggle.disabled = false
     }
@@ -2771,7 +2783,7 @@
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
-      const keep = transfer && (transfer==='settings' || (s.key && !s.standalone && scriptReady())) && track?.readyState === 'live' &&
+      const keep = !s.inputs && transfer && (transfer==='settings' || (s.key && !s.standalone && scriptReady())) && track?.readyState === 'live' &&
         track.enabled !== false && (!s.permission || s.permission.state === 'granted')
       if (keep) track.enabled = false
       clearTimeout(s.timeout)
@@ -2869,7 +2881,7 @@
       })
     }
 
-    async function start(resume,restoring=false,audio) {
+    async function start(resume,restoring=false,audio,shareGesture=false) {
       micRequest=null
       cancelRestore()
       latency?.interrupt?.()
@@ -2884,8 +2896,11 @@
         return
       }
       const relayAvailable=scriptReady() && !(!writing() && input?.disabled)
-      const journalOnly = !useScript() || !relayAvailable
-      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,
+      const sources=inputsUI?.read() || {display:false,deviceIds:['default']}
+      const display=!!sources.display
+      if(display&&!shareGesture){releaseStream(resume);return}
+      const journalOnly = display || !useScript() || !relayAvailable
+      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,display,capture:sources,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
       let onDevice=browserASR(s.choice)
@@ -2896,6 +2911,8 @@
       s.gated = !s.noASR && !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
       s.externalAudio = !s.noASR && (s.externalSpeaker || s.choice==='byok')
+      if(display && (s.gated || s.externalAudio || (!useBrowser && !s.noASR)))
+        return stop('共享音频请使用浏览器或本机 App 识别，并关闭声纹筛选。')
       if (s.externalSpeaker && !useBrowser)
         return stop('声纹 API 需搭配浏览器识别或自带密钥的语音识别 API。')
       if (s.gated && !s.externalSpeaker && !inBrowser && s.choice==='byok')
@@ -2911,9 +2928,27 @@
       if (speaker) speaker.disabled = true
       if (record) record.disabled = speakerModel.disabled = true
       updatePicker()
-      setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
+      if(display)setMode('starting','正在选择音频','在浏览器中勾选共享音频。')
+      else setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
       const fail = message => { if (current === s) stop(message) }
       try {
+        // Request display media on the original click stack, before waiting on locks.
+        const custom=display || sources.deviceIds.length!==1 || sources.deviceIds[0]!=='default'
+        const acquire=async()=>{
+          const lease=await window.OtojiAudioInputs.open({...sources,context:s.ctx,signal:s.abort.signal,
+            onEnd:()=>{
+              if(current!==s)return
+              if(!s.micOff && !s.pauseCapture?.())stop('音频来源已断开。')
+            }})
+          if(current!==s){lease.close();throw Error('cancelled')}
+          s.inputs=lease
+          return lease.stream
+        }
+        if(display){
+          s.ctx=new AudioContext({latencyHint:'interactive'})
+          s.stream=await acquire()
+          if(current!==s)return
+        }
         if (resume) {
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
@@ -2934,12 +2969,12 @@
           if (s !== current) return
           if (!acquired) return fail('此浏览器配置中已有常驻页正在听写。请切回该页面，或使用其他浏览器配置。')
         }
-        const ctx = s.ctx = new AudioContext({ latencyHint: 'interactive' })
-        const openTrack = () => navigator.mediaDevices.getUserMedia({
+        const ctx = s.ctx ??= new AudioContext({ latencyHint: 'interactive' })
+        const openTrack = () => custom ? acquire() : navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: false
         })
-        const mic = resume ? s.stream : openTrack().then(stream => {
+        const mic = resume || display ? s.stream : openTrack().then(stream => {
           if (current !== s) stream.getTracks().forEach(t => t.stop())
           else {
             s.stream = stream
@@ -2957,9 +2992,11 @@
         if (current===s && $('resume-audio')) $('resume-audio').hidden=true
         if (current !== s) return
         let track = stream.getAudioTracks()[0]
-        lastMic=track.getSettings?.().deviceId
+        inputsUI?.refresh()
+        if(display && s.inputs.microphones.length)protect(s,s.inputs.microphones[0],fail)
+        lastMic=custom?JSON.stringify([display,...sources.deviceIds]):track.getSettings?.().deviceId
         ambient=undefined
-        const echo = await checkEcho(track)
+        const echo = display?'共享音频':await checkEcho(s.inputs?.microphones[0]||track)
         if (s !== current) return
         $('echo').textContent = echo
         let buffered = !s.gated && !s.externalAudio
@@ -3150,6 +3187,7 @@
             s.micOff=true
             s.recordOnlyUntil=Date.now()
             s.source.disconnect()
+            s.inputs?.close()
             for(const t of s.stream.getTracks())t.stop()
             archive?.finish()
             reading?.stop()
@@ -3169,7 +3207,7 @@
             return true
           }
           s.reopen=async()=>{
-            if(opening || !s.micOff)return
+            if(opening || !s.micOff || s.display)return
             opening=true
             let next
             try{
@@ -3241,7 +3279,7 @@
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
               archive?.capture(data.frame,stamp)
-            if(s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
+            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
               second?.capture(data.frame,stamp)
             if (!buffered && !s.key) return
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
@@ -3332,6 +3370,7 @@
           const cancelBoot=()=>boot.abort()
           s.abort.signal.addEventListener('abort',cancelBoot,{once:true})
           if(buffered)s.replaceModel=next=>{
+            if(s.display&&!inBrowser&&!browserASR(next))return
             if(next!==s.choice && next!=='byok')cancelBoot()
           }
           if(buffered && s.requested)s.replaceModel(s.requested)
@@ -3405,6 +3444,7 @@
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
             if(current!==s)return
+            if(s.display && s.requested && !inBrowser && !browserASR(s.requested))return fail('共享音频需使用本机识别。')
             if(buffered && boot.signal.aborted && s.requested){
               s.abort.signal.removeEventListener('abort',cancelBoot)
               s.choice=s.requested
@@ -3573,6 +3613,7 @@
         }
         s.abort.signal.addEventListener('abort',cancelWarm,{once:true})
         s.replaceModel=next=>{
+          if(s.display && !inBrowser && !browserASR(next))return
           cancelWarm()
           if(!buffered || s.externalAudio || s.gated || next==='byok' ||
              next===s.choice || next===s.actual || current!==s)return
@@ -3725,6 +3766,10 @@
               // be auto-sent, or be reclaimed by a subsequently focused editor.
               s.lastLog=Date.now()
               s.partialNote=msg.finalized<msg.sentences?.length
+              if(s.display){
+                if(s.key && !s.gate?.match(msg))journal?.record({...msg,voiceFlags:[]})
+                return
+              }
               if (s.micOff || s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
                 if(s.key){
                   const note=routing()?voiceRouter.route(msg):msg
@@ -3876,6 +3921,9 @@
         connect()
         if(s.requested)s.replaceModel(s.requested)
       } catch (e) {
+        if(e.message==='no-display-audio')return fail('没有共享音轨。请选择支持音频的标签页并勾选「共享音频」。')
+        if(display)return fail(e.name==='NotAllowedError'?'共享已取消或未获授权。':'无法采集音频。请检查共享来源和所选麦克风。')
+        if(e.name==='OverconstrainedError'||e.name==='NotFoundError')return fail('所选麦克风不可用，请重新选择设备。')
         fail(e.name === 'NotAllowedError' ? '请允许本机页面使用麦克风，然后重试。'
           : '无法开启麦克风，请检查设备或浏览器的录音权限。')
       }
@@ -3892,8 +3940,10 @@
       if (!event.isTrusted) return
       micRequest=null
       clearMicHint()
+      if(current?.micOff && current.display)return
       if(current?.micOff)void current.reopen()
       else if(current)current.pauseCapture?.() || stop()
+      else if(inputsUI?.read().display)void start(undefined,false,undefined,true)
       else beginMic()
     })
     listen(document,'tab-dictation:hint-mic',()=>hintMic())
@@ -3904,6 +3954,7 @@
         latency?.busy?.() || !scriptReady() || !useScript()
     }
     listen(document,'tab-dictation:request-mic',async()=>{
+      if(inputsUI?.read().display)return
       if(current?.micOff && scriptReady() && useScript() && current.permission?.state==='granted')return current.reopen()
       if(micRequest || requestBlocked())return
       const ticket=micRequest={}
@@ -3924,7 +3975,7 @@
       const s=current
       const track=s?.stream?.getAudioTracks()[0]
       try {
-        if (!event.persisted && track?.readyState==='live' && track.enabled!==false && s.permission?.state!=='denied')
+        if (!s?.display && !event.persisted && track?.readyState==='live' && track.enabled!==false && s.permission?.state!=='denied')
           sessionStorage.setItem(micKey,s.gated?'speaker':s.externalAudio?'api':s.standalone?'journal':'live')
         else sessionStorage.removeItem(micKey)
       } catch {}
