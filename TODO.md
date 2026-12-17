@@ -1,3 +1,27 @@
+## Otoji Dictation streaming delivery plan · 2026-12-17
+
+Scope is tab-dictation. Work on feat/streaming-otoji in the shared dictation-asr worktree. Preserve unrelated edits. Check off items only with evidence in the progress log. Keep JR and Taku installed services stopped. No user audio, private dictionaries, keys in storage, remote inference or paid API calls during development. Use simulated devices, public demo clips and isolated temporary test processes only. Never reload an active mic. Old clients and opt-out behavior must still work.
+
+### P0 · Opus implementation, Codex integration
+- [ ] 01 Trace PCM ownership, VAD cuts, revision IDs, backlog and cancellation through browser/engine.js and native-qwen. Document the compatible wire contract and tests before changes.
+- [ ] 02 Add opt-in negotiated incremental Rust Qwen sessions for both BF16 and Q4. Reuse init_streaming, feed_audio and finish_streaming. Deliver only new samples, bounded session state, automatic language, stable interim text and a final flush. Isolate profiles and utterances, expire abandoned state, reject stale/out-of-order input, check loopback host and origin, release on cancel and preserve /decode for legacy, benchmark and review. Test split, short tail, overlaps, duplicate, cancellation and limits.
+- [ ] 03 Connect nativeDecoder to the negotiated path. Preserve existing worker contracts, selection boundaries and audio on stop, fallback on unsupported or failed streams without double delivery. Keep provisional output out of commands and auto-send. Add fake transport integration tests and check repeated long speech does not resend prefixes.
+- [ ] 04 Measure speech start to first nonempty draft, time between changed drafts, end to final and audio throughput separately. Expose per-model values in local benchmark/usage display with explicit missing values, no transcripts or audio stored as telemetry. Use injected clocks, cancellation and revision tests. Own browser/engine.js, native-qwen, public/latency.js and related tests. Coordinate app.js hooks with Codex before editing it. Commit small reviewed steps locally, no push. Report work and precise test results via ay to Codex 27692.
+
+### P1 · Codex implementation, Opus review
+- [ ] 05 Add optional local semantic endpoint detection after existing Silero / WebRTC VAD. Validate Smart Turn ONNX preprocessing and license against published artifacts. Keep VAD silence fallback for unsupported runtimes, no downloads until enabled, cap input window and extra latency, discard stale inference. Test pause vs complete, reset, interruption and failure. No changes to routing by partial text.
+- [ ] 06 Evaluate Voxtral Mini 4B Realtime for Apple Silicon with the same public samples. Check memory and compatible runtimes first. Measure cold load, partial cadence, final delay, normalized accuracy and raw transcript for multilingual and joined clips. Do not label a model available without a functioning runtime. Record any concrete blockers and a repeatable harness.
+- [ ] 07 Integrate optional Qwen Audio 3.1 Flash Streaming and Message behind explicit BYOK consent. Verify WebSocket protocol, region, binary PCM, revisions, finalization, timeout and privacy. No secrets in browser URLs, logs or persistence. Use a trusted local transport if browser headers are unsupported. Preserve device-only fallback on failure. Mock protocol, error, opt-out and cancellation tests.
+
+### P2 · Codex implementation, Opus review
+- [ ] 08 Add an optional LiveTranslate realtime path with explicit source/target, consent, revision and cancellation handling. Preserve original notes and prevent translated text from executing commands. Exercise with mocked events only.
+- [ ] 09 Evaluate local MiniCPM-o duplex via an opt-in connector. Verify published runtime requirements. Test interruption, queue resumption, no stale playback and no self-dictation with a fake adapter. Document unsupported hardware and avoid advertising unverified local capability.
+
+### Release · Codex
+- [ ] 10 Review branches and diff, run deterministic frontend and Rust tests, browser mic continuity, dashboard, benchmark and offline build. Document privacy, feature support, metrics and deployment. Publish verified work in small commits and confirm production without restarting stopped local services. Separate simulated tests and hardware measurements. Report remaining limitations explicitly.
+
+### Implementation log
+
 # otoji — Distributed Voice Graph (WebRTC + node-graph UI)
 
 > **TODO health (sweep 2026-07-21):** every open checkbox below is deliberately
