@@ -500,6 +500,9 @@ body.td-screen.td-short { --gap: 5px; }
 .model-icon svg { width:100%; height:100%; stroke:currentColor; fill:none; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
 .model-icon[data-state=saved] { color:#536d7c; }
 .model-icon[data-state=error] { color:#a44226; }
+.model-icon[data-state=light] { color:#4676bc }
+.model-icon[data-state=deep] { color:#8655cd }
+.model-icon[data-state=word] { color:#b47212 }
 .model-icon[data-state=running] svg { animation:otoji-spin .85s linear infinite; }
 @keyframes otoji-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .model-icon[data-state=running] svg { animation:none; } }

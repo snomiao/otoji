@@ -41,6 +41,16 @@ try {
     await p.keyboard.press('Escape')
     await p.keyboard.press('Escape')
   }
+  const icon=p.locator('#sleep-mode-trigger .model-icon')
+  await p.locator('#sleep-enabled').check()
+  for(const [phase,state,label] of [['idle','idle','未开麦'],['on','awake','清醒'],['light','light','浅眠'],['deep','deep','深眠'],['loading','running','正在唤醒'],['word','word','等待唤醒口令']]){
+    await p.locator('#sleep-mode').evaluate((el,v)=>el.dataset.phase=v,phase)
+    assert.equal(await icon.getAttribute('data-state'),state)
+    assert.ok((await icon.getAttribute('title')).includes(label))
+    assert.ok((await p.locator('#sleep-mode-trigger').getAttribute('aria-label')).includes(label))
+  }
+  await p.locator('#sleep-enabled').uncheck()
+  assert.equal(await icon.getAttribute('data-state'),'disabled')
   assert.deepEqual(errors,[])
   console.log('Wake row, about, shared matrix and independent second pass passed')
 }finally{await b.close();site.close()}

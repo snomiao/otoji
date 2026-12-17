@@ -538,8 +538,12 @@
       armed = cfg.enabled && cfg.mode==='wake'
       wordSince = Date.now()
       if (phase==='deep') return resume()
-      if (!pending) set(armed?'word':'on')
-      else notify(phase,armed,false)
+      const next=armed?'word':'on'
+      if (!pending && phase!==next) set(next)
+      else {
+        show(phase)
+        if (pending) notify(phase,armed,false)
+      }
     }
     function resume() {
       if (disposed || pending || phase!=='deep') return
@@ -2514,7 +2518,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.76', latestLoader = '1.4.4'
+    const latestClient = '1.19.77', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3132,8 +3136,8 @@
               if (ready && current===s) drain()
               return ready
             },
-            show:phase=>sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
-              deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase]),
+            show:phase=>current===s && !s.micOff && sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
+              deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase],phase),
             notify:(phase,armed,tone)=>{
               s.sleeping=['light','deep','word'].includes(phase)
               if (s.armed && !armed) s.ignoreThrough=Date.now()
@@ -3185,6 +3189,7 @@
               !s.ws?.busy?.() && s.ws?.settled?.()!==false && !(Date.now()-s.lastSound<2500)))return false
             live?.stop()
             s.micOff=true
+            if(current===s)sleepUI?.status('')
             s.recordOnlyUntil=Date.now()
             s.source.disconnect()
             s.inputs?.close()
