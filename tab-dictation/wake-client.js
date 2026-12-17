@@ -72,22 +72,35 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       const length=nameLength(line,name)
       if (length) return {name,length,approximate:false}
     }
-    // ASR can spell an uncommon Han alias with homophones. Require a full
-    // isolated alias (or a spoken pause rendered as punctuation), not just
-    // the beginning of an ordinary phrase. Never send on this fallback.
+    // Compare whole Han syllables and preserve the original UTF-16 offset,
+    // even if ASR punctuated the name. A joined body needs an explicit end
+    // marker in this sentence to avoid claiming ordinary conversation.
     if (!soundsAlike) return null
-    // A four-Han address followed directly by the explicit terminator
-    // may be misheard. Suggest a unique pronunciation, never dispatch it.
-    const address=/^([\p{Script=Han}]{4})[\s，、,:：]*立即[发發]送$/u.exec(line)?.[1]
-    if(address){
-      const near=names.filter(name=>/^\p{Script=Han}{4}$/u.test(name) &&
-        [...name].filter((c,i)=>!soundsAlike(c,[...address][i])).length<=1)
-      if(near.length)return {name:near[0],length:address.length,approximate:true,suggestion:true,ambiguous:near.length>1}
+    const chars=[],offsets=[]
+    const parts=/[\s，、,:：。.!！?？；;]*([\p{Script=Han}])/uy
+    for(let hit;chars.length<24 && (hit=parts.exec(line));){
+      chars.push(hit[1])
+      offsets.push(parts.lastIndex)
     }
-    const spoken=/^([\p{Script=Han}]{4,24})(?=$|[，、,:：。！？!?；;])/u.exec(line)?.[1]
-    if (!spoken) return null
-    const candidates=names.filter(name=>/^\p{Script=Han}{4,24}$/u.test(name) && soundsAlike(spoken,name))
-    return candidates.length===1 ? {name:candidates[0],length:spoken.length,approximate:true} : null
+    if(chars.length<4)return null
+    const full=[],near=[]
+    const end=compactName(node('end')?.value||'')
+    for(const name of names){
+      if(!/^\p{Script=Han}{4,24}$/u.test(name))continue
+      const size=[...name].length,length=offsets[size-1]
+      if(!length)continue
+      const rest=line.slice(length),tail=compactName(rest)
+      if(rest && !/^[\s，、,:：。.!！?？；;]/u.test(rest) &&
+         !/(?:立即[发發]送|完[毕畢]完[毕畢]|overover)$/i.test(tail) &&
+         !(end.length>=4 && tail.endsWith(end)))continue
+      const spoken=chars.slice(0,size).join('')
+      const hit={name,length,approximate:true,suggestion:/^立即[发發]送$/u.test(tail)}
+      if(soundsAlike(spoken,name))full.push(hit)
+      else if(soundsAlike.nearAddress?.(spoken,name))near.push(hit)
+    }
+    const best=full.length?full:near
+    if(best.length>1)return {...best[0],ambiguous:true,suggestion:true}
+    return best[0]||null
   }
   const sameName=(a,b)=>folded(a)===folded(b) || !!soundsAlike?.(a,b)
   const conflict=(name,except)=>[...bindings.keys()].some(w=>w!==except && sameName(w,name))
@@ -999,7 +1012,9 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     let body=raw.trim()
     if(fresh)body=body.slice(body.indexOf(line)+(task.match?.length || nameLength(line,task.name))).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     if(task.first && trim(body)){
-      const second=nameLength(body,task.name,true)
+      const repeat=task.match?.approximate && namedPrefix(body)
+      const second=nameLength(body,task.name,true) ||
+        (repeat && !repeat.ambiguous && repeat.name===task.name ? repeat.length : 0)
       if(preview && !second && compactName(task.name).startsWith(compactName(body)))return ''
       task.first=false
       if(second){
@@ -1101,7 +1116,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     const line=trim(msg.text)
     if(!line)return ''
     const draft=composing && now()-composing.at<=30000 ? composing : null
-    const {name,head}=prefix(line,msg,draft)
+    const {name,head,match}=prefix(line,msg,draft)
     const continuing=frame && (frame.target===msg.target && frame.start===msg.start || continuesFeedback(frame,msg,line))
     if(head?.stale)return ''
     if(head||continuing||legacyCommand.test(line)){
@@ -1114,8 +1129,10 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       return '语音指令'
     }
     if(audible && !frame)indicate({state:'idle'})
+    if(match?.ambiguous && namedOn())return '近音重名 · 请核对'
     if(audible && name && namedOn()) acknowledge(name,msg)
     const dest=name||draft?.name
+    if(match?.approximate&&namedOn())return '近音投送 · '+name+'（仅草稿）'
     return namedOn() && dest ? '指名投送 · '+dest : ''
   }
   async function route(raw,msg,n) {
