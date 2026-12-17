@@ -1,8 +1,10 @@
 # Incremental native Qwen dictation: trace and wire contract
 
-Status: step 01 of the streaming plan in `TODO.md`. This document is written
-before the code changes it describes, and the tests listed at the end pin the
-behaviour that must not change.
+Enable **唤醒规则 → 配置 → 本机 Qwen · 增量识别** before loading a Metal model. This requires a native build with the new endpoint. Installed older builds keep full-utterance decoding.
+
+Audio encoding is incremental. The decoder regenerates text from audio each second. Conditioning on an earlier text prefix caused duplicated words on a Chinese FLEURS clip when the script changed across drafts. Both 0.6B builds reproduced this. With prefix conditioning disabled the BF16 final matched the whole-clip transcript exactly. On that 3.744 s clip the four sequential requests took 111, 181, 250 and 255 ms excluding capture time. The Q4 fix compiled on Metal but memory pressure prevented a second run.
+
+The dashboard counts all draft and final decode time when estimating throughput. First draft, changed draft cadence and speech-end-to-final are separate wall-clock metrics. Only numeric timing samples stay in memory.
 
 ## Trace of the current path (legacy, kept unchanged)
 

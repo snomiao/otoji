@@ -55,7 +55,11 @@ impl crate::sessions::Streamer for Engine {
     fn open(&mut self) -> Result<Stream, ()> {
         let options = StreamingOptions::default()
             .with_chunk_size_sec(1.0)
-            .with_max_new_tokens_streaming(32)
+            // Auto language can switch script between drafts. Conditioning on
+            // prior text then prepending it duplicates speech. Keep incremental
+            // audio encoding, but regenerate each hypothesis from its audio.
+            .with_unfixed_chunk_num(usize::MAX)
+            .with_max_new_tokens_streaming(192)
             .with_max_new_tokens_final(192);
         Ok(Stream {
             state: self.0.init_streaming(options),
