@@ -23,6 +23,7 @@ import './browser/qwen-live.js'
 import './public/live-panel.js'
 window.otojiMountTurn=mountTurn
 
+import './public/audio-inputs.js'
 import './public/personal-samples.js'
 import './public/wake-replay.js'
 import {mountOptimizer} from './public/chain-optimizer.js'

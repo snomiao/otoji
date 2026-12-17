@@ -210,6 +210,16 @@ body.td-screen.td-short { --gap: 5px; }
 .pipeline .step > label { display:flex; align-items:center; gap:5px; min-width:0; font-weight:600; }
 .pipeline .step label > small { width:1.6em; font:600 11px/1.5 ui-monospace,monospace; color:#527467; }
 .pipeline .step input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:#1d6551; }
+#mic-devices,#display-tip {grid-column:2/-1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis}
+#mic-devices {background:white;color:inherit;border:1px solid #c5d5cb;border-radius:7px;padding:6px 9px;white-space:nowrap}
+#mic-devices::after {content:"▾";float:right}
+#display-tip {font-size:12px;line-height:1.4;color:#46645a}
+#mic-device-list {width:min(350px,86vw);max-height:65dvh;overflow:auto;border:1px solid #cfdfd7;border-radius:14px;padding:12px;background:white;color:#21483b;box-shadow:0 12px 38px #103c3733}
+#mic-device-list::backdrop {background:#0c292533}
+#mic-device-list label {display:flex;align-items:center;gap:8px;padding:8px;overflow-wrap:anywhere;cursor:pointer}
+#mic-device-list label:hover {background:#eff7f3}
+#mic-device-list input {flex:none}
+#mic-device-list small {display:block;font:12px/1.5 system-ui;padding:6px}
 .pipeline label[for=polish-range] { grid-column:1; }
 .pipeline label[for=polish-range] small { margin-right:21px; }
 .td-screen .pipeline .step :is(select,#asr-model,#polish-model,input[type=number]) {
