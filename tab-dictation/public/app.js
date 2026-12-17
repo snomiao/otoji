@@ -519,6 +519,7 @@
   function sleepGate({read,show,notify,stop,release,reload,send,pressure,vad,level,endpoint,native,activity}) {
     const detector=vad && localVAD({...vad,deliver:classify})
     let speechAt,lastPoll=0
+    const levels=[]
     let cfg = read(), phase = '', last, latest, retry = 0, noise = .002, attack = 0
     let pending = false, disposed = false, recent = [], armed = false, wordSince = 0
     function set(next) {
@@ -530,6 +531,8 @@
     }
     function reset() {
       cfg = read()
+      levels.length=0
+      noise=.002
       detector?.reset(cfg)
       speechAt=undefined
       last = undefined
@@ -573,6 +576,7 @@
       const neural=Number.isFinite(prob)
       if(frame)level?.(neural ? prob : Math.min(1,Math.max(0,Math.log10(rms/.003))))
       if(latest!==undefined && (stamp<latest || stamp-latest>100)){
+        levels.length=0
         attack=0
         recent=[]
         speechAt=undefined
@@ -585,14 +589,26 @@
       }
       if (last===undefined || stamp<last) last=stamp
       const threshold = .003 * 10 ** cfg.threshold
+      // A fan already above the startup threshold never enters the quiet
+      // branch. Learn steady background independently of that decision.
+      if(!neural && cfg.vad!=='energy'){
+        levels.push(rms)
+        if(levels.length===100){
+          levels.sort((a,b)=>a-b)
+          const floor=levels[10]
+          // Ignore sparse clicks and reject the varying envelope of speech.
+          if(levels[89]<=floor*1.5)noise=Math.min(.04,floor*.65)
+          levels.length=0
+        }
+      }
       const loud = neural ? prob>=(cfg.vad==='webrtc' ? .5 : cfg.threshold) : rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
       activity?.(stamp,!frame || loud)
-      if (!loud) noise = noise*.98 + Math.min(rms,.012)*.02
+      if (!loud) noise = noise*.98 + Math.min(rms,.04)*.02
       const onset=neural?3:2
       attack = loud ? Math.min(onset,attack+1) : 0
       const activePhase=phase==='on'||phase==='word'||phase==='loading'
       const confirmed=attack>=onset || (loud && stamp-speechAt<=Math.max(60,cfg.post))
-      if(activePhase && (confirmed || (!detector && loud)))last=stamp
+      if(activePhase && confirmed)last=stamp
       const idle = stamp-last
       if (cfg.enabled && cfg.mode!=='always' && cfg.mode!=='privacy' && cfg.off && idle>=cfg.off*1000) return stop('静音超时，麦克风已关闭。')
       const light = cfg.light && idle >= Math.max(3000,cfg.light*1000+cfg.post)
@@ -2519,7 +2535,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.78', latestLoader = '1.4.4'
+    const latestClient = '1.19.79', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []

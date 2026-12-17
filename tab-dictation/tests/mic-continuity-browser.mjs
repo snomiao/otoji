@@ -158,6 +158,35 @@ try{
   ])
   const text=await page.locator('#notes').inputValue()
   for(const [,phrase] of await names())assert.equal(text.split(phrase).length,2)
+  // Keep the decoder warming while real gate logic sees a steady fan.
+  await page.reload()
+  await page.locator('#sleep-enabled').check()
+  await page.evaluate(()=>{
+    for(const [id,v] of [['vad','adaptive'],['light','3']]){
+      const el=document.getElementById('sleep-'+id)
+      el.value=v
+      el.dispatchEvent(new Event('change',{bubbles:true}))
+    }
+  })
+  await choose('lite')
+  await open(1)
+  const phase=()=>page.locator('#sleep-mode-trigger .model-icon').getAttribute('data-state')
+  await page.evaluate(()=>{
+    const node=captures.at(-1)
+    const start=node.context.currentTime*1000
+    let i=0
+    window.pulse=amp=>{
+      const frame=new ArrayBuffer(648)
+      const pcm=new Int16Array(frame,8)
+      for(let j=0;j<pcm.length;j++)pcm[j]=j%2?amp:-amp
+      node.port.onmessage({data:{frame,start:start+i++*20,peak:amp/32768}})
+    }
+    for(let n=0;n<350;n++)pulse(490)
+  })
+  assert.equal(await phase(),'light')
+  await page.evaluate(()=>{pulse(2500);pulse(2000)})
+  assert.equal(await phase(),'awake')
+  await close()
   assert.deepEqual(errors,[])
   assert.deepEqual(unexpected,[])
   console.log('Delayed mic drain, rapid reopen, old model during warmup and continuous capture passed')
