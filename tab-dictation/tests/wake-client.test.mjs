@@ -1148,3 +1148,55 @@ test('name plus explicit send addresses an existing owned draft, near sounds onl
   await sleep(15)
   assert.equal(sent.length,1)
 })
+
+test('a single common fuzzy syllable routes only the body to the unique named draft',async()=>{
+  for(const line of ['学府月饼，下午开会，立即发送。','学，府 月餅下午开会完毕完毕','雪虎，月丙下午开会立即发送','学府月饼，学府月饼，下午开会立即发送']){
+    const {first,second,hub,log}=fixture({wakeSend:true})
+    hub.ui.end={value:'完毕完毕'}
+    first.el.value=''
+    await first.sync.manage('bind','雪虎月饼',first.el)
+    await second.sync.manage('bind','远海灯塔',second.el)
+    let clicks=0
+    first.ui.button={click(){clicks++}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    assert.match(hub.sync.preview({text:line,start:1,target:'fuzzy'},true),/雪虎月饼.*草稿/)
+    log([line])
+    await sleep(20)
+    assert.equal(first.el.value,'下午开会',line)
+    assert.equal(second.el.value,'draft')
+    assert.equal(clicks,0)
+  }
+})
+
+test('pinyin relaxation is limited to one confusion and never weakens name collision checks',()=>{
+  for(const [a,b] of [['学府月饼','雪虎月饼'],['蓝山星河','南山星河'],['竹雨沙漏','足语沙漏'],['长安月饼','长昂月饼']]){
+    assert.ok(soundsAlike.nearAddress(a,b),a)
+    assert.equal(soundsAlike(a,b),false)
+  }
+  assert.equal(soundsAlike.nearAddress('雪兔月饼','雪虎月饼'),false)
+  assert.equal(soundsAlike.nearAddress('蓝森星河','南生星河'),false)
+  assert.equal(soundsAlike.nearAddress('府月饼','虎月饼'),false)
+})
+
+test('a full pinyin match wins over an initial confusion',async()=>{
+  const {first,second,hub,log}=fixture()
+  await first.sync.manage('bind','雪虎月饼',first.el)
+  await second.sync.manage('bind','雪府月丙',second.el)
+  const text='学府月饼，下午开会完毕完毕'
+  // The second target has an exact phonetic reading and wins over fuzzy.
+  assert.match(hub.sync.preview({text,start:1,target:'fuzzy'}),/雪府月丙/)
+})
+
+test('two equally close pinyin targets are suppressed without a route tone or write',async()=>{
+  const {first,second,hub,log}=fixture()
+  await first.sync.manage('bind','雪虎月饼',first.el)
+  await second.sync.manage('bind','雪府月斌',second.el)
+  const ambiguous='学府月饼，下午开会完毕完毕'
+  assert.match(hub.sync.preview({text:ambiguous,start:2,target:'fuzzy'},true),/重名/)
+  log([ambiguous])
+  await sleep(20)
+  assert.match(hub.ui.status.textContent,/多个近音/)
+  assert.equal(first.el.value,'draft')
+  assert.equal(second.el.value,'draft')
+  assert.deepEqual(hub.ui.cues,[])
+})
