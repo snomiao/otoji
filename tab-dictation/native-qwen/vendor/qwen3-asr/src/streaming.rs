@@ -715,3 +715,12 @@ mod tests {
         assert_eq!(compute_prefix_ids(&state), Some(&[1, 2, 3, 4, 5][..]));
     }
 }
+
+impl StreamingState {
+    /// Zero buffered and accumulated audio before the state is dropped (otoji).
+    pub fn wipe(&mut self) {
+        self.buffer.fill(0.);
+        self.audio_accum.fill(0.);
+        self.text.clear();
+    }
+}

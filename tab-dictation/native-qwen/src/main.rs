@@ -1,5 +1,6 @@
 //! One loopback-only, origin-pinned decoder. Never log or persist requests.
 mod engine;
+mod sessions;
 use anyhow::{ensure, Context, Result};
 use engine::Engine;
 use serde_json::json;
@@ -41,10 +42,30 @@ fn one(req: &Request, key: &'static str, expected: &str) -> bool {
 struct Decoder {
     dir: std::path::PathBuf,
     engine: Option<Engine>,
+    sessions: sessions::Sessions<engine::Stream>,
     last: std::time::Instant,
 }
 
 impl Decoder {
+    // Unloading drops every incremental session with its audio.
+    fn unload(&mut self) {
+        if let Some(engine) = self.engine.as_mut() {
+            self.sessions.clear(engine);
+        }
+        self.engine = None;
+    }
+
+    fn stream(&mut self, request: sessions::Request, pcm: &[i16]) -> sessions::Outcome {
+        let now = std::time::Instant::now();
+        if self.get().is_err() {
+            return sessions::Outcome::Failed;
+        }
+        let Decoder {
+            engine, sessions, ..
+        } = self;
+        sessions.handle(engine.as_mut().expect("loaded above"), request, pcm, now)
+    }
+
     fn get(&mut self) -> Result<&mut Engine> {
         if self.engine.is_none() {
             self.engine = Some(Engine::load(&self.dir)?);
@@ -79,9 +100,10 @@ fn handle(
     };
     let result = match (req.method(), req.url()) {
         (&Method::Options, "/health" | "/prepare" | "/decode") => reply(204, String::new()),
+        (&Method::Options, url) if sessions::parse(url).is_some() => reply(204, String::new()),
         (&Method::Get, "/health") => reply(
             200,
-            json!({"ok":true,"prepare":true,"loaded":engine.engine.is_some(),"model":route.name,"gpu":"Metal","service":"otoji-native"})
+            json!({"ok":true,"prepare":true,"loaded":engine.engine.is_some(),"model":route.name,"gpu":"Metal","service":"otoji-native","stream":1})
                 .to_string(),
         ),
         (&Method::Post, "/prepare")
@@ -111,6 +133,43 @@ fn handle(
                     Ok(text) => reply(200, json!({"text":text}).to_string()),
                     Err(_) => reply(500, "{}".into()),
                 }
+            }
+        }
+        (&Method::Post, url) if url.starts_with("/stream") => {
+            let request = sessions::parse(url);
+            let length = req.body_length().unwrap_or(usize::MAX);
+            match request {
+                Some(request)
+                    if one(&req, "Content-Type", "application/octet-stream")
+                        && length <= LIMIT
+                        && length % 2 == 0 =>
+                {
+                    let mut bytes = vec![0; length];
+                    req.as_reader().read_exact(&mut bytes)?;
+                    let mut pcm: Vec<i16> = bytes
+                        .chunks_exact(2)
+                        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                        .collect();
+                    bytes.fill(0);
+                    let cancel = matches!(request, sessions::Request::Cancel { .. });
+                    let outcome = if cancel && !pcm.is_empty() {
+                        sessions::Outcome::Bad
+                    } else if cancel && engine.engine.is_none() {
+                        sessions::Outcome::Cancelled
+                    } else {
+                        engine.stream(request, &pcm)
+                    };
+                    pcm.fill(0);
+                    match outcome {
+                        sessions::Outcome::Ok(r) => reply(
+                            200,
+                            json!({"text":r.text,"stable":r.stable,"revision":r.revision,"final":r.last})
+                                .to_string(),
+                        ),
+                        other => reply(other.status(), "{}".into()),
+                    }
+                }
+                _ => reply(400, "{}".into()),
             }
         }
         _ => reply(404, "{}".into()),
@@ -145,6 +204,7 @@ fn main() -> Result<()> {
     let mut engine = Decoder {
         dir: model.into(),
         engine: None,
+        sessions: Default::default(),
         last: std::time::Instant::now(),
     };
     if !cfg!(feature = "q4") {
@@ -154,8 +214,11 @@ fn main() -> Result<()> {
         if let Some(req) = server.recv_timeout(std::time::Duration::from_secs(10))? {
             let _ = handle(req, &origin, route, &mut engine);
         }
+        if let Some(e) = engine.engine.as_mut() {
+            engine.sessions.expire(e, std::time::Instant::now());
+        }
         if cfg!(feature = "q4") && engine.last.elapsed().as_secs() >= 120 {
-            engine.engine = None;
+            engine.unload();
         }
     }
 }
