@@ -287,6 +287,10 @@
         if(option?.disabled || (node===button && (select.disabled || gate && !gate.checked))){
           state='disabled'
           hint=setting+(option?.disabled||select.disabled?'不可用':'未开启')
+        }else if(id==='sleep-mode' && option?.selected){
+          const phase=select.dataset.phase
+          state=gate && !gate.checked?'disabled':({on:'awake',loading:'running',light:'light',deep:'deep',word:'word'})[phase]||'idle'
+          hint=setting+' · '+value+' · '+({disabled:'未开启',awake:'清醒',running:'正在唤醒',light:'浅眠',deep:'深眠 · 模型已释放',word:'等待唤醒口令',idle:'未开麦'})[state]
         }else if(id==='second-model'){
           state=option?.selected && select.dataset.phase || 'idle'
           const label={loading:'准备中',running:'识别中',error:'上次精听失败',idle:'待使用'}
@@ -302,9 +306,10 @@
       function sync(){
         const value=select.selectedOptions[0]?.textContent || ''
         caption(button,select.selectedOptions[0])
-        button.title=value
+        const wakeHint=id==='sleep-mode' && button.firstElementChild?.title
+        button.title=wakeHint||value
         button.disabled=select.disabled
-        button.setAttribute('aria-label',title+' · '+value)
+        button.setAttribute('aria-label',wakeHint||title+' · '+value)
         for(const item of menu.children){
           const option=select.options[item.dataset.index]
           item.setAttribute('aria-selected',String(option.selected))
@@ -611,8 +616,10 @@ window.mountSleep = function mountSleep(document,onChange) {
     field('mode').value=values.mode
     field('mode').dispatchEvent(new Event('change',{bubbles:true}))
   })
-  function status(label) {
-    field('state').textContent=label||'未休眠'
+  function status(label,phase='idle') {
+    const mode=field('mode')
+    if(mode.dataset.phase!==phase)mode.dataset.phase=phase
+    field('state').textContent=label||(phase==='idle'?'未开麦':'未休眠')
     field('wake').hidden=!label
   }
   render()
