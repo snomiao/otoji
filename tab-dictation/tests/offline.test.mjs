@@ -66,7 +66,7 @@ test('offline VAD reuses the verified worker only for the dedicated modes',async
     const {get,install}=worker('1')
     await install()
     env.status=0
-    for(const mode of ['vad','vad-webrtc','private']){
+    for(const mode of ['vad','vad-webrtc','smart-turn','private']){
       const path=base+'worker.js?mode='+mode
       assert.equal(await (await get(path,'same-origin')).text(),'offline '+base+'worker.js')
       assert.equal(get(path+'&x=1','same-origin'),undefined)
