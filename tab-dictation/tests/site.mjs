@@ -13,7 +13,7 @@ export async function serveSite() {
   const unexpected = []
   const server = createServer((req,res) => {
     const path = req.url.slice('/dictation/'.length) || 'index.html'
-    const name = ['worker.js?mode=vad','worker.js?mode=vad-webrtc'].includes(path)?'worker.js':path
+    const name = ['worker.js?mode=vad','worker.js?mode=vad-webrtc','worker.js?mode=smart-turn'].includes(path)?'worker.js':path
     if (req.method !== 'GET' || !req.url.startsWith('/dictation/') || !assets.has(name)) {
       unexpected.push(req.method + ' ' + req.url)
       res.writeHead(404).end()

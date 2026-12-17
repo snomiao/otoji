@@ -72,7 +72,9 @@ if (privateOnly) {
   // A stale worker that lacks this guard must not even receive prepare.
   self.postMessage({type:'private-ready'})
 }
-if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
+if (query === '?mode=smart-turn') {
+  import('./smart-turn.js').then(({startTurn})=>startTurn()).catch(()=>self.postMessage({type:'error'}))
+} else if (query === '?mode=vad' || query === '?mode=vad-webrtc') {
   const worker = query === '?mode=vad' ? import('./vad.ts') : import('./vad-webrtc.ts')
   worker.then(({startVad}) => startVad()).catch(() =>
     self.postMessage({type:'error',message:'本地语音检测模型加载失败。'}))
