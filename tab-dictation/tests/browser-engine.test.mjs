@@ -1827,3 +1827,41 @@ test('repeated long speech through the queue streams every sample exactly once',
   assert.equal(log.finalized,2)
   h.socket.close()
 })
+
+test('stream metrics use the injected clock, count only changed drafts and carry no text',async()=>{
+  const h=harness()
+  await h.start()
+  h.query(a,1000,1000)
+  h.audio(1000,23)
+  h.query(a,1000,1460)
+  assert.equal(h.tasks[0].final,false)
+  h.now=1600
+  h.finish(0,'hello')
+  h.audio(1460,40)
+  h.query(a,1000,2260)
+  const drafts=h.tasks.filter(t=>!t.final)
+  assert.ok(drafts.length>=2)
+  h.now=2300
+  h.finish(1,'hello')          // unchanged: not a new draft
+  h.audio(2260,40)
+  h.query(a,1000,3060)
+  h.now=3100
+  h.finish(h.tasks.length-1,'hello world')
+  h.query(a,1000,3060,true)
+  h.audio(3060,20,()=>0)
+  const final=h.tasks.findIndex(t=>t.final)
+  assert.ok(final>0)
+  h.now=4000
+  h.finish(final,'hello world.')
+  const metrics=h.events.filter(e=>e.type==='stream-metrics')
+  assert.equal(metrics.length,1)
+  const m=metrics[0]
+  assert.equal(m.firstDraftMs,600)
+  assert.equal(m.drafts,2)
+  assert.equal(m.draftGapMs,1500)
+  assert.ok(m.finalMs>0 && m.finalMs<1000,String(m.finalMs))
+  assert.deepEqual(Object.keys(m).sort(),['audioMs','draftGapMs','drafts','elapsedMs','finalMs','firstDraftMs','type'])
+  // A cancelled session emits nothing further.
+  h.socket.close()
+  assert.equal(h.events.filter(e=>e.type==='stream-metrics').length,1)
+})

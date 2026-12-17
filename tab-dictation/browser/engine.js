@@ -413,6 +413,33 @@
       if (!this.speaker || job.allowed !== undefined) this.complete()
     }
 
+    // Wall-clock timing of changed nonempty drafts per utterance. Numbers
+    // only: no text, audio or destination leaves through this event.
+    draft(target, index) {
+      const now = Date.now()
+      const drafts = target.drafts ??= new Map()
+      const d = drafts.get(index)
+      if (!d) {
+        drafts.set(index, {first:now, last:now, gaps:[]})
+        if (drafts.size > 16) drafts.delete(drafts.keys().next().value)
+      } else {
+        d.gaps.push(now - d.last)
+        d.last = now
+      }
+    }
+
+    timing(target, index, speech, audioMs, elapsedMs) {
+      const d = target.drafts?.get(index)
+      target.drafts?.delete(index)
+      if (this.remote || !speech || !Number.isFinite(speech.start) || !Number.isFinite(speech.end)) return
+      const now = Date.now()
+      const gaps = d?.gaps.slice().sort((x,y) => x-y)
+      const gap = gaps?.length ? gaps[gaps.length >> 1] : null
+      this.emit({type:'stream-metrics', firstDraftMs:d ? Math.max(0,d.first - speech.start) : null,
+        draftGapMs:gap, finalMs:Math.max(0,now - speech.end), drafts:d ? d.gaps.length + 1 : 0,
+        audioMs:audioMs ?? null, elapsedMs:elapsedMs > 0 ? elapsedMs : null})
+    }
+
     complete() {
       const { target, index, words, final, rolling, whole, speech, text, allowed, audioMs, elapsedMs } = this.busy
       this.busy = null
@@ -428,11 +455,13 @@
         const next = rolling && !whole ? mergePreview(target.results[index], recognized) : recognized
         target.speechTimes[index] = next ? speech : undefined
         if (next !== target.results[index]) {
+          if (!final && next) this.draft(target, index)
           target.results[index] = next
           target.version++
           if (target.reason === 'written') target.reason = 'waiting'
         }
       }
+      if (final) this.timing(target, index, speech, audioMs, elapsedMs)
       // The serial worker finishes final jobs in utterance order.
       if (final) {
         target.finalized = index + 1
