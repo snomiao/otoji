@@ -72,6 +72,10 @@ otoji_install() (
       [[ -f $src/$component/Cargo.lock ]] || fail "Missing lock file in $component"
       cargo build --release --locked --jobs 1 --manifest-path "$src/$component/Cargo.toml" --target-dir "$stage/target"
     done
+    # The pinned release may predate the optional BYOK transport.
+    if [[ -x $stage/target/release/otoji-live-relay ]]; then
+      mv "$stage/target/release/otoji-live-relay" "$out/bin/otoji-live-relay"
+    fi
     for name in otoji-server otoji-connect; do
       [[ -x $stage/target/release/$name ]] || fail "Missing Rust binary $name"
       mv "$stage/target/release/$name" "$out/bin/$name"
