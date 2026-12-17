@@ -196,7 +196,9 @@
         this.nextDraft = this.length + RATE * (queue.draftInterval || .28)
       }
       this.silent = voiced ? 0 : this.silent + samples.length
-      if (this.silent >= queue.endpointSamples || this.length >= RATE * 12) {
+      const hold = !queue.finishing && !queue.remote && !queue.speaker &&
+        globalThis.otojiTurn?.hold(this, queue.endpointSamples)
+      if ((!hold && this.silent >= queue.endpointSamples) || this.length >= RATE * 12) {
         this.finish(queue)
       } else if (!queue.finishing && !queue.remote && !queue.speaker && this.length >= this.nextDraft && !this.jobs && !queue.busy) {
         this.nextDraft = this.length + RATE * (queue.draftInterval || .6)
@@ -205,6 +207,7 @@
     }
 
     finish(queue) {
+      globalThis.otojiTurn?.reset(this)
       if (this.live) queue.push(this, true)
       this.live = false
       this.chunks = []
