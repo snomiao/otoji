@@ -2,86 +2,106 @@ import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
 import {serveSite} from './site.mjs'
 const site=await serveSite()
-const b=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--disable-gpu']})
+const b=await chromium.launch({executablePath:process.env.CHROME_PATH,args:['--disable-gpu','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--mute-audio']})
 try{
   const p=await b.newPage({serviceWorkers:'block'})
-  p.setDefaultTimeout(6000)
+  p.setDefaultTimeout(8000)
+  const errors=[]
+  p.on('pageerror',e=>errors.push(e.message))
   await p.route('**/*',r=>r.request().url().startsWith(site.root)?r.continue():r.abort())
   await p.goto(site.root)
-  await p.evaluate(()=>{
-    const real=setTimeout
-    const timers=window.timers=[]
-    window.setTimeout=(fn,ms,...args)=>{
-      if(fn.name==='tick'){
-        timers.push({fn,ms})
-        return 900000+timers.length
-      }
-      return real(fn,ms,...args)
-    }
-    const root=document.createElement('section')
-    root.id='smart-test'
-    document.body.append(root)
-    const paths=[
-      ['qwen','jr',1800],['lite','jr',1100],['browser-lite','browser',800],
-      ['byok','api',100],['off','disabled',10],['unsafe','blocked',10]
-    ].map(([mode,device,speed])=>({mode,id:mode,label:mode,device,speed,browser:device==='browser',
-      remote:device!=='browser',safe:mode!=='unsafe',enabled:mode!=='off'}))
-    const tests=window.tests={paths,busy:false,delayed:false,count:0,peak:0,calls:[],overlap:false}
-    const active=new Set()
-    const abort=new AbortController()
-    tests.cancel=()=>abort.abort()
-    tests.router=TabDictationLatency.mount({root,signal:abort.signal,paths:()=>paths,current:()=>null,
-      idle:()=>!tests.busy,
-      benchmark:async(path,pcm,signal)=>{
-        if(active.has(path.device))tests.overlap=true
-        active.add(path.device)
-        tests.peak=Math.max(tests.peak,active.size)
-        tests.calls.push(path.mode)
-        tests.count++
-        try{
-          if(tests.delayed)await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
-          else await new Promise(resolve=>real(resolve,10))
-          signal.throwIfAborted()
-          // Simulate a fixed throughput across randomly sampled clip lengths.
-          return {text:path.mode==='byok'?'':tests.reference,elapsedMs:path.speed*pcm.length/64000}
-        }finally{active.delete(path.device)}
-      }})
-    tests.ids=paths.map(p=>p.id)
-    const audio=window.otojiDemoAudio
-    window.otojiDemoAudio=async index=>{
-      const clips=await audio(index)
-      tests.reference=clips[0].reference
-      return clips
-    }
-  })
-  const root=p.locator('#smart-test')
-  await root.locator(':scope > button').click()
-  assert.equal(await p.evaluate(()=>timers.length),0)
-  await root.locator('#smart-asr').check()
-  await p.keyboard.press('Escape')
+  await p.locator('#sleep-enabled').check()
+  await p.locator('#asr-model-trigger').click()
+  await p.locator('.asr-matrix button[value="lite"]').click()
+  await p.locator('#asr-model-trigger').click()
+  await p.locator('#asr-test').click()
+  const box=p.locator('#asr-benchmark .smart-routing')
+  await box.locator('#smart-asr').check()
+  // Exercise real browser VAD on the bundled Chinese FLEURS recording.
   await p.evaluate(async()=>{
-    tests.busy=true
-    await timers.shift().fn()
-    tests.busy=false
+    const [clip]=await window.otojiDemoAudio('0')
+    window.sizes=[]
+    window.OtojiBenchmark.run=async(_,pcm)=>{
+      sizes.push(pcm.length)
+      return {text:clip.reference,elapsedMs:240}
+    }
   })
-  assert.equal(await p.evaluate(()=>tests.count),0)
-  for(let i=0;i<2;i++)await p.evaluate(()=>timers.shift().fn())
-  const state=await p.evaluate(()=>({peak:tests.peak,calls:tests.calls,overlap:tests.overlap,
-    best:tests.router.recommend(tests.ids),next:timers[0].ms,
-    saved:Object.keys(localStorage).filter(k=>k.startsWith('otoji.smartASR')).map(k=>[k,localStorage[k]])}))
-  assert.equal(state.peak,3)
-  assert.equal(state.overlap,false)
-  assert.deepEqual(state.calls.sort(),['browser-lite','browser-lite','byok','byok','lite','qwen'])
-  assert.equal(state.best,'browser-lite')
-  assert.ok(state.next>=180000 && state.next<=360000)
-  assert.doesNotMatch(JSON.stringify(state.saved),/byok|reference|transcript|token/)
-  await p.evaluate(()=>{tests.delayed=true;tests.task=timers.shift().fn()})
-  await p.waitForFunction(()=>tests.count===9)
-  await p.evaluate(async()=>{tests.router.interrupt();await tests.task})
-  assert.equal(await p.evaluate(()=>{tests.paths[2].enabled=false;return tests.router.recommend(tests.ids)}),'lite')
-  await root.locator(':scope > button').click()
-  await root.locator('#smart-asr').uncheck()
-  assert.equal(await p.evaluate(()=>tests.router.recommend(tests.ids)),undefined)
-  await p.evaluate(()=>tests.cancel())
-  console.log('Idle probes, host isolation, API simulation, cancellation, opt-out and quality guard passed')
+  await box.locator('#smart-optimize').click()
+  await box.getByText(/本次优选/).waitFor({timeout:20000}).catch(async e=>{console.log(errors,await box.innerText());throw e})
+  const vad=await box.innerText()
+  assert.match(vad,/Silero/)
+  assert.match(vad,/WebRTC/)
+  assert.match(vad,/自适应音量/)
+  console.log('VAD retained samples',await p.evaluate(()=>sizes))
+  assert.equal(await p.evaluate(()=>sizes.length),3)
+  await p.keyboard.press('Escape')
+  await p.locator('#sleep-enabled').uncheck()
+  await p.locator('#asr-model-trigger').click()
+  await p.locator('#asr-test').click()
+  await box.locator('#personal-samples summary').click()
+  await box.getByText('录制样音',{exact:true}).click()
+  await box.getByText('结束录制',{exact:true}).waitFor()
+  await p.waitForTimeout(1700)
+  await box.getByText('结束录制',{exact:true}).click()
+  await box.getByPlaceholder('输入准确的原话').fill('个人测试样音')
+  await box.getByText('保存并启用',{exact:true}).click()
+  await box.locator('summary').filter({hasText:'1/1'}).waitFor()
+  await p.evaluate(()=>{
+    window.runs=[]
+    window.OtojiBenchmark.run=async(item,pcm)=>{
+      runs.push([item.mode,pcm.length])
+      return {text:'个人测试样音',elapsedMs:320}
+    }
+  })
+  await box.locator('#smart-optimize').click()
+  await box.getByText(/本次优选/).waitFor().catch(async e=>{console.log(errors,await box.innerText());throw e})
+  assert.match(await box.innerText(),/正文 100%/)
+  assert.equal(await p.evaluate(()=>runs.length),1)
+  assert.equal(await p.evaluate(()=>JSON.stringify(localStorage).includes('个人测试样音')),false)
+  await box.locator('select[aria-label="当前环境"]').press('ArrowDown')
+  await box.locator('summary').filter({hasText:'0/0'}).waitFor()
+  assert.doesNotMatch(await box.innerText(),/本次优选/)
+  await box.locator('select[aria-label="当前环境"]').press('ArrowUp')
+  await box.getByText(/沿用本机/).waitFor()
+  await p.keyboard.press('Escape')
+  await p.evaluate(()=>{
+    const root=document.createElement('section')
+    document.body.append(root)
+    const paths=['lite','browser-lite','byok'].map((mode,i)=>({mode,id:mode,label:mode,enabled:true,browser:i!==2,remote:i===2}))
+    window.called=[]
+    window.change=[]
+    const controller=new AbortController()
+    const router=window.testRouter=TabDictationLatency.mount({
+      root,signal:controller.signal,paths:()=>paths,current:()=>paths[0],idle:()=>true,
+      chainContext:()=>({settings:{enabled:false},pipeline:{replay:async pcm=>({pcm:pcm.slice(),elapsedMs:15}),route:t=>t}}),
+      applyChain:(r,live)=>{if(live)change.push(r.mode)},
+      benchmark:async path=>{
+        called.push(path.mode)
+        return {text:'个人测试样音',elapsedMs:path.mode==='lite'?2000:100}
+      }
+    })
+    window.observe=value=>router.log({target:'a',start:++window.index,segments:[{confidence:value}],sentences:['a'],finalized:1})
+    window.index=0
+  })
+  await p.waitForFunction(()=>document.querySelectorAll('#personal-samples summary')[1].textContent.includes('1/1'))
+  await p.evaluate(()=>{for(let i=0;i<9;i++)observe(.99);observe(.3);observe(.3)})
+  assert.deepEqual(await p.evaluate(()=>called),[])
+  await p.evaluate(()=>observe(.3))
+  await p.waitForFunction(()=>change.length>0)
+  assert.deepEqual(await p.evaluate(()=>[called,change]),[['lite','browser-lite'],['browser-lite']])
+  // A new manual run starts without remote permission. Consent covers one run only.
+  const extra=p.locator('body > section').filter({has:p.locator('#smart-asr')}).last()
+  await extra.locator(':scope > button').click()
+  const cloud=extra.locator('.smart-routing > label').filter({hasText:'本次允许'}).locator('input')
+  assert.equal(await cloud.isChecked(),false)
+  await cloud.check()
+  await extra.locator('#smart-optimize').click()
+  await extra.getByText(/本次优选/).waitFor()
+  assert.equal(await cloud.isChecked(),false)
+  assert.equal(await p.evaluate(()=>called.filter(id=>id==='byok').length),1)
+  await extra.locator('#smart-optimize').click()
+  await p.waitForFunction(()=>called.length===7)
+  assert.equal(await p.evaluate(()=>called.filter(id=>id==='byok').length),1)
+  assert.deepEqual(errors,[])
+  console.log('Personal recording, isolated environment cache, stable healthy route and local-only degraded recovery passed')
 }finally{await b.close();site.close()}
