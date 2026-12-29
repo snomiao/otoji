@@ -1308,6 +1308,10 @@ async fn drive_plain<P: AsrProvider + 'static>(
     let mut last_ptt_stem: Option<String> = None;
 
     while let Some(ev) = event_rx.recv().await {
+        // The caller types the text of a held recording, so it goes out before
+        // the recording is saved.
+        let sent = !matches!(ev, otoji::core::AsrEvent::PttFinal { .. }) || emit(&ev).is_ok();
+
         // Persist finalized segments + sidecar artifacts (wav/srt) into
         // the notes store. Best-effort: failures are logged, not raised.
         match &ev {
@@ -1336,12 +1340,12 @@ async fn drive_plain<P: AsrProvider + 'static>(
             }
             _ => {}
         }
+        if !sent {
+            break;
+        }
         match &ev {
             otoji::core::AsrEvent::PttFinal { text, lang, .. } => {
-                // 1. Emit RAW ptt_final IMMEDIATELY so consumer types ASAP.
-                if emit(&ev).is_err() {
-                    break;
-                }
+                // 1. The RAW ptt_final went out above.
 
                 // 2. Spawn polish + optional translation + TTS in background.
                 let raw = text.clone();
