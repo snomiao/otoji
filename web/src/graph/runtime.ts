@@ -1916,8 +1916,13 @@ export class GraphRuntime {
       const sinkId = this.graph.nodes[id]?.config?.sinkId as string | undefined;
       let ctx: AudioContext | null = null;
       let chain: Promise<void> = Promise.resolve();
+      let cancelPlayback: (() => void) | undefined;
+      // The graph can be draining other nodes, or already restarted with a new speaker.
+      let stopped = false;
+      const cancelled = () => stopped || !this.running;
       return {
         input: (_port, msg) => {
+          if (cancelled()) return;
           const m = msg as Partial<TranscriptMsg> & Partial<SegmentMsg>;
           const audio: SegmentMsg | null = m.audio
             ? m.audio
@@ -1926,6 +1931,7 @@ export class GraphRuntime {
               : null;
           if (!audio || !audio.samples.length) return;
           chain = chain.then(async () => {
+            if (cancelled()) return;
             try {
               if (!ctx) {
                 const AudioCtor: typeof AudioContext = (window as any).AudioContext || (window as any).webkitAudioContext;
@@ -1934,9 +1940,11 @@ export class GraphRuntime {
                 // not in all browsers/headless, so guard it.
                 if (sinkId && typeof (ctx as any).setSinkId === "function") {
                   await (ctx as any).setSinkId(sinkId).catch(() => {});
+                  if (cancelled()) return;
                 }
               }
               if (ctx.state === "suspended") await ctx.resume().catch(() => {}); // autoplay policy
+              if (cancelled()) return;
               const buf = ctx.createBuffer(1, audio.samples.length, audio.sampleRate);
               buf.copyToChannel(audio.samples as Float32Array<ArrayBuffer>, 0);
               const source = ctx.createBufferSource();
@@ -1946,13 +1954,23 @@ export class GraphRuntime {
               await new Promise<void>((resolve) => {
                 source.onended = () => resolve();
                 source.start();
+                cancelPlayback = () => {
+                  source.onended = null;
+                  try { source.stop(); } catch { /* already ended */ }
+                  // Closing the context need not deliver an ended event.
+                  resolve();
+                };
               });
+              cancelPlayback = undefined;
             } catch (e) {
               this.hooks.onError?.(e instanceof Error ? e : new Error(String(e)));
             }
           });
         },
         stop: async () => {
+          if (stopped) return;
+          stopped = true;
+          cancelPlayback?.();
           await ctx?.close().catch(() => {});
         },
       };
