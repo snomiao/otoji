@@ -1663,21 +1663,21 @@ export class GraphRuntime {
             // Pass through the original text on any failure (no WebGPU, download
             // error, inference error) so downstream sink/recordings keep working.
             let text = tr.text;
+            let lang = tr.lang;
             try {
-              // Feed SenseVoice's detected source language so the provider can skip
-              // its own detection (browser API) / steer the prompt (LLM).
-              if (provider.isAvailable()) text = await provider.translate(tr.text, targetLang, modelId, tr.lang ?? cfgSourceLang, promptTemplate);
+              if (provider.isAvailable()) {
+                text = await provider.translate(tr.text, targetLang, modelId, tr.lang ?? cfgSourceLang, promptTemplate);
+                // The browser provider returns the input verbatim on internal failures.
+                if (provider !== browserTranslate || text !== tr.text) lang = langNameToCode(targetLang) ?? undefined;
+              }
             } catch (e) {
               this.hooks.onError?.(e instanceof Error ? e : new Error(String(e)));
             }
             this.hooks.onRecognized?.(id, text);
-            // The text is now in the target language, so `lang` becomes the target
-            // code — keeps the sink badge accurate AND lets a chained translate node
-            // use the correct source. Carry CTC timing through for the cue's SRT.
             this.emit(id, "out", {
               text,
               audio: tr.audio,
-              lang: langNameToCode(targetLang) ?? undefined,
+              lang,
               emotion: tr.emotion, // emotion/event describe the source audio — unchanged
               event: tr.event,
               tStartMs: tr.tStartMs,

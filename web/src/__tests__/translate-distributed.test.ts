@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Capture the mic-vad callbacks so the test can fire a "spoken" segment, and
 // stub the heavy/native bits (mic, SenseVoice, WebLLM) so we test ONLY the
@@ -37,6 +37,8 @@ vi.mock("../providers/translate/webllm", () => ({
 import { GraphRuntime, type Transport } from "../graph/runtime";
 import type { EdgeFrame } from "../graph/frames";
 import { emptyGraph, type VoiceGraph } from "../graph/model";
+import { browserTranslate } from "../providers/translate/browser-translator";
+import { webllmTranslate } from "../providers/translate/webllm";
 
 /** Two-device in-memory mesh: each side's send() delivers to the other's receiver. */
 function meshPair() {
@@ -118,7 +120,6 @@ describe("cross-device translate routing", () => {
   it("runs the translate model only on its owning device", async () => {
     const graph = distGraph();
     const { transportA, transportB } = meshPair();
-    const { webllmTranslate } = await import("../providers/translate/webllm");
     const warmA = vi.spyOn(webllmTranslate, "warm");
 
     // Device A owns no translate node, so it must not warm a translate model.
@@ -133,5 +134,59 @@ describe("cross-device translate routing", () => {
 
     await rtA.stop();
     await rtB.stop();
+  });
+});
+
+describe("translate output language", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // Run only the translator's device and inject a text-only transcript.
+  async function route(lang?: string, type: "translate" | "browser-translate-api" = "translate") {
+    const graph = distGraph();
+    graph.nodes.tr.type = type;
+    const { transportA, transportB } = meshPair();
+    const output = new Promise<EdgeFrame>((resolve) => transportA.setReceiver(resolve));
+    const onError = vi.fn();
+    const rt = new GraphRuntime(graph, { self: { myId: "B", deviceIds: ["A", "B"], transport: transportB }, onError });
+    await rt.start();
+    const timing = { tStartMs: 125, tEndMs: 875 };
+    transportA.send("B", { kind: "edge", target: "tr", port: "in", mtype: "transcript", text: "Hello", lang, ...timing });
+    const frame = await output;
+    await rt.stop();
+    expect(frame).toMatchObject(timing);
+    return { frame, onError };
+  }
+
+  it.each(["en-US", undefined])("keeps the source language %s when translation is unavailable", async (lang) => {
+    vi.spyOn(webllmTranslate, "isAvailable").mockReturnValue(false);
+    const translate = vi.spyOn(webllmTranslate, "translate");
+    const { frame } = await route(lang);
+    expect(translate).not.toHaveBeenCalled();
+    expect(frame.text).toBe("Hello");
+    expect(frame.lang).toBe(lang);
+  });
+
+  it("keeps the source language and reports a translation error", async () => {
+    const error = new Error("translation failed");
+    vi.spyOn(webllmTranslate, "translate").mockRejectedValue(error);
+    const { frame, onError } = await route("en");
+    expect(onError).toHaveBeenCalledWith(error);
+    expect(frame).toMatchObject({ text: "Hello", lang: "en" });
+  });
+
+  it.each([
+    ["Hello", "en"],
+    ["[Japanese] Hello", "ja"],
+  ])("labels browser output %s as %s", async (text, lang) => {
+    vi.spyOn(browserTranslate, "warm").mockResolvedValue(undefined);
+    vi.spyOn(browserTranslate, "isAvailable").mockReturnValue(true);
+    vi.spyOn(browserTranslate, "translate").mockResolvedValue(text);
+    const { frame } = await route("en", "browser-translate-api");
+    expect(frame).toMatchObject({ text, lang });
+  });
+
+  it("uses the target language code after successful translation", async () => {
+    const { frame } = await route("en");
+    expect(frame).toMatchObject({ text: "[Japanese] Hello", lang: "ja" });
   });
 });
