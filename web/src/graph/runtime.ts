@@ -1538,7 +1538,7 @@ export class GraphRuntime {
               // Two-pass (M6.3): audio tagged with a provisional's identity
               // makes this result the final revision that supersedes it.
               ...(seg.segmentId !== undefined && seg.revision !== undefined
-                ? { segmentId: seg.segmentId, revision: seg.revision + 1, replacesRevision: seg.revision, status: "final" as const }
+                ? { sourceId: seg.sourceId, segmentId: seg.segmentId, revision: seg.revision + 1, replacesRevision: seg.revision, status: "final" as const }
                 : {}),
             } as TranscriptMsg;
             this.emit(id, "out", caption);
