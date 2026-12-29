@@ -12,8 +12,10 @@ A consumer (like CapsLockX) drives PTT via Unix signals:
 | `SIGUSR1` | Start a PTT segment — otoji begins accumulating PCM into a separate `ptt_buf` |
 | `SIGUSR2` | End the PTT segment — otoji transcribes and emits `ptt_final`, clears state |
 
-While a segment is active, otoji emits `ptt_partial` events every `partial_ms`
-(re-decoding the growing buffer).
+While a segment is active, otoji emits `ptt_partial` events, at most one every
+`partial_ms`. Each one decodes the recording from its beginning, and the final
+text has to wait for the one that is running. So they may take a third of the
+time at most: in a long recording, or on a slow computer, they come less often.
 
 ### Events on stdout (`--plain` mode)
 
@@ -24,7 +26,9 @@ While a segment is active, otoji emits `ptt_partial` events every `partial_ms`
 ```
 
 The normal VAD-driven `partial`/`final` events continue to fire in parallel
-(useful for an always-on overlay).
+(useful for an always-on overlay). When the computer does not keep up, the
+segment goes first: the parallel events come later, and may miss words that are
+in `ptt_final`. In standby they stay off, and only `vad` events come in parallel.
 
 ### Minimum segment length
 
