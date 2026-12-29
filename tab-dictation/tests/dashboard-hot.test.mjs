@@ -1126,7 +1126,7 @@ test('delayed ASR overlapping playback or tail cannot trigger named delivery',as
   const h=fixture({playing:()=>playback,activity:()=>{}})
   const deliveries=[]
   h.field('wake-enabled').checked=true
-  h.document.addEventListener('tab-dictation:wake-log',e=>deliveries.push(JSON.parse(e.detail).text))
+  h.document.addEventListener('tab-dictation:wake-log',e=>deliveries.push(JSON.parse(e.detail)))
   await h.start()
   const send=i=>{
     const frame=new ArrayBuffer(648)
@@ -1150,7 +1150,18 @@ test('delayed ASR overlapping playback or tail cannot trigger named delivery',as
   recognize(before,during,'跨播放边界')
   recognize(before,before,'播放前')
   recognize(after,after,'尾音后')
-  assert.deepEqual(deliveries,['播放前','尾音后'])
+  assert.deepEqual(deliveries.map(row=>row.text),['播放前','尾音后'])
+  // A target keeps cumulative results. Silence between commands can contain
+  // TTS, and a suppressed sentence must not return in a later snapshot.
+  const snapshot=(sentences,stamps)=>h.sockets[0].log({
+    target:'no-target-1',reason:'no-target',speechStart:before,speechEnd:after+20,
+    sentences,text:sentences.join(' '),finalized:sentences.length,
+    segments:stamps.map(start=>({start,end:start+20}))
+  })
+  snapshot(['播放前','恢复'],[before,after])
+  snapshot(['播放前','尾音中','继续'],[before,tail,after])
+  assert.deepEqual(deliveries.slice(2).map(row=>row.text),['播放前 恢复','播放前 继续'])
+  assert.deepEqual(deliveries.at(-1).sentences,['播放前','','继续'])
   h.emit('stop')
 })
 

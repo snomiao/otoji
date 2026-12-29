@@ -771,10 +771,27 @@
     // The capture clock is independent of ASR, network latency and routing.
     // Web Speech exposes no reference PCM. Use the native playback edges
     // and a short-lived output envelope, not a claim of echo cancellation.
-    function overlapsReading(s, msg) {
-      const start=msg.speechStart, end=msg.speechEnd ?? start
+    function overlapsReading(s, msg, index) {
+      const segment=msg.segments?.[index]
+      const timed=Number.isFinite(segment?.start) && Number.isFinite(segment?.end) && segment.end>=segment.start
+      const start=timed ? segment.start : msg.speechStart
+      const end=timed ? segment.end : msg.speechEnd ?? start
+      // Precise segments end just after the last voiced sample. Keep the
+      // conservative inclusive boundary for older servers and point events.
       return Number.isFinite(start) && Number.isFinite(end) &&
-        s.readingWindows?.some(window=>start<window.end && end>=window.start)
+        s.readingWindows?.some(window=>start<window.end &&
+          (timed && end>start ? end>window.start : end>=window.start))
+    }
+    // Each target sends cumulative snapshots. A pause between sentences may
+    // contain a whole reply. Keep sentence indices stable for wake and radio
+    // receipts, without replaying text suppressed in an earlier snapshot.
+    function guardReading(s,msg) {
+      if (!overlapsReading(s,msg)) return msg
+      if (!Array.isArray(msg.sentences) || !Array.isArray(msg.segments) ||
+          msg.segments.length!==msg.sentences.length || overlapsReading(s,msg,msg.sentences.length-1)) return null
+      const sentences=msg.sentences.map((text,i)=>overlapsReading(s,msg,i)?'':text)
+      if (sentences.every((text,i)=>text===msg.sentences[i])) return msg
+      return {...msg,sentences,text:sentences.filter(Boolean).join(' '),delivered:''}
     }
     function readingDetector(s) {
       let noise = .002, attack = 0, quiet = 0, speaking = false
@@ -1819,8 +1836,8 @@
       const first=seen.get(key)||0
       if (msg.finalized<=first) return
       seen.set(key,msg.finalized)
-      const valid=()=>current===s && wake.checked && epoch===wakeEpoch && !overlapsReading(s,msg)
       for (let i=first;i<msg.finalized;i++) {
+        const valid=()=>current===s && wake.checked && epoch===wakeEpoch && !overlapsReading(s,msg,i)
         const text=msg.sentences[i]
         if (!msg.voiceFlags?.[i] && (!text || (!msg.radioIndices?.includes(i) && !localPolish(text)))) continue
         s.pendingWake=(s.pendingWake||0)+1
@@ -3345,12 +3362,12 @@
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
               archive?.capture(data.frame,stamp)
-            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
-              second?.capture(data.frame,stamp)
             if (!buffered && !s.key) return
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
             const rms = s.registering ? 0 : senseSpeech(data.frame)
+            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
+              second?.capture(data.frame,stamp)
             if(rms>.003)s.lastSound=Date.now()
             if(!s.registering && Number.isFinite(rms)){
               // Follow the noise floor, with slow attack so speech peaks don't
@@ -3837,6 +3854,8 @@
                 if(s.key && !s.gate?.match(msg))journal?.record({...msg,voiceFlags:[]})
                 return
               }
+              msg=guardReading(s,msg)
+              if(!msg)return
               if (s.micOff || s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
                 if(s.key){
                   const note=routing()?voiceRouter.route(msg):msg
@@ -3844,9 +3863,6 @@
                 }
                 return
               }
-              // A result can arrive after playback finished. Use capture
-              // times, not callback arrival, to keep it out of command routing.
-              if (overlapsReading(s,msg)) return
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
               if(routing()){
                 msg=voiceRouter.route(msg)

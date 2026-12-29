@@ -108,6 +108,17 @@ class Endpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["recognizedAt"], 2500)
         self.assertFalse(list(timeline.log_events()))
 
+    async def test_cumulative_log_keeps_each_sentence_capture_interval(self):
+        engine = Recognizer(Audio())
+        target = SimpleNamespace(start=1000, engine=engine, released=False)
+        engine.feed_at(16000, VOICE + SILENT * 5 + VOICE + SILENT)
+        await asyncio.gather(*engine.jobs)
+        event = Entry().snapshot("a", target, False)
+        self.assertEqual(event["sentences"], ["test", "test"])
+        self.assertEqual(event["segments"], [{"start": 1000, "end": 1032},
+                                            {"start": 1160, "end": 1224}])
+        self.assertEqual((event["speechStart"], event["speechEnd"]), (1000, 1224))
+
     async def test_gap_has_no_focus_and_padded_tail_does_not_extend_speech(self):
         timeline = Timeline(lambda: Recognizer(Audio()), log_gaps=True)
         timeline.frame(1000, VOICE[:640], 2300)
