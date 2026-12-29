@@ -87,11 +87,11 @@
         !['local','cloud'].includes(mode) || typeof raw !== 'string') return
     const safe = !!(localPolish(raw) && localPolish(text))
     document.dispatchEvent(new CustomEvent('tab-dictation:candidate', {detail:JSON.stringify({
-      target, tab, page, index, mode, rewrite:mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
+      target, tab, page, index, mode, ...(message.processed ? {processed:true,failed:!!message.failed} : {}), rewrite:!message.processed && mode === 'cloud' && !!document.getElementById('polish-rewrite')?.checked, raw:safe ? raw : '', text:safe ? text : ''
     })}))
   }
 
-  function localSuggestions(msg, first) {
+  function localSuggestions(msg, first, publish=deliveryCandidate) {
     // Reconstruct the receipt rather than trusting a possibly stale sentence
     // count. Blank or truncated editors are never acknowledged as complete.
     if (msg.reason !== 'written' || !msg.text || !msg.delivered || !msg.text.startsWith(msg.delivered) ||
@@ -109,7 +109,7 @@
     if (at !== msg.text.length) return first
     for (let index=first; index<msg.finalized; ++index) {
       const raw = msg.sentences[index]
-      deliveryCandidate({target:msg.target,tab:msg.tab,page:msg.page,index,raw,text:localPolish(raw)},'local')
+      publish({target:msg.target,tab:msg.tab,page:msg.page,index,raw,text:localPolish(raw)},'local')
     }
     return msg.finalized
   }
@@ -136,7 +136,7 @@
     return [host, short, Object.hasOwn(fields, name) ? fields[name] : ''].filter(Boolean).join(' · ') || '无目标'
   }
 
-  function bindJournal(history, listen, signal, polish, mode, activePage) {
+  function bindJournal(history, listen, signal, polish, mode, activePage, translation, pipeline) {
     const box = $('log-list')
     if (!box) return null
     const notes=globalThis.otojiNotes?.mount(history,listen,signal)
@@ -185,7 +185,7 @@
 
     function sync() {
       box.hidden = !count
-      clear.disabled = !count && !history.notebook?.body.length
+      clear.disabled = !notes?.hasOriginals?.() && !count && !history.notebook?.body.length
       $('log-empty').hidden = !!count
       set($('log-count'), count + ' 句')
       if (history.pinned) box.scrollTop = box.scrollHeight
@@ -193,10 +193,10 @@
 
     function refreshNotes(){
       if(!notes)return
-      const ordered=[...views.values()].sort((a,b)=>a.start-b.start)
-      notes.sync(ordered.map(v=>v.note))
+      const rows=notes.sync(Array.from(views.values(),v=>v.note))
+      translation?.filter(rows)
     }
-    if(notes)listen($('notes'),'input',()=>{clear.disabled=!count && !$('notes').value})
+    if(notes)listen($('notes'),'input',()=>{clear.disabled=!notes?.hasOriginals?.() && !count && !$('notes').value})
     function render(entry) {
       let view = views.get(entry.key)
       if (!view) {
@@ -224,7 +224,7 @@
       const times = (entry.timing || []).map((v,i)=>Number.isFinite(v)
         ? ['聚焦','失焦','开始说话','停止说话','识别完成'][i]+' '+new Date(v).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}) : '')
       view.address.title = [entry.title, entry.destination, view.version.textContent, '第 ' + entry.number + ' 段', ...times].filter(Boolean).join(' · ')
-      view.note={key:entry.key,start:entry.start,session:entry.session,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
+      view.note={stopped:entry.stopped,speechStart:entry.timing?.[2],speechEnd:entry.timing?.[3],done:entry.done,skipped:!!history.cleared.get(entry.key),key:entry.key,start:entry.start,session:entry.session,sentences:entry.sentences,tip:view.address.title+' · '+view.status.textContent}
       refreshNotes()
       view.actual.hidden = entry.actual == null
       set(view.actual, entry.actual === '' ? '（未写入文字）' : entry.actual ?? '')
@@ -261,6 +261,32 @@
       })
     }
 
+    const prepared=new Map()
+    function processLine(msg,section,key,prep){
+      const get=i=>pipeline?.refine(msg,i)
+      polish?.update?.(msg,section,key,prep,get)
+      if(polish?.isEnabled?.() && /^[a-f0-9]{32}$/.test(msg.target))return
+      if(!pipeline?.listening() || !['waiting','written','no-target'].includes(msg.reason))return
+      const entry=history.entries.get(key)
+      const start=prep?.index??(entry.heard||0)
+      const limit=prep?.index!=null?start+1:msg.finalized
+      for(let i=start;i<limit;i++){
+        const raw=msg.sentences[i],job=get(i)
+        entry.heard=i+1
+        const publish=text=>{
+          const latest=history.entries.get(key)
+          if(signal.aborted || latest?.session!==history.session || latest?.sentences[i]!==raw ||
+             !['waiting','written','no-target'].includes(latest.reason))return
+          if(job)translation?.polished(key,i,{text:text||raw})
+          if(mode()==='cloud' && msg.reason!=='no-target')
+            pipeline.publish({...msg,index:i,raw,text:job?text:raw},'cloud')
+        }
+        if(job){
+          translation?.polished(key,i,{pending:true})
+          job.then(publish)
+        }else publish(raw)
+      }
+    }
     function record(msg) {
       if (typeof msg.target !== 'string' || !Number.isFinite(msg.start) ||
           !Number.isSafeInteger(msg.version) || msg.version < 0) return
@@ -285,7 +311,7 @@
           .map((k,i)=>msg[k] ?? previous?.timing?.[i] ?? null),
         tab:msg.tab ?? previous?.tab, page:msg.page ?? previous?.page, title:previous?.title,
         destination:msg.site || msg.tab || msg.field ? destination(msg) : previous?.destination || '无目标',
-        dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0,
+        dispatch:previous?.dispatch, localThrough:previous?.localThrough || 0, heard:previous?.heard || 0,
         reason, done:!!(msg.done || previous?.done), stopped:false
       }
       // Delivery is a target-wide snapshot, not necessarily split at sentence
@@ -310,8 +336,15 @@
       const update = offset ? {...msg, sentences, text:sentences.join(' '),
         delivered:msg.text === msg.delivered ? sentences.join(' ') : entry.actual,
         finalized:Math.max(0,(msg.finalized || 0) - offset)} : msg
-      polish?.update?.(update, views.get(key).section, key)
-      if (!offset && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough)
+      translation?.record(key,update.voiceFlags?{...update,sentences:update.sentences.map((t,i)=>update.voiceFlags[i]==='block'?'':t)}:update)
+      const prep=update.voiceFlags && !offset ? 'ordinary' : !offset && pipeline?.prepare()
+      if(update.voiceFlags && (offset || update.reason==='no-target'))return
+      if(prep==='ordinary' && update.reason!=='no-target'){
+        prepared.set(key,update)
+        if(prepared.size>64)prepared.delete(prepared.keys().next().value)
+        if(['sensitive','paused','edited','cancelled'].includes(update.reason))polish?.update?.(update,views.get(key).section,key)
+      }else processLine(update,views.get(key).section,key,prep==='hold')
+      if (!offset && !update.voiceFlags && mode() === 'local') entry.localThrough = localSuggestions(msg,entry.localThrough,pipeline?.publish)
     }
 
     listen(document, 'tab-dictation:receipt', event => {
@@ -350,6 +383,8 @@
         if (entry.session === history.session) history.cleared.set(entry.key, entry.through)
       }
       polish?.clear?.()
+      prepared.clear()
+      translation?.clear()
       notes?.clear()
       history.entries.clear()
       pendingTitles.clear()
@@ -369,9 +404,18 @@
     sync()
     if (!history.pinned) box.scrollTop = history.top
     return {
+      patch:notes?.patch,originals:notes?.originals,showOriginals:notes?.showOriginals,
       begin() { history.session++; history.cleared.clear(); pendingTitles.clear() },
       record,
+      ordinary(row){
+        const key=history.session+'/'+row.target, msg=prepared.get(key)
+        if(!msg || msg.voiceFlags?.[row.index]==='block' || !views.has(key) || !Number.isSafeInteger(row.index) || row.index<0 ||
+           row.tab!==msg.tab || row.page!==msg.page || row.start!==msg.start ||
+           msg.sentences?.[row.index]!==row.text || !(row.index<msg.finalized))return
+        processLine(msg,views.get(key).section,key,{index:row.index})
+      },
       end() {
+        prepared.clear()
         pendingTitles.clear()
         for (const entry of history.entries.values()) {
           if (entry.session !== history.session) continue
@@ -475,6 +519,7 @@
   function sleepGate({read,show,notify,stop,release,reload,send,pressure,vad,level,endpoint,native,activity}) {
     const detector=vad && localVAD({...vad,deliver:classify})
     let speechAt,lastPoll=0
+    const levels=[]
     let cfg = read(), phase = '', last, latest, retry = 0, noise = .002, attack = 0
     let pending = false, disposed = false, recent = [], armed = false, wordSince = 0
     function set(next) {
@@ -486,6 +531,8 @@
     }
     function reset() {
       cfg = read()
+      levels.length=0
+      noise=.002
       detector?.reset(cfg)
       speechAt=undefined
       last = undefined
@@ -494,8 +541,12 @@
       armed = cfg.enabled && cfg.mode==='wake'
       wordSince = Date.now()
       if (phase==='deep') return resume()
-      if (!pending) set(armed?'word':'on')
-      else notify(phase,armed,false)
+      const next=armed?'word':'on'
+      if (!pending && phase!==next) set(next)
+      else {
+        show(phase)
+        if (pending) notify(phase,armed,false)
+      }
     }
     function resume() {
       if (disposed || pending || phase!=='deep') return
@@ -525,6 +576,7 @@
       const neural=Number.isFinite(prob)
       if(frame)level?.(neural ? prob : Math.min(1,Math.max(0,Math.log10(rms/.003))))
       if(latest!==undefined && (stamp<latest || stamp-latest>100)){
+        levels.length=0
         attack=0
         recent=[]
         speechAt=undefined
@@ -537,14 +589,26 @@
       }
       if (last===undefined || stamp<last) last=stamp
       const threshold = .003 * 10 ** cfg.threshold
+      // A fan already above the startup threshold never enters the quiet
+      // branch. Learn steady background independently of that decision.
+      if(!neural && cfg.vad!=='energy'){
+        levels.push(rms)
+        if(levels.length===100){
+          levels.sort((a,b)=>a-b)
+          const floor=levels[10]
+          // Ignore sparse clicks and reject the varying envelope of speech.
+          if(levels[89]<=floor*1.5)noise=Math.min(.04,floor*.65)
+          levels.length=0
+        }
+      }
       const loud = neural ? prob>=(cfg.vad==='webrtc' ? .5 : cfg.threshold) : rms >= (cfg.vad==='energy' ? threshold : Math.max(threshold,noise*2.6))
       activity?.(stamp,!frame || loud)
-      if (!loud) noise = noise*.98 + Math.min(rms,.012)*.02
+      if (!loud) noise = noise*.98 + Math.min(rms,.04)*.02
       const onset=neural?3:2
       attack = loud ? Math.min(onset,attack+1) : 0
       const activePhase=phase==='on'||phase==='word'||phase==='loading'
       const confirmed=attack>=onset || (loud && stamp-speechAt<=Math.max(60,cfg.post))
-      if(activePhase && (confirmed || (!detector && loud)))last=stamp
+      if(activePhase && confirmed)last=stamp
       const idle = stamp-last
       if (cfg.enabled && cfg.mode!=='always' && cfg.mode!=='privacy' && cfg.off && idle>=cfg.off*1000) return stop('静音超时，麦克风已关闭。')
       const light = cfg.light && idle >= Math.max(3000,cfg.light*1000+cfg.post)
@@ -633,6 +697,67 @@
     return {tick,wake,reset,match,unload,busy:()=>pending||phase==='loading',dispose(){disposed=true;recent=[];detector?.dispose()}}
   }
 
+  // Deep links name a view only. Never serialize drafts, destinations, credentials
+  // or room IDs, and never replay microphone, playback or authorization actions.
+  function popupLinks(signal,locations) {
+    if(typeof HTMLDialogElement==='undefined' || !window.history?.replaceState)return
+    const views=new Map([
+      ['chain-dialog',()=>$('chain-open')?.click()],
+      ['asr-benchmark',()=>document.querySelector('#latency > button')?.click()],
+      ['asr-online',()=>locations?.openPresets?.()],
+      ['telegram-guide',()=>$('telegram-open')?.click()],
+      ['install-help',()=>$('install-help')?.showModal()],
+      ['replay-dialog',()=>$('replay-open')?.click()],
+      ['radio-dialog',()=>$('radio-open')?.click()],
+      ['about',()=>$('about')?.showPopover?.()],
+      ['second-options',()=>$('second-options')?.showPopover?.()],
+      ['translate-menu',()=>$('translate-menu')?.showPopover?.()],
+      ['connect-popup',()=>$('connect-popup')?.showPopover?.()]
+    ])
+    for(const id of ['sleep','words','wake','adapter','reply'])
+      views.set(id+'-dialog',()=>$(id+'-config')?.click())
+    for(const id of ['app','extension','mcp','webhooks'])
+      views.set('connector-'+id,()=>window.TabDictationScreen?.connect(id))
+    function name(el){
+      return el.id==='connector-guide'?'connector-'+el.querySelector('[data-guide]:not([hidden])')?.dataset.guide:el.id
+    }
+    const key=()=>location.hash.startsWith('#popup=')?location.hash.slice(7):''
+    const active=()=>Array.from(document.querySelectorAll('dialog[open]')).find(el=>views.has(name(el))) ||
+      [$('about'),$('connect-popup'),$('translate-menu'),$('second-options')].find(el=>el?.showPopover && el.matches(':popover-open'))
+    function remember(changes){
+      // Respect existing anchors, in particular one-shot userscript mic tickets.
+      if(signal.aborted || (location.hash && !views.has(key())))return
+      const popup=active()
+      // A delayed close from a previous view must not erase a new fragment.
+      if(!popup && !changes.some(el=>name(el)===key()))return
+      const hash=popup?'#popup='+name(popup):''
+      if(location.hash===hash)return
+      try{window.history.replaceState(window.history.state,'',location.pathname+location.search+hash)}catch{}
+    }
+    function restore(){
+      const route=key()
+      const popup=active()
+      if(popup){
+        if(name(popup)===route)return
+        if(popup.open)popup.close()
+        else popup.hidePopover()
+      }
+      if(!document.querySelector('dialog[open]'))views.get(route)?.()
+    }
+    document.addEventListener('toggle',event=>{
+      if(event.target.hasAttribute?.('popover') && views.has(name(event.target)))remember([event.target])
+    },{signal,capture:true})
+    // Older browsers support dialog.showModal() without dialog toggle events.
+    const observer=new MutationObserver(records=>{
+      const changed=records.map(r=>r.target).filter(el=>el.localName==='dialog' && views.has(name(el)))
+      if(changed.length)remember(changed)
+    })
+    observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']})
+    signal.addEventListener('abort',()=>observer.disconnect(),{once:true})
+    window.addEventListener('hashchange',restore,{signal})
+    if(views.has(key()))restore()
+  }
+
   function mount(carry, revision = '', history = newJournal()) {
     const ui = new AbortController()
     try { activate(ui, carry, revision, history) }
@@ -680,7 +805,13 @@
             if (!speaking) loud=false
           }
         }
-        if (loud || rendering) s.idleWatch?.interrupt()
+        if(loud || rendering){
+          s.idleWatch?.interrupt()
+          s.probeQuiet=0
+          latency?.interrupt?.()
+          review?.interrupt?.()
+        }else if(!s.probeQuiet)s.probeQuiet=performance.now()
+        s.probeFrame=performance.now()
         if (!overlap && !speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
@@ -725,15 +856,28 @@
       if(!engine?.prepare)throw Error('Browser recognition unavailable')
       return engine
     }
-    const browserASR = mode => mode==='browser-lite' || mode==='browser-qwen'
+    const whisperGPU='browser-whisper-tiny-gpu'
+    const whisperNames={[whisperGPU]:'Whisper Tiny GPU','browser-whisper-tiny':'Whisper Tiny','browser-whisper-base':'Whisper Base'}
+    const isWhisper=mode=>Object.hasOwn(whisperNames,mode)
+    const metalNames={
+      'browser-native':'Whisper Small · Metal',
+      'browser-native-qwen-q4':'Qwen3-ASR 0.6B Q4 · Metal',
+      'browser-native-qwen':'Qwen3-ASR 0.6B BF16 · Metal',
+      'browser-native-qwen-17-q4':'Qwen3-ASR 1.7B Q4 · Metal'
+    }
+    const isMetal=mode=>Object.hasOwn(metalNames,mode)
+    const browserASR = mode => isMetal(mode) || isWhisper(mode) || mode==='browser-lite' || mode==='browser-qwen'
     const decoderMode = mode => browserASR(mode) ? mode.slice(8) : mode
+    const downloads=new Map()
     function cacheBrowserModel(signal,progress,mode) {
       return new Promise((resolve,reject)=>{
         const source=asset('offline-model.js',document.documentElement.dataset.managed==='true'?'mirror':'')
-        if (mode==='qwen') source.searchParams.set('model',mode)
-        const name=mode==='qwen' ? 'Qwen3-ASR' : 'SenseVoice'
+        if (mode!=='lite') source.searchParams.set('model',mode)
+        const name=whisperNames['browser-'+mode] || (mode==='qwen' ? 'Qwen3-ASR' : 'SenseVoice')
         const worker=new Worker(source)
+        downloads.set(mode,worker)
         const finish=ok=>{
+          if(downloads.get(mode)===worker)downloads.delete(mode)
           worker.terminate()
           signal.removeEventListener('abort',cancel)
           if(ok) resolve()
@@ -758,6 +902,37 @@
     const bars = Array.from({ length: 34 }, () => $('wave').appendChild(document.createElement('i')))
     const peaks = bars.map(() => 0)
     let current = null
+    const inputsUI=window.OtojiAudioInputs?.mount({signal:ui.signal,changed:()=>{
+      if(current)return
+      const capture=inputsUI.read()
+      $('action').textContent=capture.display?'开始共享':'开启麦克风'
+      $('detail').textContent=capture.display?'在浏览器选择来源并勾选共享音频。共享内容仅用于笔记和已启用的本地录音。':readyTip()
+    }})
+    const voiceRouter=window.OtojiVoiceRouter?.mount({
+      signal:ui.signal,engine:browserRuntime,running:()=>!!current?.key,
+      ready:()=>scriptReady()&&compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.64')>=0,
+      changed(){
+        if(current?.key)announce(current.key)
+      }
+    })
+    const routing=()=>!!voiceRouter?.enabled()
+    const classifyVoice=()=>wake?.checked||routing()
+    window.OtojiVadCompare?.mount({signal:ui.signal,track:()=>current?.stream?.getAudioTracks()[0],asset})
+    window.otojiMountTurn?.({signal:ui.signal,create:()=>new Worker(asset('worker.js?mode=smart-turn'),{type:'module'})})
+    const streamBox=$('metal-stream')
+    try{if(streamBox)streamBox.checked=localStorage.getItem('otoji.metal.stream')==='on'}catch{}
+    streamBox?.addEventListener('change',()=>{
+      try{localStorage.setItem('otoji.metal.stream',streamBox.checked?'on':'off')}catch{}
+    },{signal:ui.signal})
+    const streamOptions=()=>({incremental:!!streamBox?.checked})
+    const live=window.otojiMountLive?.({signal:ui.signal,canStart:()=>{
+      const s=current
+      return !!(s?.ready && s.engine && s.key && !s.gated && !s.registering && !s.noASR &&
+        !s.micOff && !s.externalAudio && !s.catching && !s.replaying && !s.sleeping &&
+        !voiceRouter?.paused() && s.stream?.getAudioTracks().some(t=>t.enabled && t.readyState==='live'))
+    }})
+    let foregroundAt=Date.now()
+    window.addEventListener('focus',()=>{foregroundAt=Date.now()},{signal:ui.signal})
     const sleepUI = window.mountSleep?.(document, (settings,action)=>{
       if (action==='wake') current?.gate?.wake('button')
       else if (current?.externalAudio && settings.enabled && settings.mode==='wake')
@@ -773,12 +948,13 @@
       window.TabDictationLocations.configurePolish=id=>polish?.configure?.(id)
       window.TabDictationLocations.liveStage=stage=>{
         const s=current
-        if(stage==='polish')return polish?.running?.() ? {id:polish.activeModel().replace(/^byok:.*/, 'byok'),state:'running'} : null
+        if(stage==='polish')return polish?.liveStage?.() ?? null
+        if(stage==='wake')return null
         if(!s || s.sleeping || s.noASR)return null
         const gate=stage==='speaker'
         if(gate && !s.gated)return null
-        const id=gate ? s.externalSpeaker?'api':'campp' : s.actual || s.choice
-        const state=!s.ready?'loading':window.TabDictationLocations.running(id) || (gate && s.recognizing)?'running':'ready'
+        const id=gate ? s.externalSpeaker?'byok':'campp' : s.actual || s.choice
+        const state=downloads.has(decoderMode(id))?'downloading':!s.ready?'loading':window.TabDictationLocations.running(id) || (gate && s.recognizing)?'running':'ready'
         return {id,state}
       }
       window.TabDictationLocations.running=id=>{
@@ -787,13 +963,22 @@
         return !!(s.ws.running?.() || s.recognizing || (id==='campp' && s.registering))
       }
       window.TabDictationLocations.inventory = async () => {
-        if (inBrowser) return engine?.modelStatus?.()
+        const withDownloads=rows=>{
+          const copy={...rows}
+          for(const mode of downloads.keys())copy[mode]={...copy[mode],downloading:true}
+          return copy
+        }
+        const whisperInventory=rows=>Object.fromEntries(Object.keys(whisperNames).map(id=>[id,rows?.[decoderMode(id)]]))
+        if (inBrowser) {
+          const rows=withDownloads(await engine?.modelStatus?.())
+          return {...rows,...whisperInventory(rows)}
+        }
         const s=current
-        const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && lowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
+        const row=(id,mb)=>({mb,shared:true, limited:id==='qwen' && serverLowMemory, loaded:s?.ready && (id==='campp' ? s.gated && !s.registering :
           s.actual===id || (id==='lite' && s.actual==='qwen'))})
         let cached
-        try { cached=await (await browserRuntime()).modelStatus() } catch {}
-        return {'browser-lite':cached?.lite || {mb:228}, 'browser-qwen':cached?.qwen || {mb:624},
+        try { cached=withDownloads(await (await browserRuntime()).modelStatus()) } catch {}
+        return {...whisperInventory(cached),'browser-lite':cached?.lite || {mb:228}, 'browser-qwen':cached?.qwen || {mb:624},
           lite:row('lite',239), qwen:row('qwen',1235), campp:row('campp',28)}
       }
       window.TabDictationLocations.unload = async id => {
@@ -803,6 +988,31 @@
       }
     }
     const wordWeights = Array.from('320210110', Number)
+    // Only manually entered terms and rules belong to this browser profile.
+    // Never save extracted page text, generated names or recognition context.
+    const wordKey='otoji.wordSettings.v1'
+    try {
+      const saved=JSON.parse(localStorage.getItem(wordKey))
+      if(saved){
+        if(typeof saved.manual==='string')$('words').value=saved.manual.slice(0,1024)
+        if(typeof saved.context==='boolean')$('context').checked=saved.context
+        if(['site','page','viewport'].includes(saved.scope))$('scope').value=saved.scope
+        if(Number.isInteger(saved.top)&&saved.top>0&&saved.top<=128)$('top').value=String(saved.top)
+        if(typeof saved.weights==='string' && /^[0-3]{9}$/.test(saved.weights))
+          wordWeights.splice(0,9,...Array.from(saved.weights,Number))
+      }
+    } catch {}
+    function saveWords(){
+      try {localStorage.setItem(wordKey,JSON.stringify({
+        manual:$('words').value.slice(0,1024),context:$('context').checked,
+        scope:$('scope').value,top:limit(),weights:wordWeights.join('')
+      }))}catch{}
+    }
+    const ending=$('wake-end')
+    if(ending){
+      try {const v=localStorage.getItem('otoji.wakeEnd');if(v)ending.value=v.slice(0,12)}catch{}
+      listen(ending,'input',()=>{try{localStorage.setItem('otoji.wakeEnd',ending.value.trim())}catch{}})
+    }
     // A real reload consumes a single tab-local intent. No microphone preference
     // leaks to a fresh navigation, duplicated tab, BFCache return or HMR remount.
     const hintOnLoad = !revision && !carry && /^#otoji-mic-[a-f0-9]{32}$/.test(location.hash)
@@ -873,6 +1083,7 @@
       if (!inBrowser) place.title = host
     }
     let latency, lowMemory = false, highCpu=false, ambient, lastMic
+    let serverLowMemory=false, pressureRevision=0
     function environment(){
       return {mic:lastMic,noise:ambient,workload:lowMemory?'memory':highCpu?'cpu':'normal'}
     }
@@ -915,7 +1126,6 @@
     const standalone = () => current ? current.standalone : !useScript() || !scriptReady()
     const journalTip = () => offlineJR ? '离线 · 浏览器识别，仅在本页记录。联网后可手动更新。' : !useScript() ? '仅在本页记录。请在收发能力中选择 Userscript。' : '仅在本页记录。跨网页输入需安装或更新用户脚本。'
     const readyTip = () => standalone() ? journalTip() : '开启后，切到目标输入框。'
-    const skipSpeaker = $('speaker-skip')
     const speakerPref = 'otoji.speaker.v1'
     try {
       const saved = localStorage.getItem(speakerPref)
@@ -926,11 +1136,10 @@
       try { localStorage.setItem(speakerPref,enabled?'on':'off') } catch {}
       speakerStatus('待登记')
     }
-    function openEnrollment(optional=false) {
+    function openEnrollment() {
       if (!dialog || current || dialog.open) return
       progress.value = 0
-      if (skipSpeaker) skipSpeaker.hidden = !optional
-      step.textContent = optional ? '要只听你的声音吗？跳过也能正常听写。' : '准备好后点击开始录音。'
+      step.textContent = '准备好后点击开始录音。'
       const remote = locations?.apiOnly('speaker')
       $('speaker-title').textContent = '录制声纹 · ' + (remote ? locations.config('speaker').model : 'CAM++')
       $('speaker-privacy').textContent = (remote ? '登记和验证音频将发送至 ' + new URL(locations.config('speaker').endpoint).host + '。' : inBrowser || browserASR(resolveChoice()) ? '录音仅在浏览器处理。' :
@@ -944,7 +1153,6 @@
       listen(begin,'click',event=>{
         if (!event.isTrusted || !dialog.open || current || !['auto','campp','byok'].includes(speakerModel.value)) return
         rememberSpeaker(true)
-        if (skipSpeaker) skipSpeaker.hidden=true
         progress.value = 0
         begin.disabled = true
         void start()
@@ -953,12 +1161,6 @@
         if (dialog.open && current?.gated) stop()
         if (dialog.open) dialog.close()
       }
-      if (skipSpeaker) listen(skipSpeaker,'click',event=>{
-        if (!event.isTrusted || skipSpeaker.hidden || !dialog.open || current) return
-        rememberSpeaker(false)
-        dialog.close()
-        void start()
-      })
       listen($('speaker-cancel'),'click',cancel)
       listen(dialog,'cancel',event=>{ event.preventDefault(); cancel() })
     }
@@ -983,8 +1185,53 @@
     if (!history.asrChoice) {
       try {
         const saved = localStorage.getItem(pref)
-        if (['auto','qwen','lite'].includes(saved) || (!inBrowser && browserASR(saved))) choice = saved
+        if (isMetal(saved) || ['auto','qwen','lite'].includes(saved) || isWhisper(saved) || (!inBrowser && browserASR(saved))) choice = saved
       } catch { /* private browsing */ }
+    }
+    // Server eligibility must not inherit a browser worker's memory warning.
+    function serverPressure(state) {
+      if(typeof state?.lowMemory!=='boolean')return
+      pressureRevision++
+      if(serverLowMemory===state.lowMemory)return
+      serverLowMemory=state.lowMemory
+      if($('asr-benchmark')?.open && !latency?.busy?.())latency?.refresh()
+    }
+    function watchBenchmarkPressure(panel) {
+      if(inBrowser || offlineJR || !panel || typeof MutationObserver==='undefined')return
+      let timer,request
+      const visible=()=>panel.open && !document.hidden && !ui.signal.aborted
+      function cancel(){
+        clearTimeout(timer)
+        request?.abort()
+        request=null
+      }
+      async function check(){
+        if(!visible())return
+        if(!latency.busy?.()){
+          const pending=request=new AbortController()
+          const revision=pressureRevision
+          const timeout=setTimeout(()=>pending.abort(),3000)
+          try{
+            const response=await fetch(asset('health'),{cache:'no-store',redirect:'error',signal:pending.signal})
+            const state=response.ok && (await response.json()).resources
+            if(visible() && !pending.signal.aborted && request===pending && revision===pressureRevision &&
+               !latency.busy?.() && typeof state?.lowMemory==='boolean'){
+              serverPressure(state)
+              if(!current)showPressure(state)
+            }
+          }catch{ /* Keep the last server decision on timeout or disconnect. */ }
+          finally{clearTimeout(timeout)}
+          if(request!==pending)return
+          request=null
+        }
+        if(visible())timer=setTimeout(check,5000)
+      }
+      function sync(){cancel();if(visible())void check()}
+      const observer=new MutationObserver(sync)
+      observer.observe(panel,{attributes:true,attributeFilter:['open']})
+      listen(document,'visibilitychange',sync)
+      ui.signal.addEventListener('abort',()=>{observer.disconnect();cancel()},{once:true})
+      sync()
     }
     function showPressure(state) {
       const line = $('resource-note')
@@ -1011,9 +1258,13 @@
       locations?.refresh()
       const remote = locations?.apiOnly('asr')
       const activeMode = current?.choice || resolveChoice()
-      if (place) place.textContent = activeMode==='byok' ? 'API ' : browserASR(activeMode) ? '浏览器' : nativeName
+      if (place) place.textContent = activeMode==='byok' ? 'API ' : isMetal(activeMode) ? '本机 App' : browserASR(activeMode) ? '浏览器' : nativeName
       if(recognize && !recognize.checked){
         $('asr-note').textContent='仅显示音量，录音由「本地录音」独立控制。'
+        return
+      }
+      if(current?.fallback){
+        $('asr-note').textContent='已自动切换至本机 '+current.fallback+'，下次开麦恢复原配置。'
         return
       }
       if (remote) {
@@ -1023,7 +1274,7 @@
       }
       $('asr-note').textContent = current && choice !== current.choice ? '下次开启生效。' : ''
       if (!current && !$('asr-picker').hidden) {
-        $('model').textContent = decoderMode(choice)==='lite' ? 'SenseVoice Small'
+        $('model').textContent = isMetal(activeMode) ? metalNames[activeMode] : isWhisper(choice) ? whisperNames[choice] : decoderMode(choice)==='lite' ? 'SenseVoice Small'
           : decoderMode(choice)==='qwen' ? 'Qwen3-ASR 0.6B' : lowMemory && (!locations?.allowed?.('asr') || locations.allowed('asr').includes('lite'))
             ? '自动 · 优先 SenseVoice' : '自动 · 优先 Qwen3-ASR'
         $('vocabulary').hidden = !inBrowser && choice === 'lite'
@@ -1035,10 +1286,14 @@
         updatePicker()
         return
       }
-      if (!['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
+      if (!isMetal(picker.value) && !isWhisper(picker.value) && !['auto','qwen','lite'].includes(picker.value) && (inBrowser || !browserASR(picker.value))) return
       history.asrChoice = choice = picker.value
       try { localStorage.setItem(pref, choice) } catch { /* keep in this tab */ }
       updatePicker()
+      if(current && !current.gated && !current.externalAudio && !current.noASR){
+        current.requested=resolveChoice()
+        current.replaceModel?.(current.requested)
+      }
     })
     const recent = new Map()
     listen(document,'tab-dictation:delivered',e=>{
@@ -1095,8 +1350,81 @@
         try { s.ws.send(raw) } catch { cancel() }
       })
     }
+    const displayMode=$('polish-display')
+    if(displayMode){
+      try{displayMode.value=localStorage.getItem('otoji.polish.display')==='wait'?'wait':'live'}catch{}
+      listen(displayMode,'change',()=>{
+        try{localStorage.setItem('otoji.polish.display',displayMode.value)}catch{}
+        if(current?.key)announce(current.key)
+      })
+    }
+    const reviewer=window.OtojiBenchmark?.createReviewer?.()
+    function autoPair(){
+      return $('second-enable')?.checked && $('second-model')?.value==='auto' && !speaker?.checked
+    }
+    function pairRows(){
+      return paths().filter(row=>row.enabled && row.safe && row.mode!=='byok' &&
+        (!isMetal(row.mode)||locations?.nativeKnown?.has(row.mode)) &&
+        (!row.remote || navigator.onLine!==false) &&
+        !(lowMemory && row.browser && decoderMode(row.mode)==='qwen'))
+        .map(row=>({...row,...latency?.profile?.(row)}))
+    }
+    function pairName(mode){return whisperNames[mode] || metalNames[mode] || asrNames[decoderMode(mode)] || mode}
+    function showPair(){
+      const label=$('second-plan')
+      if(!label)return
+      const mode=current?.actual || resolveChoice()
+      label.textContent=autoPair()?pairName(mode)+' → 自动精听':$('second-enable')?.checked?'指定精听模型':'首遍低延迟 · 二遍高准确率'
+    }
+    const second=window.OtojiSecondPass?.mount(ui.signal,{
+      config:()=>locations?.config('asr'),configure:cb=>{if(current){$('second-status').textContent='请在开麦前配置精听 API。';return}locations?.secondPresets?.(cb)},
+      announce:()=>{if(current?.key)announce(current.key)},
+      release:()=>reviewer?.close(),
+      patch:(...args)=>journal.patch?.(...args),
+      async run(mode,pcm,signal,api,onDecode,{plan,demand,backlog,active}){
+        const s=current
+        if(!s || s.gated || s.registering || s.sleeping || s.catching)throw Error()
+        const primary=s.actual||s.choice
+        const auto=mode==='auto'
+        const rows=auto ? plan.candidates(pairRows().filter(r=>
+          (!r.remote || !inBrowser && ['qwen','lite'].includes(primary)) &&
+          !(r.browser && lowMemory)),primary,demand,backlog) : [path(mode)]
+        for(const item of rows){
+          if(item.mode!=='byok' && (!item.safe || isMetal(item.mode) && !locations?.nativeKnown?.has(item.mode)))continue
+          const engine=item.browser?await browserRuntime():undefined
+          if(engine && !isMetal(item.mode) && !(await engine.modelStatus())?.[decoderMode(item.mode)]?.downloaded)continue
+          signal.throwIfAborted()
+          if(current!==s || s.gated || s.sleeping || auto && (s.switching || s.externalAudio))break
+          active(pairName(item.mode))
+          if(auto)$('second-plan').textContent=pairName(primary)+' → '+pairName(item.mode)
+          let start=performance.now()
+          try{
+            const result=await (reviewer||window.OtojiBenchmark).run(item,pcm,signal,{engine,api,inBrowser,
+              onDecode(){start=performance.now();onDecode()}})
+            if(auto && !signal.aborted)plan.measured(item.mode,pcm.length/16000,performance.now()-start)
+            return result
+          }catch(error){
+            if(auto && !signal.aborted)plan.measured(item.mode,0,0)
+            throw error
+          }
+        }
+        if(auto)return {skip:'暂无能跟上的已选模型，保留首遍'}
+        throw Error()
+      }
+    })
+    for(const id of ['second-model','second-enable','asr-model']){
+      if($(id))listen($(id),'change',()=>{
+        showPair()
+        const s=current
+        if(id!=='asr-model' && s && !s.gated && !s.externalAudio && !s.noASR && choice==='auto' && autoPair()){
+          const next=resolveChoice()
+          if(next!=='byok' && next!==s.actual && next!==s.choice)s.replaceModel?.(s.requested=next)
+        }
+      })
+    }
+    const translation=window.OtojiTranslation?.mount(ui.signal,history)
     const polish = $('polish-settings') && window.TabDictationPolish?.mount({
-      root:$('polish-settings'),
+      root:$('polish-settings'),allowedModels:()=>locations?.allowed?.('polish'),
       localModels:inBrowser ? undefined : async ()=>{
         const response=await fetch(asset('local-models'),{signal:ui.signal,cache:'no-store',headers:{'X-TD-Dashboard':'1'}})
         if (!response.ok) return []
@@ -1104,8 +1432,9 @@
       },
       state:history.polish, localRequest:inBrowser ? undefined : localRequest,
       onOutput:target=>latency?.polished(target),
+      delivery:true,onTranslation:translation?.polished,
       onPolish(message) {
-        if (current?.key && sendMode() === 'cloud') deliveryCandidate(message,'cloud')
+        if (current?.key && sendMode() === 'cloud') return publishResult(message,'cloud')
       },
       send(payload) {
         if (!current?.key || current.ws?.readyState !== WebSocket.OPEN) return false
@@ -1119,7 +1448,32 @@
         } catch { return false }
       }
     })
-    const suggestionsOnly = () => !!(polish?.suggestionsOnly?.() || polish?.isLocal?.())
+    const suggestionsOnly = () => !!polish?.suggestionsOnly?.()
+    async function publishResult(message,mode) {
+      const session=current?.key
+      if(!session||sendMode()!==mode)return
+      const {raw}=message
+      let text=message.text
+      const process=mode==='cloud'
+      // A send command is control data. Do not translate its suffix.
+      const marker=phrase?.checked && validPhrase(sendPhrase) && new RegExp(
+        (/^[a-z0-9]/i.test(sendPhrase)?'(?<![a-z0-9])':'')+
+        [...sendPhrase.replaceAll(' ','')].join('\\s*').replace(/[发發]/g,'[发發]')+'[\\s，。！？、,.!?]*$','iu')
+      const explicit=marker && marker.test(raw)
+      if(explicit && text){
+        // Refuse altered control words instead of sending a translated command.
+        if(!marker.test(text))text=''
+        else text=text.replace(marker,'').trim()
+      }
+      const onlyMarker=explicit && !raw.replace(marker,'').trim()
+      if(text && translation?.enabled()){
+        try{text=await translation.translate(text)}catch{text=''}
+      }
+      if(current?.key!==session||ui.signal.aborted||sendMode()!==mode)return
+      if(explicit && (text||onlyMarker))text=(text?text+' ':'')+sendPhrase
+      if(!text && !process)return
+      deliveryCandidate({...message,text:text||raw,processed:process,failed:!text},mode)
+    }
     function mountAdapters() {
       const output = $('wake-adapters')
       if (!output) return
@@ -1412,11 +1766,12 @@
     // Filtered sentences need their original indices. A prefix receipt cannot
     // represent a command followed by an ordinary sentence in the same slice.
     listen(document,'tab-dictation:ordinary-final',event=>{
-      if (!current?.key || !wake?.checked || !writing() || sendMode()!=='local') return
+      if (!current?.key || !classifyVoice() || !writing() || !sendMode()) return
       let row
       try { row=JSON.parse(event.detail) } catch { return }
       if (!row || row.suppress || typeof row.text!=='string') return
-      deliveryCandidate({...row,raw:row.text,text:localPolish(row.text)},'local')
+      if(sendMode()==='cloud')journal?.ordinary(row)
+      else void publishResult({...row,raw:row.text,text:localPolish(row.text)},'local')
     })
     // Logs are cumulative. A new receipt or a peer joining cannot reclaim a
     // previous final. Keep mic credentials and target IDs out of the radio.
@@ -1441,6 +1796,7 @@
       if(!s.standalone && (!wake?.checked || !named?.checked ||
           !(compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.35')>=0)))return
       for(let i=from;i<Math.min(msg.sentences.length,msg.finalized+1);i++) {
+        if(msg.voiceFlags?.[i])continue
         const text=msg.sentences[i], final=i<msg.finalized
         if(typeof text!=='string' || !text)continue
         if(radio.route({key:row.id+'/'+i,text,final})===true) {
@@ -1454,7 +1810,7 @@
       if (activation?.target===msg.target && activation.title)
         msg={...msg,title:activation.title}
       const dispatch=row=>document.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail:JSON.stringify(row)}))
-      if (!locations?.apiOnly('wake')) return dispatch(msg)
+      if (!wake?.checked || !locations?.apiOnly('wake')) return dispatch(msg)
       if (!Array.isArray(msg.sentences) || !Number.isSafeInteger(msg.finalized) ||
           msg.finalized>msg.sentences.length || ['sensitive','paused','edited','cancelled'].includes(msg.reason)) return
       const epoch=wakeEpoch, config=locations.config('wake')
@@ -1466,11 +1822,11 @@
       const valid=()=>current===s && wake.checked && epoch===wakeEpoch && !overlapsReading(s,msg)
       for (let i=first;i<msg.finalized;i++) {
         const text=msg.sentences[i]
-        if (!text || (!msg.radioIndices?.includes(i) && !localPolish(text))) continue
+        if (!msg.voiceFlags?.[i] && (!text || (!msg.radioIndices?.includes(i) && !localPolish(text)))) continue
         s.pendingWake=(s.pendingWake||0)+1
         s.wakeChain=(s.wakeChain||Promise.resolve()).then(async()=>{
           if (!valid()) return
-          if(msg.radioIndices?.includes(i)){
+          if(msg.voiceFlags?.[i] || msg.radioIndices?.includes(i)){
             dispatch({...msg,sentences:[...Array(i).fill(''),text],finalized:i+1})
             return
           }
@@ -1518,6 +1874,11 @@
       function reflectConnectors() {
         const chosen=connectors.filter(([,el])=>el.checked && !el.disabled)
         capTrigger.textContent=chosen.map(([key,el])=>el.nextElementSibling?.textContent || key).join(' + ') || '关闭 · 仅记录'
+        if(window.TabDictationLocations?.statusIcon && capTrigger.prepend){
+          const icon=document.createElement('span')
+          window.TabDictationLocations.statusIcon(icon,!chosen.length?'disabled':scriptReady()?'ready':'disconnected',!chosen.length?'仅记录':scriptReady()?'脚本已连接':'等待连接')
+          capTrigger.prepend(icon)
+        }
         return chosen.map(([key])=>key)
       }
       reflectConnectors()
@@ -1616,8 +1977,7 @@
         wake.checked=commands.checked || named.checked
         wakeEpoch++
         syncRoutes(field===named)
-        if(field===named)publishIdleNames()
-        if(field===named && current?.key)preferences()
+        if(field===named)refreshBindingNames()
         reflectInput()
         if (current?.key) announce(current.key)
       })
@@ -1657,7 +2017,7 @@
         if (named) named.checked=wake.checked
         if (commands) saveRoute(commands)
         if (named) saveRoute(named)
-        publishIdleNames()
+        refreshBindingNames()
         syncRoutes(true)
         reflectInput()
         if (current?.key) announce(current.key)
@@ -1729,8 +2089,13 @@
     }
     if (level) {
       level.value = local?.checked ? '2' : '1'
+      try{
+        const saved=localStorage.getItem('otoji.lockLevel')
+        if(/^[0-4]$/.test(saved))level.value=saved
+      }catch{}
       reflectRule()
       listen(level,'change',() => {
+        try{localStorage.setItem('otoji.lockLevel',level.value)}catch{}
         reflectRule()
         if(local && !local.disabled)saveRoute(local)
         if (current?.key) announce(current.key)
@@ -1772,7 +2137,7 @@
     })
     function sendMode() {
       if (!writing() || suggestionsOnly()) return ''
-      return polish?.isEnabled?.() ? 'cloud' : (local?.checked || phrase?.checked) ? 'local' : ''
+      return polish?.isEnabled?.() || second?.enabled() ? 'cloud' : (local?.checked || phrase?.checked) ? 'local' : ''
     }
     let activation
     function showActivePage(snapshot) {
@@ -1786,9 +2151,13 @@
         line.textContent=title?'激活页 · '+title:''
       }
     }
-    const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage)
+    const journal = bindJournal(history, listen, ui.signal, polish, sendMode, showActivePage, translation,{
+      prepare:()=>sendMode()!=='cloud'?null:classifyVoice()?'ordinary':displayMode?.value==='wait'?'hold':null,
+      listening:()=>second?.enabled(),refine:(msg,i)=>second?.refine(msg,i),publish:publishResult
+    })
     if (local) listen(local,'change',() => {
       reflectRule(true)
+      if(level && !local.disabled)try{localStorage.setItem('otoji.lockLevel',level.value)}catch{}
       if(!local.disabled)saveRoute(local)
       if (current?.key) announce(current.key)
     })
@@ -1856,21 +2225,26 @@
       interrupt()
     }
     function announce(key, old = '') {
-      if (current?.standalone || (key && current?.catching)) return
+      if (current?.standalone || (key && (current?.catching || current?.micOff))) return
       if(!key && old && current?.key===old)current.idleWatch?.close()
+      const gated=routing()
+      const routeReady=!gated||compareVersion(document.documentElement.dataset.tabDictationVersion,'1.19.64')>=0
       document.dispatchEvent(new CustomEvent('tab-dictation:state', {
         detail: JSON.stringify({ key, old, at: Date.now(), browserSession:browserASR(current?.choice) || current?.choice==='byok',
+          voiceRouting:gated,voiceRoute:voiceRouter?.badge()||'',voicePTT:voiceRouter?.ptt()||'',
+          holdPolish:sendMode()==='cloud' && displayMode?.value==='wait',
           sendPhrase:phrase?.checked ? sendPhrase : '',
           phraseSend:!!(key && writing() && !suggestionsOnly() && phrase?.checked && !current?.externalAudio),
           focusSend:!!(key && writing() && !suggestionsOnly() && local?.checked && !current?.externalAudio),
-          sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:!current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, filterVoice:$('notes-auto')?.checked!==false, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
-          wake:!!(key && wake?.checked), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
+          wakePhase:sleepUI?.get()?.enabled===false?'disabled':current?.wakePhase,
+          sleeping:current?.sleeping || false, ordinary:writing() && !current?.armed, autoInput:routeReady && !voiceRouter?.paused() && !current?.armed && (writing() || !!wake?.checked), focusTime:history.focusTime, filterVoice:$('notes-auto')?.checked!==false, echo: $('echo').textContent, scope:$('scope').value, topK:limit(), wordWeights:wordWeights.join(''),
+          wake:!!(key && classifyVoice()), autoNames:!!(key && wake?.checked && named?.checked), nameStyle:nameStyle?.value || 'zh', sendDelay:sendDelay(), wakeSend:!!(key && named?.checked && wake?.checked && !suggestionsOnly() && wakeSend?.checked), sendMode:key ? sendMode() : '', level:current?.externalAudio ? 0 : rule(), autoSend:!!(!current?.externalAudio && writing() && key && !suggestionsOnly() && rule() && local?.checked),
           context: !!(current?.vocabulary && $('context').checked) })
       }))
       if(key && current?.key===key && dev() && !current.idleWatch && scriptReady() && useScript())watchQuiet(current)
     }
 
-    const asrNames = {qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
+    const asrNames = {...Object.fromEntries(Object.entries(metalNames).map(([id,name])=>[decoderMode(id),name])),qwen:'Qwen3-ASR',lite:'SenseVoice',byok:'API'}
     function path(mode) {
       const provider=mode==='byok' ? locations?.config('asr') : null
       const p=polish?.activeModel?.() || ''
@@ -1878,18 +2252,27 @@
       const browser = !provider && (inBrowser || browserASR(mode))
       const host = provider ? new URL(provider.endpoint).host : location.host
       const name = provider ? 'API · '+host+' · '+provider.model :
-        (browser ? '浏览器' : host)+' · '+asrNames[decoderMode(mode)]
+        (isMetal(mode) ? '本机 App' : browser ? '浏览器' : host)+' · '+(whisperNames[mode] || asrNames[decoderMode(mode)])
       const label=[name,gate,p].filter(Boolean).join(' → ')
       const id=JSON.stringify([mode,provider?.endpoint,provider?.model,gate,p,$('polish-range')?.value,history.endpointMs,wake?.checked])
       const allowed=locations?.allowed?.('asr')
       const enabled=recognize?.checked!==false && (choice!=='auto' ? choice===mode :
-        allowed ? allowed.includes(mode) : !browserASR(mode) && mode!=='byok')
-      const safe = provider ? !!(writing() && !wake?.checked) : decoderMode(mode)!=='qwen' ||
-        (browser ? !!navigator.gpu && typeof Float16Array!=='undefined' &&
-          !(navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) : !lowMemory)
-      return {id,label,mode,polish:!!p,enabled,safe,browser,remote:!browser}
+        allowed ? allowed.includes(mode) : mode!=='byok')
+      let unavailableReason=''
+      const qwen=decoderMode(mode)==='qwen'
+      if(provider && (!writing() || wake?.checked))
+        unavailableReason='转写 API 仅支持聚焦输入。请开启自动输入并关闭唤醒模式。'
+      else if(qwen && !browser && serverLowMemory)
+        unavailableReason=host+' 服务器可用内存不足，暂缓 Qwen 测试。可先测试 SenseVoice。'
+      else if(mode===whisperGPU || (qwen && browser)){
+        if(!navigator.gpu)unavailableReason='当前浏览器未提供 WebGPU。'
+        else if(typeof Float16Array==='undefined')unavailableReason='当前浏览器不支持 Float16Array，无法运行 WebGPU FP16 模型。'
+        else if(qwen && navigator.deviceMemory>0 && navigator.deviceMemory<=4)
+          unavailableReason='浏览器报告设备内存不超过 4 GiB，已跳过 Qwen 测试。'
+      }
+      return {id,label,mode,trialEndpoint:provider?.endpoint,device:isMetal(mode)?'native':browser?'browser':host,polish:!!p,enabled,safe:!unavailableReason,unavailableReason,browser,remote:!browser}
     }
-    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...(locations?.config('asr') ? ['byok'] : [])].map(path)
+    const paths=()=>['qwen','lite',...(inBrowser?[]:['browser-qwen','browser-lite']),...Object.keys(whisperNames),...Object.keys(metalNames).filter(id=>locations?.nativeKnown?.has(id)),...(locations?.config('asr') ? ['byok'] : [])].map(path)
     const currentPath=()=>current?.actual ? path(current.actual) : null
     function choose(id) {
       const selected=paths().find(p=>p.id===id)
@@ -1898,26 +2281,98 @@
       picker.dispatchEvent(new Event('change',{bubbles:true}))
       return true
     }
+    const review=window.OtojiReviewEngine?.create({
+      lifetime:ui.signal,interrupt:()=>latency?.interrupt?.(),
+      paths:()=>paths().map(p=>({...p,label:p.label.split(' → ')[0]})),
+      prepare:async item=>({
+        inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,
+        managed:document.documentElement.dataset.managed==='true',
+        api:item.mode==='byok'?locations.config('asr'):undefined
+      })
+    })
+    const spare=()=>{
+          const s=current
+          if(highCpu || polish?.running?.())return false
+          if(!s)return true
+          return !!(s.ready && !s.updating && !s.registering && !s.recognizing && !s.catching &&
+            !s.replaying && !s.pendingWake && !s.retry && !s.sleeping && !s.hasQueuedAudio?.() &&
+            !s.ws?.busy?.() && !s.ws?.running?.() && !s.gate?.busy?.() && s.probeQuiet &&
+            performance.now()-s.probeQuiet>5000 && performance.now()-s.probeFrame<300)
+        }
+    if(review && archive?.autoReview)review.auto({
+      archive,patch:journal.patch,cache:async()=> (await browserRuntime()).modelStatus(),
+      idle:()=>!lowMemory && !speaker?.checked && !latency?.busy?.() && spare() &&
+        !(current && (inBrowser || browserASR(current.choice)) && decoderMode(current.choice)==='qwen')
+    })
+    if(review){
+      window.OtojiReview=review
+      ui.signal.addEventListener('abort',()=>{
+        if(window.OtojiReview===review)delete window.OtojiReview
+      },{once:true})
+    }
     if ($('latency') && window.TabDictationLatency) {
       latency=window.TabDictationLatency.mount({root:$('latency'),signal:ui.signal,current:currentPath,paths,choose,
-        environment,canBenchmark:()=>!current,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
-        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal)=>{
+        idle:()=>!review?.busy() && spare(),
+        chainContext:()=>{
+          const settings={...sleepUI?.get(),sleepGate,endpointMs:history.endpointMs,smartTurn:!!$('smart-turn')?.checked}
+          const rules=voiceRouter?.settings?.()
+          const polishes=polish?.trialPaths?.()||[]
+          return {settings,rules,polishes,
+            blocked:voiceRouter?.paused() || voiceRouter?.ptt?.()?'请先退出隐私暂停或按住说话模式。':
+              speaker?.checked?'声纹筛选正在启用，暂不支持整链路模拟。':
+              ($('polish-enabled')?.checked||polish?.activeModel?.())&&!polishes.length?'请先准备已选润稿模型。':
+              lowMemory?'内存不足，暂缓优化。':'',
+            pipeline:{
+              replay:(pcm,settings,signal)=>window.otojiWakeReplay({pcm,settings,signal,asset}),
+              polish:(id,text,signal)=>polish.trial(id,text,signal),
+              route:text=>{
+                if(!rules || rules.mode==='all')return text
+                const decision=window.OtojiVoiceRules.create({phonetic:window.otojiSoundsAlike}).decide(text,rules)
+                return decision.allow?decision.text:''
+              }
+            }
+          }
+        },
+        applyChain:(result,live)=>{
+          polish?.preferTrial?.(result?.model??null)
+          const s=current
+          if(!result||!live||!s||s.gated||s.externalAudio||s.noASR)return
+          if(choice==='auto'&&result.mode!=='byok'&&result.mode!==s.actual)
+            s.replaceModel?.(s.requested=result.mode)
+          if(sleepUI?.get()?.vad==='auto')s.gate?.reset()
+        },
+        canProbe:p=>!p.browser || !(lowMemory && (inBrowser || browserASR(current?.choice))) &&
+          !(current && (inBrowser || browserASR(current.choice)) && decoderMode(p.mode)==='qwen'),
+        environment,liveTrack:()=>current?.stream?.getAudioTracks()[0],canBenchmark:()=>!current?.registering,onEnvironment:({mic,noise})=>{lastMic=mic||lastMic;ambient=noise},
+        benchmark:window.OtojiBenchmark && (async (candidate,sample,signal,offer,batch)=>{
           const item=paths().find(p=>p.id===candidate.id)
-          if(current || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
-          return window.OtojiBenchmark.run(item,sample,signal,{
-            inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
+          if(current?.registering || !item?.enabled || !item.safe || signal.aborted)throw Error('路径不可用')
+          return (batch||window.OtojiBenchmark).run(item,sample,signal,{
+            offer,inBrowser,cacheBrowserModel,engine:item.browser?await browserRuntime():undefined,managed:document.documentElement.dataset.managed==='true',
             api:item.mode==='byok'?locations.config('asr'):undefined
           })
         })
       })
+      if(window.TabDictationLocations)window.TabDictationLocations.speed=id=>latency?.speed(id)
+      watchBenchmarkPressure($('asr-benchmark'))
       listen(document,'change',()=>{latency.refresh(); speakerStatus(current?.key?'逐句验证':'待登记')})
     }
+    if($('asr-model-menu'))listen($('asr-model-menu'),'toggle',showPair)
     function resolveChoice() {
       if (locations?.apiOnly('asr')) return 'byok'
       if (choice!=='auto') return choice
+      const optimized=latency?.optimized?.()
+      if(optimized)return optimized.mode
+      if(autoPair()){
+        const quick=window.OtojiSecondPass?.planner?.().first(pairRows())
+        if(quick)return quick.mode
+      }
       const checked = paths().filter(p=>p.enabled)
       const candidates = checked.filter(p=>p.safe)
-      const best=latency?.best(candidates.map(p=>p.id))
+      const ids=candidates.map(p=>p.id)
+      const smart=latency?.recommend?.(ids)
+      if(smart)return candidates.find(p=>p.id===smart).mode
+      const best=latency?.best(ids)
       const fast=candidates.find(p=>p.id===best)?.mode
       const local=(candidates.length ? candidates : checked).filter(p=>p.mode!=='byok')
       // Let the shared server decide at allocation time. Its memory can
@@ -1927,7 +2382,7 @@
       const native=local.filter(p=>!browserASR(p.mode))
       if (native.length) return native.length===1 ? native[0].mode : 'auto'
       if (local.length===1) return local[0].mode
-      if (local.length) return navigator.gpu ? 'browser-qwen' : 'browser-lite'
+      if (local.length) return local.find(p=>p.mode===(navigator.gpu?'browser-qwen':'browser-lite'))?.mode || local[0].mode
       return 'auto'
     }
 
@@ -1967,7 +2422,7 @@
     refreshBadges()
     listen(document,'change',refreshBadges)
     listen(document,'click',event=>{
-      if (['polish-toggle','polish-offline-toggle','speaker-start','speaker-skip'].includes(event.target?.id)) refreshBadges()
+      if (['polish-toggle','polish-offline-toggle','speaker-start'].includes(event.target?.id)) refreshBadges()
     })
     listen(document,'tab-dictation:installed',refreshBadges)
     listen(document,'tab-dictation:state',refreshBadges)
@@ -1991,6 +2446,7 @@
     if (matrix) wordWeights.forEach((_,i)=>{
       listen($('word-weight-'+i),'click',()=>{
         wordWeights[i] = (wordWeights[i]+1)%4
+        saveWords()
         renderWeights()
         if (current?.key) announce(current.key)
       })
@@ -2001,9 +2457,67 @@
       if ($('context').checked) $('scope').value = wordsRule.value
       preferences()
     })
+    // Command grammar and decoder vocabulary are separate. Expose the
+    // source on each row without putting private terms in button titles.
+    const wordPanel=$('route-word-panel')
+    let termRows={},openTerms=''
+    function showTerms(key){
+      const row=termRows[key]
+      if(!row)return
+      openTerms=key
+      $('route-word-title').textContent=key+' '+row.title+' · '+row.words.length+' 词'
+      $('route-word-note').textContent=row.note
+      $('route-word-list').replaceChildren(...row.words.map(text=>{
+        const el=document.createElement('span')
+        el.textContent=text
+        return el
+      }))
+    }
+    function showTermCounts(names,manual,submitted){
+      if(!wordPanel)return
+      const grammar='本地口令匹配，识别后生效。'
+      const vocab=words=>submitted ? '已提交 '+words.filter(w=>submitted.has(w.toLowerCase())).length+
+        ' 个候选词，实际采用取决于模型和上下文长度。' : '当前尚未向识别器提交。'
+      function row(key,title,enabled,terms,note){
+        const words=enabled?[...new Set(terms.filter(Boolean))]:[]
+        termRows[key]={title,words,note:enabled?note:'已关闭，不提供额外热词。'}
+        const el=$('terms-'+key)
+        el.textContent='词 '+words.length
+        el.dataset.empty=String(!words.length)
+        el.setAttribute('aria-label',key+' '+title+' · '+words.length+' 个建议热词')
+        if(openTerms===key && wordPanel.matches(':popover-open'))showTerms(key)
+      }
+      const prefix=$('command-prefix').value.trim(),end=$('command-end').value.trim()
+      row('4a1','语音指令',commands.checked,validPhrase(prefix)&&validPhrase(end)?
+        [prefix,'发送草稿','清除草稿','发送反馈',end]:[],grammar+' 显示常用指令和当前口令。')
+      row('4a2','回显与播报',true,[],'只负责输出，不追加热词。')
+      row('4b1','指名投送',named.checked,names,'输入框名按可见性排序。'+vocab(names))
+      row('4b2','指名发送',named.checked && namedSend.checked,
+        ['立即发送','完毕完毕','overover',ending.value.trim()],grammar+' 包含指名投送的结束词。')
+      row('4c1','自动输入',input.checked,manual,'共用自定义词表。网页热词随焦点动态变化，可在目标页查看。'+vocab(manual))
+      row('4c2','口令发送',input.checked && phrase.checked,[sendPhrase],grammar)
+      row('4c3','延时发送',true,[],'由计时器触发，不追加热词。')
+    }
+    if(wordPanel){
+      for(const key of ['4a1','4a2','4b1','4b2','4c1','4c2','4c3'])
+        listen($('terms-'+key),'click',()=>showTerms(key))
+      for(const field of [commands,phrase,input,namedSend,phraseField])
+        listen(field,'change',preferences)
+      for(const field of [$('command-prefix'),$('command-end'),ending])
+        listen(field,'input',preferences)
+      listen(wordPanel,'toggle',()=>{
+        if(!wordPanel.matches(':popover-open')){openTerms='';$('route-word-list').replaceChildren()}
+      })
+    }
     let bindingWords=[]
+    function refreshBindingNames(){
+      publishIdleNames()
+      if(!named?.checked)bindingWords=[]
+      preferences()
+      if(named?.checked && current?.key)document.dispatchEvent(new Event('tab-dictation:request-binding-words'))
+    }
     listen(document,'tab-dictation:binding-words',event=>{
-      if(!current?.key || current.standalone)return
+      if(!current?.key || current.standalone || !named?.checked)return
       let words
       try{words=JSON.parse(event.detail)}catch{return}
       if(!Array.isArray(words))return
@@ -2036,6 +2550,7 @@
         $('binding-count').textContent=names.length+' 个输入框名 · 优先热词'
         $('binding-list').textContent=names.join('、')
       }
+      let submitted
       if (current?.vocabulary && current.ws.readyState === WebSocket.OPEN) {
         // Session-local names never go into the user's custom word field or storage.
         const ranked=new Map()
@@ -2046,10 +2561,14 @@
         const bindingCount=Math.min(128,ranked.size)
         for(const word of manual)if(!ranked.has(word.toLowerCase()))ranked.set(word.toLowerCase(),word)
         current.ws.send(JSON.stringify({type:'vocabulary', bindingCount, context:$('context').checked, manual:[...ranked.values()].slice(0,128)}))
+        submitted=new Set([...ranked.keys()].slice(0,128))
         announce(current.key)
       }
+      showTermCounts(names,manual,submitted)
     }
 
+    for(const field of [$('context'),$('scope'),$('top'),wordsRule])if(field)listen(field,'change',saveWords)
+    listen($('words'),'input',saveWords)
     listen($('words'), 'input', preferences)
     listen($('context'), 'change', preferences)
     listen($('scope'), 'change', preferences)
@@ -2059,7 +2578,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.43', latestLoader = '1.4.4'
+    const latestClient = '1.19.80', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -2080,7 +2599,7 @@
     // A late userscript may join the current capture, but must never
     // displace another mic owner or replay speech from journal-only mode.
     function attachScript(s) {
-      if (!s || current!==s || !s.standalone || !s.ready || !s.key || s.catching ||
+      if (!s || s.display || current!==s || !s.standalone || !s.ready || !s.key || s.catching ||
           s.registering || s.externalAudio || !useScript() || !scriptReady() ||
           (browserASR(s.choice) && document.documentElement.dataset.tabDictationBrowser!=='1'))return false
       if (!document.dispatchEvent(new Event('tab-dictation:check-owner',{cancelable:true}))) {
@@ -2232,7 +2751,7 @@
           s.idleWatch?.interrupt()
           showRefresh()
           await archive?.flush()
-          const frames=await s.pendingFrames?.()
+          const frames=s.display?null:await s.pendingFrames?.()
           if(frames?.length){
             const token=crypto.randomUUID()
             if(!await exchange(token,frames))throw Error()
@@ -2250,13 +2769,24 @@
       if (history.refreshRequired || document.documentElement.dataset.updateAvailable) showRefresh()
     }
     function setMode(mode, title, tip) {
+      if(current?.micOff){
+        mode='off'
+        title='麦克风已关闭'
+        tip='正在补识别 · 仅写入笔记'
+      }
       if (refresh && !refresh.hidden) showRefresh()
       if (dialog?.open && current?.gated) step.textContent = title
       document.body.dataset.mode = mode
       $('state').textContent = title
       $('detail').textContent = tip
-      $('action').textContent = current ? '关闭麦克风' : '开启麦克风'
-      toggle.setAttribute('aria-pressed', String(!!current))
+      inputsUI?.lock(!!current)
+      const sharing=current?.display || (!current && inputsUI?.read().display)
+      $('action').textContent = current && !current.micOff ? sharing?'停止共享':'关闭麦克风' : sharing?'开始共享':'开启麦克风'
+      if(current?.display && mode==='listening'){
+        $('state').textContent=current.capture.deviceIds.length?'混音 · 仅记录':'共享音频 · 仅记录'
+        $('detail').textContent='共享期间不投送、不执行语音指令。停止共享将结束本次录音。'
+      }
+      toggle.setAttribute('aria-pressed', String(!!current && !current.micOff))
       toggle.disabled = false
     }
 
@@ -2275,12 +2805,14 @@
     }
     ui.signal.addEventListener('abort',clearMicHint,{once:true})
     function stop(reason = '', transfer = false) {
+      live?.stop()
       micRequest=null
       const s = current
       if (!s) return
       s.idleWatch?.close()
+      second?.reset()
+      voiceRouter?.stop()
       current = null
-      for (const i of [2,5,8]) wordWeights[i] = 0
       renderWeights()
       showActivePage()
       if ($('resume-audio')) $('resume-audio').hidden=true
@@ -2315,7 +2847,7 @@
       const track = s.stream?.getAudioTracks()[0]
       // Transfer only a running, explicitly enabled microphone. A cancelled start,
       // a disabled track or revoked permission never causes another media request.
-      const keep = transfer && (transfer==='settings' || (s.key && !s.standalone && scriptReady())) && track?.readyState === 'live' &&
+      const keep = !s.inputs && transfer && (transfer==='settings' || (s.key && !s.standalone && scriptReady())) && track?.readyState === 'live' &&
         track.enabled !== false && (!s.permission || s.permission.state === 'granted')
       if (keep) track.enabled = false
       clearTimeout(s.timeout)
@@ -2413,9 +2945,11 @@
       })
     }
 
-    async function start(resume,restoring=false,audio) {
+    async function start(resume,restoring=false,audio,shareGesture=false) {
       micRequest=null
       cancelRestore()
+      latency?.interrupt?.()
+      review?.interrupt?.()
       if(latency?.busy?.()){
         releaseStream(resume)
         $('detail').textContent='正在测试模型，请先结束测试。'
@@ -2426,18 +2960,23 @@
         return
       }
       const relayAvailable=scriptReady() && !(!writing() && input?.disabled)
-      const journalOnly = !useScript() || !relayAvailable
-      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,
+      const sources=inputsUI?.read() || {display:false,deviceIds:['default']}
+      const display=!!sources.display
+      if(display&&!shareGesture){releaseStream(resume);return}
+      const journalOnly = display || !useScript() || !relayAvailable
+      const s = current = { key:'', ws:null, abort:new AbortController(), standalone:!!journalOnly,display,capture:sources,
         choice:resume?.choice || resolveChoice(),
         stream:resume?.stream, release:resume?.release, permission:resume?.permission }
-      const onDevice=browserASR(s.choice)
-      const useBrowser=inBrowser || onDevice || s.choice==='byok'
+      let onDevice=browserASR(s.choice)
+      let useBrowser=inBrowser || onDevice || s.choice==='byok'
       if(!inBrowser && useBrowser && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
       if (s.standalone) reflectInstallation()
       s.noASR=recognize?.checked===false
       s.gated = !s.noASR && !!speaker?.checked
       s.externalSpeaker = s.gated && locations?.apiOnly('speaker')
       s.externalAudio = !s.noASR && (s.externalSpeaker || s.choice==='byok')
+      if(display && (s.gated || s.externalAudio || (!useBrowser && !s.noASR)))
+        return stop('共享音频请使用浏览器或本机 App 识别，并关闭声纹筛选。')
       if (s.externalSpeaker && !useBrowser)
         return stop('声纹 API 需搭配浏览器识别或自带密钥的语音识别 API。')
       if (s.gated && !s.externalSpeaker && !inBrowser && s.choice==='byok')
@@ -2453,9 +2992,27 @@
       if (speaker) speaker.disabled = true
       if (record) record.disabled = speakerModel.disabled = true
       updatePicker()
-      setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
+      if(display)setMode('starting','正在选择音频','在浏览器中勾选共享音频。')
+      else setMode('starting', '正在开启麦克风', '如有提示，请允许此页面使用麦克风。')
       const fail = message => { if (current === s) stop(message) }
       try {
+        // Request display media on the original click stack, before waiting on locks.
+        const custom=display || sources.deviceIds.length!==1 || sources.deviceIds[0]!=='default'
+        const acquire=async()=>{
+          const lease=await window.OtojiAudioInputs.open({...sources,context:s.ctx,signal:s.abort.signal,
+            onEnd:()=>{
+              if(current!==s)return
+              if(!s.micOff && !s.pauseCapture?.())stop('音频来源已断开。')
+            }})
+          if(current!==s){lease.close();throw Error('cancelled')}
+          s.inputs=lease
+          return lease.stream
+        }
+        if(display){
+          s.ctx=new AudioContext({latencyHint:'interactive'})
+          s.stream=await acquire()
+          if(current!==s)return
+        }
         if (resume) {
           protect(s, s.stream.getAudioTracks()[0], fail)
           await waitForClose(resume.previous, s.abort.signal)
@@ -2476,11 +3033,12 @@
           if (s !== current) return
           if (!acquired) return fail('此浏览器配置中已有常驻页正在听写。请切回该页面，或使用其他浏览器配置。')
         }
-        const ctx = s.ctx = new AudioContext({ latencyHint: 'interactive' })
-        const mic = resume ? s.stream : navigator.mediaDevices.getUserMedia({
+        const ctx = s.ctx ??= new AudioContext({ latencyHint: 'interactive' })
+        const openTrack = () => custom ? acquire() : navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: false
-        }).then(stream => {
+        })
+        const mic = resume || display ? s.stream : openTrack().then(stream => {
           if (current !== s) stream.getTracks().forEach(t => t.stop())
           else {
             s.stream = stream
@@ -2497,13 +3055,15 @@
         await ctx.resume()
         if (current===s && $('resume-audio')) $('resume-audio').hidden=true
         if (current !== s) return
-        const track = stream.getAudioTracks()[0]
-        lastMic=track.getSettings?.().deviceId
+        let track = stream.getAudioTracks()[0]
+        inputsUI?.refresh()
+        if(display && s.inputs.microphones.length)protect(s,s.inputs.microphones[0],fail)
+        lastMic=custom?JSON.stringify([display,...sources.deviceIds]):track.getSettings?.().deviceId
         ambient=undefined
-        const echo = await checkEcho(track)
+        const echo = display?'共享音频':await checkEcho(s.inputs?.microphones[0]||track)
         if (s !== current) return
         $('echo').textContent = echo
-        const buffered = !s.gated && !s.externalAudio
+        let buffered = !s.gated && !s.externalAudio
         // Only unsent mono 16 kHz PCM lives here. A frame owns 20 ms (648 bytes).
         const bufferSeconds = 5 * 60, framesPerSecond = 50
         // Browser-local temporary spill holds only unsent ASR frames. The
@@ -2543,19 +3103,33 @@
         }
         function drain() {
           const ws = s.ws
-          if (s.updating || draining || !s.ready || ws?.readyState !== WebSocket.OPEN) return
+          if (s.holding || s.updating || draining || !s.ready || ws?.readyState !== WebSocket.OPEN) return
           draining = true
           try {
             // Pace replay from audio callbacks, even in background tabs with throttled timers.
             for (let i=0; i<5 && count && current===s && s.ready; i++) {
+              if(!useBrowser && !s.catching){
+                const stamp=performance.now()
+                // JR responds about every 160 ms during continuous PCM. A gap
+                // in capture (sleep, background throttling) restarts this clock.
+                if(s.waitingSince==null || stamp-s.lastWrite>1000)s.waitingSince=stamp
+                s.lastWrite=stamp
+                if(stamp-s.waitingSince>4500)return reconnect('识别服务未响应')
+              }
               if (ws.bufferedAmount > 32000 || ws.busy?.()) {
                 if (!useBrowser && !s.catching && count>40) reconnect('网络拥堵，正在重连')
                 return
               }
               const frame = spool ? spool.peek() : ring[head]
               if(!frame)return
-              if ((s.catching || s.replaying) && useBrowser) ws.send(frame,true)
+              const stamp=s.flushThrough?new DataView(frame).getFloat64(0,true):0
+              if ((s.catching || s.replaying || s.micOff) && useBrowser) ws.send(frame,true)
               else ws.send(frame)
+              if(s.flushThrough && ws.finishCapture && (count===1 || stamp+21>=s.flushThrough)){
+                ws.finishCapture()
+                ws.resumeCapture?.()
+                s.flushThrough=0
+              }
               if(spool){
                 spool.shift()
                 count=spool.length
@@ -2575,7 +3149,7 @@
           finally { draining = false }
         }
         function transmit(frame) {
-          if (s.noASR)return
+          if (s.noASR||voiceRouter?.paused())return
           if (buffered) return enqueue(frame)
           const ws=s.ws
           if (ws?.readyState !== WebSocket.OPEN) return
@@ -2589,7 +3163,11 @@
           let nextLevel=0
           sleepUI.setBrowser?.(canRelease)
           s.gate = sleepGate({
-            read:sleepUI.get, send:transmit, stop:fail,
+            read:()=>{
+              const cfg=sleepUI.get()
+              const best=latency?.optimized?.()
+              return cfg.vad==='auto' && best && best.mode===s.actual ? {...cfg,vad:best.vad}:cfg
+            }, send:transmit, stop:fail,
             activity:(stamp,loud)=>s.idleWatch?.sample(stamp,loud),
             native:!useBrowser, endpoint:()=>history.endpointMs,
             vad:{
@@ -2618,9 +3196,10 @@
               if (ready && current===s) drain()
               return ready
             },
-            show:phase=>sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
-              deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase]),
+            show:phase=>current===s && !s.micOff && sleepUI.status(({on:'',light:canRelease?'浅眠':'浅眠 · 停止送音',
+              deep:'深眠 · 模型已释放',loading:'正在唤醒',word:'等待唤醒口令'})[phase],phase),
             notify:(phase,armed,tone)=>{
+              s.wakePhase=phase
               s.sleeping=['light','deep','word'].includes(phase)
               if (s.armed && !armed) s.ignoreThrough=Date.now()
               s.armed=armed
@@ -2629,6 +3208,109 @@
             }
           })
           s.gate.reset()
+        }
+        // The recorder and recognizer have independent lifetimes. No replay
+        // archive is read here. Only frames already accepted for ASR are drained.
+        let finishing, opening, boundary
+        function clearBoundary(){
+          clearInterval(finishing)
+          finishing=boundary=null
+          s.holding=false
+        }
+        s.abort.signal.addEventListener('abort',clearBoundary,{once:true})
+        function finishDecoder(){
+          const ws=s.ws
+          if(!s.ready || !ws || ws.readyState!==1 || ws.bufferedAmount)return false
+          if(boundary?.ws!==ws){
+            boundary={ws,at:Date.now()}
+            ws.finishCapture?.()
+          }
+          if(ws.settled)return ws.settled()
+          // Legacy services need endpoint silence on their capture clock.
+          const now=Date.now()
+          // JR emits log events only on audio packets. Keep polling with
+          // silence past its 1260 ms focus horizon and the endpoint delay.
+          const horizon=1410+(history.endpointMs||200)
+          if(now-boundary.at>=horizon && !s.recognizing &&
+             (s.through>=boundary.at+horizon && s.pendingDecode===false ||
+              s.through==null && now-boundary.at>Math.max(horizon+1200,4200) &&
+              now-(s.lastLog||0)>1800 && (!s.partialNote || now-s.lastLog>30000)))return true
+          if(now-(boundary.last||0)>=18){
+            const frame=new ArrayBuffer(648)
+            new DataView(frame).setFloat64(0,now,true)
+            ws.send(frame)
+            boundary.last=now
+            return false
+          }
+          return false
+        }
+        if(buffered && !s.noASR){
+          s.pauseCapture=()=>{
+            if(!s.node || s.updating || (!count && !s.recognizing && !s.pendingDecode && !s.partialNote && !s.ws?.bufferedAmount && !s.ws?.running?.() &&
+              !s.ws?.busy?.() && s.ws?.settled?.()!==false && !(Date.now()-s.lastSound<2500)))return false
+            live?.stop()
+            s.micOff=true
+            if(current===s)sleepUI?.status('')
+            s.recordOnlyUntil=Date.now()
+            s.source.disconnect()
+            s.inputs?.close()
+            for(const t of s.stream.getTracks())t.stop()
+            archive?.finish()
+            reading?.stop()
+            s.idleWatch?.interrupt()
+            if(s.key && !s.standalone)announce('',s.key)
+            bars.forEach(el=>{el.style.height=''})
+            peaks.fill(0)
+            setMode('off')
+            clearInterval(finishing)
+            finishing=setInterval(()=>{
+              if(current!==s || !s.micOff)return clearBoundary()
+              if(opening || s.holding || s.gate?.busy?.())return
+              if(count){drain();return}
+              if(!s.ready || Date.now()-s.recordOnlyUntil<120)return
+              if(finishDecoder())stop()
+            },20)
+            return true
+          }
+          s.reopen=async()=>{
+            if(opening || !s.micOff || s.display)return
+            opening=true
+            let next
+            try{
+              next=await openTrack()
+              const t=next.getAudioTracks()[0]
+              const echo=await checkEcho(t)
+              await ctx.resume()
+              if(current!==s || !s.micOff)return
+              protect(s,t,fail)
+              const source=ctx.createMediaStreamSource(next)
+              source.connect(s.node)
+              s.source=source
+              s.stream=next
+              next=null
+              track=t
+              $('echo').textContent=echo
+              if(!count && !boundary)s.ws?.finishCapture?.()
+              if(count)s.flushThrough=s.recordOnlyUntil
+              s.ws?.resumeCapture?.()
+              clearInterval(finishing)
+              boundary=null
+              s.micOff=false
+              s.recordOnlyUntil=Date.now()
+              s.gate?.reset()
+              if(s.ready && !s.catching && !count)s.activate()
+              else{
+                s.catching=true
+                setMode('starting','麦克风已开启','正在补识别')
+                drain()
+              }
+            }catch{
+              if(current===s)$('detail').textContent='无法重新开麦，请检查麦克风权限。'
+            }finally{
+              for(const t of next?.getTracks()||[])t.stop()
+              opening=false
+            }
+          }
         }
         function capture() {
           const node = s.node = new AudioWorkletNode(ctx, 'capture', {
@@ -2640,7 +3322,7 @@
           const senseSpeech = readingDetector(s)
           if(!s.noASR)configureGate()
           node.port.onmessage = ({ data }) => {
-            if (current !== s || s.updating) return
+            if (current !== s || s.updating || s.micOff) return
             const ws = s.ws
             // A suspended audio clock must never credit old audio to a new field.
             const now = performance.timeOrigin + performance.now()
@@ -2648,14 +3330,28 @@
               origin = now - ctx.currentTime * 1000
             }
             const stamp = origin + data.start
+            // Privacy is enforced on raw frames, upstream of the archive, ASR and recovery queues.
+            if(!s.registering && voiceRouter?.consume(data.frame,stamp)){
+              if(!voiceRouter.paused() && s.ready && s.key){
+                // Silence can finalize audio from the last key press, even after key-up.
+                new Uint8Array(data.frame).fill(0)
+                new DataView(data.frame).setFloat64(0,stamp,true)
+                if(s.gate)s.gate.tick(data.frame,stamp,0)
+                else transmit(data.frame)
+              }
+              return
+            }
             // Copy before any ASR transfer, sleep/VAD suppression or routing.
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
               archive?.capture(data.frame,stamp)
+            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
+              second?.capture(data.frame,stamp)
             if (!buffered && !s.key) return
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
             const rms = s.registering ? 0 : senseSpeech(data.frame)
+            if(rms>.003)s.lastSound=Date.now()
             if(!s.registering && Number.isFinite(rms)){
               // Follow the noise floor, with slow attack so speech peaks don't
               // invalidate a test result while the user is talking.
@@ -2733,18 +3429,36 @@
           setMode('starting','麦克风已开启','正在准备识别')
           notice('正在准备识别')
         }else if(archive && !s.gated)capture()
-        if (useBrowser) {
+        // A cold start has no live decoder to preserve. Replace only the
+        // pending preparation, leaving the worklet and unsent queue intact.
+        while(useBrowser){
+          const boot=new AbortController()
+          const cancelBoot=()=>boot.abort()
+          s.abort.signal.addEventListener('abort',cancelBoot,{once:true})
+          if(buffered)s.replaceModel=next=>{
+            if(s.display&&!inBrowser&&!browserASR(next))return
+            if(next!==s.choice && next!=='byok')cancelBoot()
+          }
+          if(buffered && s.requested)s.replaceModel(s.requested)
           const progress = detail => {
-            if (s !== current) return
+            if (s !== current || boot.signal.aborted) return
             setMode('starting', '正在准备浏览器模型', detail)
             if (buffered) notice(detail)
             else $('action').textContent = '取消准备'
           }
-          progress(s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
+          progress(isMetal(s.choice)?'正在连接本机 App · Metal…':isWhisper(s.choice)?'正在准备 '+whisperNames[s.choice]+'…':s.choice==='byok' ? '正在准备转写 API…' : decoderMode(s.choice)==='lite' ? '正在准备轻量模型…' : '正在检测 WebGPU 支持…')
           try {
+            if(boot.signal.aborted)throw Error()
             await ctx.resume()
             if (s !== current) return
+            if(boot.signal.aborted)throw Error()
             let prepared
+            if(s.choice===whisperGPU){
+              const adapter=await navigator.gpu?.requestAdapter()
+              if(s!==current)return
+              if(!adapter?.features.has('shader-f16') || typeof Float16Array==='undefined')
+                return fail('Whisper Tiny GPU 需要支持 FP16 的 WebGPU。请选择 Whisper Tiny 或 Base 的 WASM 版。')
+            }
             if(!inBrowser){
               await browserRuntime()
               if(s!==current)return
@@ -2755,7 +3469,12 @@
                 if (!adapter?.features.has('shader-f16') || typeof Float16Array==='undefined')
                   return fail('浏览器 Qwen3-ASR 需要支持 FP16 的 WebGPU。请选浏览器 SenseVoice 或设备识别。')
               }
-              if(onDevice)await cacheBrowserModel(s.abort.signal,progress,decoderMode(s.choice))
+              if(onDevice && !isMetal(s.choice)) {
+                const mode=decoderMode(s.choice)
+                const cached=isWhisper(s.choice) && (await engine.modelStatus?.())?.[mode]?.downloaded
+                if(boot.signal.aborted)throw Error()
+                if(!cached)await cacheBrowserModel(boot.signal,progress,mode)
+              }
               if(s!==current)return
             }
             if (!onDevice && s.choice!=='byok' && (offlineJR || navigator.onLine===false) && engine.modelStatus) {
@@ -2764,38 +3483,53 @@
               if (s.choice==='auto')s.choice=models.qwen.downloaded && !models.lite.downloaded ? 'qwen' : 'lite'
               if (!models[s.choice]?.downloaded) return fail('离线模型不可用。请联网后在语音识别配置中下载，或选择已下载的模型。')
             }
-            while (current===s && !prepared) {
+            while (!boot.signal.aborted && current===s && !prepared) {
               try {
                 prepared = s.choice==='byok'
-                  ? await engine.prepareApi(locations.config('asr'),s.abort.signal)
-                  : await engine.prepare(progress, s.abort.signal, decoderMode(s.choice))
+                  ? await engine.prepareApi(locations.config('asr'),boot.signal)
+                  : await engine.prepare(progress, boot.signal, decoderMode(s.choice),streamOptions())
               } catch (error) {
-                if (!buffered || current!==s || offlineJR || navigator.onLine===false) throw error
+                if (boot.signal.aborted || isMetal(s.choice) || !buffered || current!==s || offlineJR || navigator.onLine===false) throw error
                 progress('浏览器模型加载失败，15 秒后重试。请检查内存和网络')
                 await new Promise(resolve=>{
                   const done = () => {
-                    s.abort.signal.removeEventListener('abort',done)
+                    boot.signal.removeEventListener('abort',done)
                     resolve()
                   }
-                  s.abort.signal.addEventListener('abort',done,{once:true})
+                  boot.signal.addEventListener('abort',done,{once:true})
                   s.retry=setTimeout(done,15000)
                 })
               }
             }
             if (s !== current) { prepared?.close(); return }
+            if(boot.signal.aborted){prepared?.close();throw Error()}
             s.engine = prepared
             s.actual = onDevice ? s.choice : s.choice==='byok' ? 'byok' : prepared.model
             if (s.choice==='byok' && place) place.textContent='API '
-            $('model').textContent = s.choice==='byok' ? locations.config('asr').model : prepared.model === 'qwen'
+            $('model').textContent = isMetal(s.choice) ? metalNames[s.choice] : s.choice==='byok' ? locations.config('asr').model : isWhisper(s.choice) ? whisperNames[s.choice]+(s.choice===whisperGPU?' · WebGPU':' · WebAssembly') : prepared.model === 'qwen'
               ? 'Qwen3-ASR 0.6B · WebGPU' : 'SenseVoice Small · WebAssembly'
           } catch {
+            if(current!==s)return
+            if(s.display && s.requested && !inBrowser && !browserASR(s.requested))return fail('共享音频需使用本机识别。')
+            if(buffered && boot.signal.aborted && s.requested){
+              s.abort.signal.removeEventListener('abort',cancelBoot)
+              s.choice=s.requested
+              onDevice=browserASR(s.choice)
+              useBrowser=inBrowser || onDevice
+              s.bufferEngine=useBrowser?'browser':'server'
+              updatePicker()
+              continue
+            }
+            if (isMetal(s.choice)) return fail('无法使用本机 '+metalNames[s.choice]+'。请启动 Otoji Native 并允许本地网络访问，再检查连接。')
             if (s.choice==='byok') return fail('请检查转写 API 地址、密钥与模型。')
+            if(isWhisper(s.choice))return fail(whisperNames[s.choice]+' 加载失败，请检查网络、缓存空间和内存。')
             if(s.choice==='browser-lite')return fail('浏览器 SenseVoice 准备失败，请检查网络、缓存空间及内存。')
             return fail(decoderMode(s.choice) === 'qwen'
               ? 'Qwen3-ASR 加载失败。请检查 WebGPU、网络和存储空间，或选择 SenseVoice。'
               : '浏览器模型加载失败，请检查网络、浏览器存储空间和 WebAssembly 支持。')
           }
           if (buffered) notice('正在连接浏览器模型')
+          break
         }
         const speakerFail = () => fail('声纹登记失败，未开启听写。请检查模型下载，或在安静环境下重新登记。')
         const enrolled = () => {
@@ -2839,9 +3573,57 @@
         const endpoint = new URL(wsUrl)
         if (!useBrowser && s.choice !== 'auto') endpoint.searchParams.set('model', s.choice)
         if (s.gated && !useBrowser) endpoint.searchParams.set('speaker','1')
+        // Only change the decoder. Keep the capture track, clock and unsent PCM.
+        // An enrolled remote speaker identity cannot be moved to this device.
+        async function localBackup(){
+          if(s.gated || s.noASR)return false
+          const runtime=await browserRuntime()
+          let cached={}
+          try{cached=await runtime.modelStatus?.()||{}}catch{}
+          const known=locations?.nativeKnown
+          const preferred=locations?.allowed?.('asr') || []
+          // Within a preference tier, try smaller local decoders first.
+          const modes=['browser-native','browser-whisper-tiny','browser-whisper-base','browser-lite',
+            'browser-native-qwen-q4','browser-native-qwen','browser-qwen',whisperGPU,'browser-native-qwen-17-q4'].filter(mode=>{
+              if(mode===s.choice || s.unavailable?.has(mode))return false
+              if(isMetal(mode))return !!known?.has(mode)
+              if(!cached[decoderMode(mode)]?.downloaded)return false
+              if(mode==='browser-qwen' && navigator.deviceMemory<=4)return false
+              return !['browser-qwen',whisperGPU].includes(mode) || (!!navigator.gpu && typeof Float16Array!=='undefined')
+            }).sort((a,b)=>Number(preferred.includes(b))-Number(preferred.includes(a)))
+          for(const mode of modes){
+            if(current!==s)return false
+            const name=metalNames[mode] || whisperNames[mode] || asrNames[decoderMode(mode)]
+            notice('网络中断，正在切换至本机 '+name)
+            let prepared
+            try{
+              prepared=await runtime.prepare(()=>{},s.abort.signal,decoderMode(mode),streamOptions())
+            }catch{continue}
+            if(current!==s){prepared.close();return false}
+            s.gate?.dispose()
+            s.gate=null
+            s.engine=prepared
+            useBrowser=true
+            s.bufferEngine='browser'
+            s.choice=s.actual=mode
+            s.fallback=name
+            if(!inBrowser && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
+            $('model').textContent=name
+            $('vocabulary').hidden=false
+            sleepUI?.setBrowser?.(true)
+            updatePicker()
+            return true
+          }
+          return false
+        }
         function reconnect(reason,delay=1800) {
-          if (s!==current || s.retry) return
-          if (!buffered || useBrowser) return fail(reason)
+          if (s!==current || s.retry || s.switching) return
+          const localFailure=useBrowser && (isMetal(s.choice) || s.choice==='byok')
+          if(s.gated || (useBrowser && !localFailure))return fail(reason)
+          if(localFailure){
+            s.unavailable??=new Set()
+            s.unavailable.add(s.choice)
+          }
           clearTimeout(s.timeout)
           clearInterval(s.keepAlive)
           document.dispatchEvent(new Event('tab-dictation:radio-reset'))
@@ -2862,26 +3644,171 @@
           s.target = s.speech = undefined
           setMode('starting','麦克风已开启',reason)
           notice(reason)
-          s.retry = setTimeout(()=>{
-            s.retry = null
-            if (current===s) connect()
-          },delay)
+          const retry=()=>{
+            s.retry = setTimeout(()=>{
+              s.retry = null
+              if (current===s)connect()
+            },delay)
+          }
+          if(delay!==1800 || (!engine && !locations?.nativeKnown?.size && !globalThis.caches))return retry()
+          s.switching=true
+          if(localFailure){buffered=true;s.engine?.close();s.engine=null}
+          localBackup().catch(()=>false).then(ok=>{
+            if(current!==s)return
+            s.switching=false
+            if(ok)return connect()
+            if(localFailure)return fail('本机备用模型不可用，请检查连接或下载浏览器模型。')
+            notice('没有可用的本机模型，正在重连')
+            retry()
+          })
         }
-        function connect() {
-          const ws = s.ws = useBrowser ? s.engine.connect({speaker:s.worker,relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint)
+        // A replacement is speculative until it is ready. Keep the old
+        // decoder serving live audio and close superseded warmups immediately.
+        let warm
+        function cancelWarm(){
+          if(!warm)return
+          const old=warm
+          warm=null
+          clearInterval(old.timer)
+          clearTimeout(old.timeout)
+          if(s.holding)s.ws?.resumeCapture?.()
+          old.abort.abort()
+          old.socket?.close()
+          s.holding=false
+          boundary=null
+        }
+        s.abort.signal.addEventListener('abort',cancelWarm,{once:true})
+        s.replaceModel=next=>{
+          if(s.display && !inBrowser && !browserASR(next))return
+          cancelWarm()
+          if(!buffered || s.externalAudio || s.gated || next==='byok' ||
+             next===s.choice || next===s.actual || current!==s)return
+          const local=inBrowser || browserASR(next)
+          const job=warm={abort:new AbortController()}
+          const label=$('asr-note')
+          label.textContent='正在准备新模型，当前识别继续。'
+          function failed(){
+            if(job!==warm)return
+            cancelWarm()
+            label.textContent='新模型不可用，已保留原识别路径。'
+            drain()
+          }
+          function ready(){
+            if(job!==warm || current!==s)return
+            clearTimeout(job.timeout)
+            label.textContent='新模型已就绪，正在交接。'
+            const since=Date.now()
+            job.timer=setInterval(()=>{
+              if(job!==warm || current!==s || s.updating)return
+              if(job.socket && job.socket.readyState!==1)return failed()
+              if(s.switching || s.gate?.busy?.())return
+              if(s.ready){
+                if(!s.holding && Date.now()-since<1800 && (s.recognizing || Date.now()-s.lastSound<250))return
+                s.holding=true
+                if(!finishDecoder())return
+              }
+              clearInterval(job.timer)
+              warm=null
+              boundary=null
+              s.holding=false
+              const old=s.ws
+              const mode=job.prepared?.model
+              old?.resumeCapture?.()
+              const adopted=s.ready && local && useBrowser && old?.adoptPrepared?.(mode,job.prepared)
+              s.choice=next
+              s.actual=next==='auto' ? mode || (job.ready?.vocabulary?'qwen':'lite') : next
+              s.fallback=null
+              if(!adopted){
+                clearTimeout(s.retry)
+                s.retry=null
+                clearTimeout(s.timeout)
+                clearInterval(s.keepAlive)
+                if(s.key){
+                  if(!s.standalone)announce('',s.key)
+                  journal?.end()
+                }
+                if(old){
+                  old.onclose=old.onerror=old.onmessage=null
+                  old.close()
+                }
+                s.engine?.close()
+                s.engine=job.prepared
+                s.key=''
+                s.ready=s.catching=s.recognizing=false
+                s.gate?.dispose()
+                s.gate=null
+                s.wakePhase=undefined
+                s.sleeping=false
+                useBrowser=local
+                s.bufferEngine=local?'browser':'server'
+                endpoint.search=''
+                if(!local && next!=='auto')endpoint.searchParams.set('model',next)
+                if(!inBrowser && local && document.documentElement.dataset.tabDictationBrowser!=='1')s.standalone=true
+                connect(job.socket)
+                if(job.ready)s.ws.onmessage({data:JSON.stringify(job.ready)})
+              }
+              if(adopted && sleepUI?.get()?.vad==='auto' && latency?.optimized?.())s.gate?.reset()
+              $('model').textContent=metalNames[next]||whisperNames[next]||asrNames[decoderMode(s.actual)]||s.actual
+              updatePicker()
+              label.textContent=''
+              drain()
+            },20)
+          }
+          job.timeout=setTimeout(failed,180000)
+          if(local){
+            void browserRuntime().then(runtime=>{
+              if(job!==warm)return
+              return runtime.prepare(detail=>{
+                if(job===warm)label.textContent=detail+' · 原模型继续识别'
+              },job.abort.signal,decoderMode(next),streamOptions())
+            }).then(prepared=>{
+              if(job!==warm)return prepared?.close()
+              job.prepared=prepared
+              ready()
+            }).catch(failed)
+          }else{
+            const url=new URL(wsUrl)
+            if(next!=='auto')url.searchParams.set('model',next)
+            const socket=job.socket=new WebSocket(url)
+            socket.onerror=socket.onclose=failed
+            socket.onmessage=event=>{
+              if(job!==warm)return
+              const msg=JSON.parse(event.data)
+              if(msg.type==='ready' && !job.ready){
+                job.ready=msg
+                ready()
+              }else if(msg.type==='error')failed()
+            }
+          }
+        }
+        function connect(preloaded) {
+          s.waitingSince=null
+          if(!s.gated && (!useBrowser || s.choice==='byok') && navigator.onLine===false)return reconnect('网络离线，正在寻找本机模型')
+          const ws = s.ws = preloaded || (useBrowser ? s.engine.connect({speaker:s.worker,caption:(pcm,left,orphan)=>{
+            // Unassigned notebook audio is eligible only while the consenting
+            // mic page itself has remained foreground since capture.
+            if(current===s && (!orphan || (!document.hidden && document.hasFocus() && left>=foregroundAt*16)))
+              live?.feed(pcm,left)
+          },relayEnabled:()=>current===s && !s.standalone && !s.catching}) : new WebSocket(endpoint))
           s.timeout = setTimeout(() => reconnect('连接超时，正在重试'), 6000)
           ws.onclose = ws.onerror = () => reconnect(useBrowser ? '浏览器识别已停止，请重新开启。' :
             buffered ? '网络中断，正在重连' : '听写连接已关闭，请重新开启麦克风。')
           ws.onmessage = e => {
-            if (s !== current) return
-            const msg = JSON.parse(e.data)
+            if (s !== current || s.ws!==ws || s.switching) return
+            s.waitingSince=null
+            let msg = JSON.parse(e.data)
+            if(useBrowser && msg.type==='stream-metrics')return latency?.streaming?.(s.actual,msg)
+            if(useBrowser && msg.type==='local-speed')return latency?.usage?.(s.actual,msg.audioMs,msg.elapsedMs)
             if (s.gated) {
               if (msg.type === 'speaker-error') return speakerFail()
               if (!useBrowser && msg.type === 'speaker-ready') return enrolled()
               if (msg.type === 'speaker') return speakerStatus(msg.ok === true ? '通过' : '已拦截')
               if (s.registering && ['log','status'].includes(msg.type)) return
             }
-            if (msg.type === 'resources') return showPressure(msg)
+            if (msg.type === 'resources') {
+              if(!useBrowser)serverPressure(msg)
+              return showPressure(msg)
+            }
             if (!useBrowser && msg.type === 'local-polish') return suggestions.get(msg.id)?.(msg)
             if (!useBrowser && msg.type === 'loading' && !s.key) {
               clearTimeout(s.timeout)
@@ -2900,20 +3827,35 @@
               return fail('识别模型准备失败。请检查服务端网络、存储空间和内存，或选择其他模型。')
             }
             if (msg.type === 'log') {
+              if(voiceRouter?.paused())return
               s.idleWatch?.log(msg)
               // Audio recorded without an active route must never execute commands,
               // be auto-sent, or be reclaimed by a subsequently focused editor.
-              if (s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
-                if (s.key) journal?.record(msg)
+              s.lastLog=Date.now()
+              s.partialNote=msg.finalized<msg.sentences?.length
+              if(s.display){
+                if(s.key && !s.gate?.match(msg))journal?.record({...msg,voiceFlags:[]})
+                return
+              }
+              if (s.micOff || s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
+                if(s.key){
+                  const note=routing()?voiceRouter.route(msg):msg
+                  if(note)journal?.record({...note,voiceFlags:note.voiceFlags||[]})
+                }
                 return
               }
               // A result can arrive after playback finished. Use capture
               // times, not callback arrival, to keep it out of command routing.
               if (overlapsReading(s,msg)) return
               if (s.gate?.match(msg) || (s.ignoreThrough && (msg.speechStart??msg.start)<=s.ignoreThrough)) return
+              if(routing()){
+                msg=voiceRouter.route(msg)
+                if(!msg)return
+              }
+              if(!s.gated && !msg.voiceFlags?.some(Boolean))second?.observe(msg)
               radioLog(s,msg)
               const draft=msg.sentences?.at(-1)
-              if(!msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
+              if(!routing() && !msg.routeHint && s.key && !s.standalone && wake?.checked && typeof draft==='string' &&
                  !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
                 const pending=msg.sentences.length>msg.finalized
                 if(pending){
@@ -2927,7 +3869,7 @@
                 }
               }
               // Push interim captions without waiting for the editor delivery poll.
-              if(s.key && !s.standalone && (writing()||wake?.checked) && /^[a-f0-9]{32}$/.test(msg.target) &&
+              if(!routing() && s.key && !s.standalone && (writing()||wake?.checked) && /^[a-f0-9]{32}$/.test(msg.target) &&
                  typeof draft==='string' && !['sensitive','paused','edited','cancelled'].includes(msg.reason)){
                 const pending=msg.sentences.length>msg.finalized
                 if(pending||wake?.checked)document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
@@ -2935,7 +3877,7 @@
                     draft:pending?draft.slice(-240):'',version:msg.version})
                 }))
               }
-              if(s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
+              if(!routing() && s.key && !s.standalone && (writing()||wake?.checked) && msg.reason==='no-target' &&
                  /^no-target-\d+$/.test(msg.target) && typeof msg.text==='string' && msg.text){
                 const text=msg.sentences?.at(-1)||msg.text
                 if(typeof text==='string')document.dispatchEvent(new CustomEvent('tab-dictation:floating',{
@@ -2943,8 +3885,8 @@
                 }))
               }
               if (s.key) latency?.log(msg)
-              if (!s.standalone && s.key && wake?.checked && msg.finalized > 0) deliverWake(s,msg)
-              if (writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
+              if (!s.standalone && s.key && classifyVoice() && msg.finalized > 0) deliverWake(s,msg)
+              if (msg.voiceFlags?.at(-1)!=='block' && writing() && s.key && msg.finalized > 0 && msg.finalized === msg.sentences?.length)
                 document.dispatchEvent(new CustomEvent('tab-dictation:final', {
                   detail:JSON.stringify({target:msg.target, version:msg.version})
                 }))
@@ -2952,9 +3894,11 @@
               return
             }
             if (msg.type === 'status') {
+              s.through=msg.through
+              s.pendingDecode=msg.pending
               s.recognizing=!!msg.speech
               if (s.recognizing)s.idleWatch?.interrupt()
-              if (s.catching) return
+              if (s.catching || s.micOff) return
               if (s.standalone || (!writing() && !wake?.checked)) {
                 s.target = undefined
                 setMode('listening','仅记录',s.standalone ? journalTip() : '自动输入已关闭。')
@@ -2987,11 +3931,14 @@
             s.key = msg.key
             s.catching = count>0
             sendEndpoint()
-            if (msg.resources) showPressure(msg.resources)
+            if (msg.resources) {
+              if(!useBrowser)serverPressure(msg.resources)
+              showPressure(msg.resources)
+            }
             journal?.begin()
             polish?.ready?.()
             const heartbeat = () => {
-              if (current !== s || s.catching || ws.readyState !== WebSocket.OPEN) return
+              if (current !== s || s.micOff || s.catching || ws.readyState !== WebSocket.OPEN) return
               if (msg.timing) ws.send(JSON.stringify({ type:'clock', at:Date.now() }))
               if(s.standalone)attachScript(s)
               else announce(s.key)
@@ -3008,6 +3955,8 @@
               }
               if (s.vocabulary) {preferences();document.dispatchEvent(new Event('tab-dictation:request-binding-words'))}
               s.activate = () => {
+                if(s.micOff)return
+                clearInterval(s.keepAlive)
                 const attached=!s.standalone
                 heartbeat()
                 if (!s.registering && attached) reading?.start()
@@ -3029,8 +3978,22 @@
             } catch { fail('无法启动音频处理，请检查浏览器权限。') }
           }
         }
+        if(!s.gated && (!useBrowser || s.choice==='byok')){
+          // Resolve the module while the network is still up. No model download.
+          if(!engine)void browserRuntime().catch(()=>{})
+          window.addEventListener('offline',()=>{
+            if(s!==current || useBrowser && s.choice!=='byok')return
+            clearTimeout(s.retry)
+            s.retry=null
+            reconnect('网络离线，正在寻找本机模型')
+          },{signal:s.abort.signal})
+        }
         connect()
+        if(s.requested)s.replaceModel(s.requested)
       } catch (e) {
+        if(e.message==='no-display-audio')return fail('没有共享音轨。请选择支持音频的标签页并勾选「共享音频」。')
+        if(display)return fail(e.name==='NotAllowedError'?'共享已取消或未获授权。':'无法采集音频。请检查共享来源和所选麦克风。')
+        if(e.name==='OverconstrainedError'||e.name==='NotFoundError')return fail('所选麦克风不可用，请重新选择设备。')
         fail(e.name === 'NotAllowedError' ? '请允许本机页面使用麦克风，然后重试。'
           : '无法开启麦克风，请检查设备或浏览器的录音权限。')
       }
@@ -3041,14 +4004,16 @@
     })
     function beginMic(fromScript=false) {
       if (recognize?.checked!==false && speaker?.checked) openEnrollment()
-      else if (recognize?.checked!==false && speaker && skipSpeaker && !fromScript && history.speaker===undefined) openEnrollment(true)
       else void start(undefined,fromScript)
     }
     listen(toggle, 'click', event => {
       if (!event.isTrusted) return
       micRequest=null
       clearMicHint()
-      if (current) stop()
+      if(current?.micOff && current.display)return
+      if(current?.micOff)void current.reopen()
+      else if(current)current.pauseCapture?.() || stop()
+      else if(inputsUI?.read().display)void start(undefined,false,undefined,true)
       else beginMic()
     })
     listen(document,'tab-dictation:hint-mic',()=>hintMic())
@@ -3059,6 +4024,8 @@
         latency?.busy?.() || !scriptReady() || !useScript()
     }
     listen(document,'tab-dictation:request-mic',async()=>{
+      if(inputsUI?.read().display)return
+      if(current?.micOff && scriptReady() && useScript() && current.permission?.state==='granted')return current.reopen()
       if(micRequest || requestBlocked())return
       const ticket=micRequest={}
       let permission
@@ -3078,7 +4045,7 @@
       const s=current
       const track=s?.stream?.getAudioTracks()[0]
       try {
-        if (!event.persisted && track?.readyState==='live' && track.enabled!==false && s.permission?.state!=='denied')
+        if (!s?.display && !event.persisted && track?.readyState==='live' && track.enabled!==false && s.permission?.state!=='denied')
           sessionStorage.setItem(micKey,s.gated?'speaker':s.externalAudio?'api':s.standalone?'journal':'live')
         else sessionStorage.removeItem(micKey)
       } catch {}
@@ -3108,12 +4075,16 @@
       $('dev').hidden = $('edition').hidden = document.documentElement.dataset.dev !== 'true'
     } else {
       const options = {cache:'no-store', signal:ui.signal}
+      const initialPressure=pressureRevision
       fetch(asset('health'), options).then(r => r.json()).then(async health => {
         const devReady = health.loader ?? await fetch(asset('tab-dictation.dev.user.js'), options)
           .then(r => r.ok).catch(() => false)
         if (ui.signal.aborted) return
+        if (initialPressure===pressureRevision) {
+          serverPressure(health.resources)
+          if(!current)showPressure(health.resources)
+        }
         if (!current) {
-          showPressure(health.resources)
           $('model').textContent = health.model
           $('vocabulary').hidden = !(health.vocabulary ?? (devReady && health.model.includes('Qwen3')))
         }
@@ -3134,12 +4105,14 @@
       return next
     },()=>current?.isQuiet?.() ?? true))
     window.TabDictationScreen?.mount({signal:ui.signal})
+    const importing=window.OtojiChain?.mount(ui.signal,()=>!!current,locations)
+    popupLinks(ui.signal,locations)
     document.documentElement.dataset.tabDictationHandoff = '1'
     document.dispatchEvent(new Event('tab-dictation:ready'))
     publishIdleNames()
     if (carry) void start(carry)
     else if (hintOnLoad) hintMic()
-    else if (!offlineJR) restoreMic()
+    else if (!offlineJR && !importing) restoreMic()
   }
 
   // Only fixed, same-origin assets can be loaded. A revision is an opaque

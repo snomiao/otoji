@@ -1,10 +1,11 @@
 import * as Y from 'yjs'
 
-// Persist visible text only. Session IDs, revision history, destinations,
-// deleted text and microphone data never enter the notebook snapshot.
+// Preserve finalized speech separately from editable notes. No session IDs,
+// destinations, manual edit history or audio enter the original journal.
 export function notebook(doc = new Y.Doc()) {
   const body=doc.getText('notes')
   const edited=doc.getMap('edited')
+  const generations=doc.getMap('generations')
   const manual={}
   const undo=new Y.UndoManager(body,{trackedOrigins:new Set([manual])})
   function runs(){
@@ -12,7 +13,10 @@ export function notebook(doc = new Y.Doc()) {
     return body.toDelta().map(({insert,attributes})=>{
       const from=pos
       pos+=insert.length
-      return {id:attributes?.source,from,to:pos,text:insert}
+      const source=attributes?.source
+      // Earlier, manually edited copies are plain notes, even after undo.
+      const id=source && attributes.generation===generations.get(source) ? source : undefined
+      return {id,from,to:pos,text:insert}
     })
   }
   function change(from,to,insert){
@@ -25,39 +29,167 @@ export function notebook(doc = new Y.Doc()) {
       if(insert)body.insert(from,insert,{source:null})
     },manual)
   }
-  const seen=new Map()
-  function revise(items){
-    if(seen.size>items.length) {
-      const ids=new Set(items.map(item=>item.id))
-      for(const key of seen.keys())if(!ids.has(key) && !edited.has(key)){
-        const part=runs().find(item=>item.id===key)
-        if(part)body.delete(part.from,part.to-part.from)
-        seen.delete(key)
+  const seen=new Map(), originals=new Map(), written=new Map()
+  function revise(items,spaceWords=false){
+    const current=new Map(),changes=new Map()
+    for(const {id,text,raw=text} of items){
+      current.set(id,text)
+      if(seen.get(id)!==text && (!edited.has(id) || (text && raw!==originals.get(id))))
+        changes.set(id,text)
+      if(text)originals.set(id,raw)
+    }
+    for(const id of seen.keys()){
+      if(!current.has(id)){
+        if(!edited.has(id))changes.set(id,'')
+        seen.delete(id)
       }
     }
-    const pending=items.filter(item=>seen.get(item.id)!==item.text && !edited.has(item.id))
-    if(!pending.length)return
+    if(!changes.size)return
+
+    // Snapshot order can change as late ASR intervals arrive. Only a revision
+    // may replace an existing run. New text always follows the actual Y.Text
+    // tail, including pasted text and any manually inserted line breaks.
+    function spaced(left,text){
+      return spaceWords && /[A-Za-z0-9.,!?:;%)\]]$/.test(left) && /^[A-Za-z0-9(\[]/.test(text)
+        ? ' '+text : text
+    }
+    const parts=runs()
+    const intact=new Set(parts.filter(r=>r.id && written.get(r.id)===r.text).map(r=>r.id))
     doc.transact(()=>{
-      const parts=runs()
-      const positions=new Map(parts.map(r=>[r.id,r]))
-      const changed=new Set(pending)
-      let anchor=body.length
-      for(let i=items.length-1;i>=0;i--){
-        const item=items[i], old=positions.get(item.id)
-        if(old)anchor=old.from
-        if(!changed.has(item))continue
-        if(old)body.delete(old.from,old.to-old.from)
-        if(item.text)body.insert(anchor,item.text,{source:item.id})
-        seen.set(item.id,item.text)
+      for(const [id,text] of changes){
+        if(!edited.has(id) && (!written.has(id) || intact.has(id)))continue
+        // Fork only on changed speech. Repainting, changing filters and
+        // repeated snapshots must never resurrect an edited sentence.
+        if(!text){changes.delete(id);continue}
+        generations.set(id,(generations.get(id)||0)+1)
+        edited.delete(id)
+        intact.delete(id)
+      }
+      const attributes=id=>({source:id,generation:generations.get(id)??null})
+      let left='',shift=0
+      for(const run of parts){
+        if(!changes.has(run.id) || !intact.has(run.id)){
+          left=run.text
+          continue
+        }
+        const from=run.from+shift
+        const text=spaced(left,changes.get(run.id))
+        body.delete(from,run.text.length)
+        if(text){
+          body.insert(from,text,attributes(run.id))
+          written.set(run.id,text)
+        }else written.delete(run.id)
+        shift+=text.length-run.text.length
+        if(text)left=text
+        changes.delete(run.id)
+      }
+      for(const [id,raw] of changes){
+        if(!raw)continue
+        const text=spaced(left,raw)
+        body.insert(body.length,text,attributes(id))
+        written.set(id,text)
+        left=text
       }
     },'speech')
+    seen.clear()
+    for(const [id,text] of current)seen.set(id,text)
+  }
+  // One timestamp pair belongs to the whole speech interval. Never infer
+  // sentence boundaries from character counts or search for repeated text.
+  const journal=[], recorded=new Set()
+  let pending=[]
+  function record(entries){
+    pending=[]
+    for(const entry of entries){
+      const {key,speechStart,speechEnd,sentences}=entry
+      const start=Number.isFinite(speechStart)?speechStart:entry.start
+      const timed=Number.isFinite(speechStart) && Number.isFinite(speechEnd) && speechEnd>speechStart
+      const end=timed?speechEnd:null
+      if(!entry.done && !entry.stopped){pending.push({start,end});continue}
+      if(recorded.has(key) || !Number.isFinite(start))continue
+      let text=''
+      const ids=[]
+      for(const [i,part] of sentences.entries()){
+        if(!part)continue
+        const id=key+'/'+i
+        ids.push({id,generation:generations.get(id)})
+        if(/[A-Za-z0-9.,!?:;%)\]]$/.test(text) && /^[A-Za-z0-9(\[]/.test(part))text+=' '
+        text+=part
+      }
+      if(!text.trim())continue
+      recorded.add(key)
+      journal.push({row:Object.freeze({start,end,text}),ids:timed && entry.done && !entry.skipped ? ids : []})
+    }
+  }
+  function anchors(){
+    const byID=new Map()
+    for(const r of runs()){
+      if(r.id)byID.set(r.id,byID.has(r.id)?null:r)
+    }
+    return journal.map(({row,ids})=>{
+      let from,to,text=''
+      for(const {id,generation} of ids){
+        const r=byID.get(id)
+        if(!r || edited.has(id) || generation!==generations.get(id) || r.text!==written.get(id) ||
+            (to!==undefined && r.from!==to))return row
+        from??=r.from
+        to=r.to
+        text+=r.text
+      }
+      if(text===' '+row.text)return {...row,from:from+1,space:true}
+      return text===row.text ? {...row,from} : row
+    })
+  }
+  const originalsView=()=>Object.freeze(journal.map(({row})=>row))
+  function restore(value,rows){
+    if(body.length || journal.length)throw Error('仅空白笔记可恢复')
+    body.insert(0,value)
+    if(!Array.isArray(rows))return
+    for(const item of rows){
+      if(!item || !Number.isFinite(item.start) || typeof item.text!=='string' || !item.text.trim())continue
+      const {start,end,text,from}=item
+      const ids=[]
+      if(Number.isFinite(end) && end>start && Number.isSafeInteger(from) && from>=0 && value.slice(from,from+text.length)===text){
+        const id='saved/'+journal.length
+        const gap=Number(item.space===true && value[from-1]===' ')
+        body.format(from-gap,text.length+gap,{source:id})
+        written.set(id,value.slice(from-gap,from+text.length))
+        ids.push({id})
+      }
+      journal.push({row:Object.freeze({start,end,text}),ids})
+    }
+  }
+  function patch(start,end,text){
+    if(!Number.isFinite(start) || !Number.isFinite(end) || end<=start || typeof text!=='string' || !text.trim())return false
+    const overlaps=r=>r.start<end && (r.end==null ? r.start>=start : r.end>start)
+    if(pending.some(overlaps))return false
+    const rows=anchors().filter(overlaps).sort((a,b)=>a.start-b.start)
+    if(!rows.length)return false
+    const value=body.toString()
+    let to
+    for(const [i,row] of rows.entries()){
+      if(row.from==null || row.start<start || row.end>end)return false
+      if(i && (rows[i-1].end>row.start || row.from<to || value.slice(to,row.from)!==(row.space?' ':'')))return false
+      to=row.from+row.text.length
+    }
+    const from=rows[0].from
+    if(value.slice(from,to)===text.trim())return false
+    undo.stopCapturing()
+    change(from,to,text.trim())
+    undo.stopCapturing()
+    return true
   }
   function reset(){
-    doc.transact(()=>{body.delete(0,body.length);edited.clear()},'clear')
+    pending=[]
+    journal.length=0
+    recorded.clear()
+    doc.transact(()=>{body.delete(0,body.length);edited.clear();generations.clear()},'clear')
     seen.clear()
+    originals.clear()
+    written.clear()
     undo.clear()
   }
-  return {body,runs,change,revise,reset,undo}
+  return {body,runs,change,revise,reset,undo,record,patch,restore,anchors,originals:originalsView,hasOriginals:()=>!!journal.length}
 }
 
 function diff(before,after,caret=after.length){
@@ -88,6 +220,7 @@ export function quietNotes(items){
       const part={text}
       const key=text.trim().replace(/[。！？.!?]+$/u,'').trim().normalize('NFKC').toLowerCase()
       if(!key)return part
+      if(key==='the' && /[。！？.!?]\s*$/u.test(text))omit(part)
       // Humming often arrives as one ASR token. Preserve short acknowledgements
       // and never strip these syllables out of ordinary words or quoted speech.
       const hum=/^\s*(?:[嗯唔][\s,，、…~～—-]*){3,}/u.exec(text)?.[0]
@@ -162,24 +295,44 @@ export function mount(history,listen,signal){
   const fresh=!history.notebook
   const book=history.notebook??=notebook()
   const status=document.getElementById('notes-storage')
-  let saved
+  const journalKey='otoji.notes.originals.v1'
+  // Retain the baseline across HMR. Another tab may have written to the
+  // same profile while this editor was open or while a review was running.
+  const saved=history.notesBaseline??={value:'',rows:''}
   function failed(){
     if(status)status.textContent='本机保存失败，请复制笔记后再刷新。'
   }
-  try {
-    saved=localStorage.getItem(key)||''
-    if(fresh && saved){
-      book.body.insert(0,saved)
-      history.notePrefix=saved
-    }
+  if(fresh)try{
+    saved.value=localStorage.getItem(key)||''
+    saved.rows=localStorage.getItem(journalKey)||''
+    history.notePrefix=saved.value
+    let rows=[]
+    try {if(saved.rows)rows=JSON.parse(saved.rows)}catch{failed()}
+    book.restore(saved.value,rows)
   }catch{failed()}
+  function unchanged(){
+    try{
+      if((localStorage.getItem(key)||'')===saved.value && (localStorage.getItem(journalKey)||'')===saved.rows)return true
+      if(status)status.textContent='其他标签页已修改笔记，自动保存和回填已暂停。请先复制本页笔记。'
+    }catch{failed()}
+    return false
+  }
   function save(value){
-    if(saved===value)return
+    const rows=book.hasOriginals()?JSON.stringify(book.anchors()):''
+    if(saved.value===value && saved.rows===rows)return
+    if(!unchanged())return
     try {
-      if(value)localStorage.setItem(key,value)
-      else localStorage.removeItem(key)
-      saved=value
-      if(status)status.textContent='笔记自动保存到此浏览器，清空时删除。'
+      if(rows!==saved.rows){
+        if(rows)localStorage.setItem(journalKey,rows)
+        else localStorage.removeItem(journalKey)
+        saved.rows=rows
+      }
+      if(value!==saved.value){
+        if(value)localStorage.setItem(key,value)
+        else localStorage.removeItem(key)
+        saved.value=value
+      }
+      if(status)status.textContent='笔记与听写原稿保存在此浏览器，清空时一起删除。'
     }catch{failed()}
   }
   const mirror=document.getElementById('notes-mirror')
@@ -208,6 +361,40 @@ export function mount(history,listen,signal){
     paint()
   })
   const copy=document.getElementById('notes-copy')
+  const originalButton=document.createElement('button')
+  originalButton.type='button'
+  originalButton.id='notes-originals'
+  originalButton.textContent='原稿'
+  originalButton.setAttribute('aria-haspopup','dialog')
+  toggle.before(originalButton)
+  let dialog
+  function showOriginals(){
+    if(!book.hasOriginals() || signal.aborted)return
+    dialog?.remove()
+    dialog=document.createElement('dialog')
+    dialog.id='notes-journal'
+    dialog.dataset.noDictation=dialog.dataset.noReading=''
+    dialog.setAttribute('aria-label','听写原稿')
+    dialog.style.cssText='width:min(92vw,48rem);border:1px solid #bed7cb;border-radius:14px;color:inherit'
+    const close=document.createElement('button')
+    close.type='button'
+    close.textContent='关闭'
+    close.onclick=()=>dialog.close()
+    const title=document.createElement('strong')
+    title.textContent='听写原稿 · 只读　'
+    const text=document.createElement('textarea')
+    text.readOnly=true
+    text.setAttribute('aria-label','未修改的听写原文')
+    text.style.cssText='display:block;width:100%;box-sizing:border-box;height:55dvh;margin-top:12px;font:inherit;line-height:1.6'
+    text.value=book.originals().map(r=>new Date(r.start).toLocaleString()+'　'+r.text).join('\n')
+    const current=dialog
+    current.onclose=()=>current.remove()
+    dialog.append(title,close,text)
+    document.body.append(dialog)
+    dialog.showModal()
+  }
+  listen(originalButton,'click',showOriginals)
+  signal.addEventListener('abort',()=>{originalButton.remove();dialog?.remove()},{once:true})
   const labels=new Map()
   let composing=false,dirty=true,waiting
   function paint(){
@@ -215,14 +402,16 @@ export function mount(history,listen,signal){
     const value=book.body.toString()
     if(field.value!==value){
       const [from,to,text]=diff(field.value,value)
-      const pinned=field.scrollHeight-field.clientHeight-field.scrollTop<20 && document.activeElement!==field
+      const tail=field.selectionStart===field.value.length && field.selectionEnd===field.value.length
+      const pinned=field.scrollHeight-field.clientHeight-field.scrollTop<20 && (document.activeElement!==field || tail)
       const top=field.scrollTop
-      field.setRangeText(text,from,to,'preserve')
+      field.setRangeText(text,from,to,tail && to===field.value.length?'end':'preserve')
       field.scrollTop=pinned?field.scrollHeight:top
     }
     dirty=true
     clean.disabled=!prior.count || !value.startsWith(old)
     clean.textContent=clean.disabled?'旧笔记无待清理项':'清理旧笔记 · '+prior.count+' 处'
+    originalButton.disabled=!book.hasOriginals()
     copy.disabled=!value
     save(value)
   }
@@ -291,14 +480,13 @@ export function mount(history,listen,signal){
     waiting=null
     last=entries
     const items=[]
-    let previous=history.notePrefix||''
     labels.clear()
     for(const entry of entries){
       for(let i=0;i<entry.sentences.length;i++){
         const id=entry.key+'/'+i
         const raw=entry.sentences[i]
         labels.set(id,entry.tip)
-        items.push({id,text:raw,start:entry.start,session:entry.session})
+        items.push({id,text:raw,raw,start:entry.start,session:entry.session})
       }
     }
     if(enabled.checked){
@@ -306,17 +494,21 @@ export function mount(history,listen,signal){
       filter.textContent=count?'已过滤 '+count+' 处 · 笔记与输入':'笔记与语音输入'
       items.forEach((item,i)=>{item.text=texts[i]})
     }else filter.textContent='已关闭 · 笔记与输入'
-    for(const item of items){
-      if(!item.text)continue
-      const gap=/[A-Za-z0-9.,!?:;%)\]]$/.test(previous) && /^[A-Za-z0-9(\[]/.test(item.text)
-      if(gap)item.text=' '+item.text
-      previous=item.text
-    }
-    book.revise(items)
+    book.revise(items,true)
+    book.record(entries)
     paint()
+    return items
   }
   mode()
   paint()
-  return {sync,clear(){waiting=null;history.notePrefix=old='';prior={count:0};book.reset();labels.clear();mirror.replaceChildren();sync([])}}
+  function patch(start,end,text){
+    if(enabled.checked && typeof text==='string')text=quietNotes([{text}]).texts[0]
+    if(signal.aborted || composing || field.value!==book.body.toString() || saved.value!==field.value ||
+        !unchanged() || !book.patch(start,end,text))return false
+    paint()
+    return true
+  }
+  return {sync,patch,originals:book.originals,hasOriginals:book.hasOriginals,showOriginals,
+    clear(){dialog?.remove();waiting=null;history.notePrefix=old='';prior={count:0};book.reset();labels.clear();mirror.replaceChildren();sync([])}}
 }
 if(typeof window!=='undefined')window.otojiNotes={mount}

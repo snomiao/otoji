@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,7 +124,9 @@ fn try_save_wav(stem: &str, samples: &[f32], sample_rate: u32) -> std::io::Resul
     let path = artifact_path(stem, "wav");
     let byte_rate: u32 = sample_rate * 2;
     let data_len: u32 = (samples.len() * 2) as u32;
-    let mut f = File::create(&path)?;
+    // Without a buffer every sample is a write of its own: 960 000 for a
+    // minute of sound.
+    let mut f = BufWriter::new(File::create(&path)?);
     f.write_all(b"RIFF")?;
     f.write_all(&(36u32 + data_len).to_le_bytes())?;
     f.write_all(b"WAVE")?;
@@ -142,7 +144,7 @@ fn try_save_wav(stem: &str, samples: &[f32], sample_rate: u32) -> std::io::Resul
         let i = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
         f.write_all(&i.to_le_bytes())?;
     }
-    Ok(())
+    f.flush()
 }
 
 /// Save a single-cue SRT alongside the wav. `duration_ms` may be 0 if
@@ -293,6 +295,22 @@ mod tests {
             assert!(artifact_path(&n.stem, "md").exists());
             let r = recent(1);
             assert_eq!(r[0].stem, n.stem);
+        });
+    }
+
+    #[test]
+    fn a_saved_recording_is_complete() {
+        with_tmp_dir(|| {
+            let samples: Vec<f32> = (0..50_001).map(|i| (i % 100) as f32 / 100.0).collect();
+            save_wav("whole", &samples, 16_000);
+            let wav = hound::WavReader::open(artifact_path("whole", "wav")).unwrap();
+            assert_eq!(wav.spec().sample_rate, 16_000);
+            let saved: Vec<i16> = wav.into_samples().map(|s| s.unwrap()).collect();
+            let expected: Vec<i16> = samples
+                .iter()
+                .map(|s| (s * i16::MAX as f32) as i16)
+                .collect();
+            assert_eq!(saved, expected);
         });
     }
 

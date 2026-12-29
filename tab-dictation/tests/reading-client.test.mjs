@@ -333,6 +333,7 @@ function conversation(page, seen=[], dot=false) {
   }
   return {feed,append,send}
 }
+
 test('expand only after two distinct confirmed messages; persist a scoped selector, not content',async()=>{
   const {key,tab,cache,writes}=fixture()
   const hub=tab(true,'https://hub.example',key),page=tab(false)
@@ -374,6 +375,26 @@ test('expand only after two distinct confirmed messages; persist a scoped select
   assert.equal(reopened.sync.monitoring(),false)
   same.send('Start discovery again')
   assert.equal(reopened.sync.monitoring(),false)
+})
+
+test('inferred feeds require distinct confirmed text and stop if a composer appears',async()=>{
+  const {key,tab}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const {feed,send,append}=conversation(page)
+  hub.configure([],true,true)
+  await until(()=>page.sync.beforeSend('Setup'))
+  send('First message')
+  send('FIRST, message!')
+  assert.equal(page.sync.monitoring(),false)
+  append('Prior reply','Assistant')
+  send('Second message')
+  assert.equal(page.sync.monitoring(),true)
+  feed.querySelector=()=>element('composer')
+  append('Must stay silent','Assistant')
+  page.mutate()
+  page.scans.shift()()
+  assert.equal(page.sync.monitoring(),false)
+  assert.equal(hub.messages.length,0)
 })
 
 test('a bubble changed before the receipt cannot count as a discovery anchor',async()=>{

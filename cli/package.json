@@ -26,12 +26,34 @@
     "webrtc"
   ],
   "type": "module",
+  "scripts": {
+    "build:ext": "node build-ext-runtime.mjs",
+    "prepack": "npm run build:ext"
+  },
+  "exports": {
+    "./ext": {
+      "types": "./ext.d.mts",
+      "import": "./ext.mjs"
+    },
+    "./dictation": {
+      "types": "./dictation.d.mts",
+      "import": "./dictation.mjs"
+    },
+    "./package.json": "./package.json",
+    "./*.mjs": "./*.mjs"
+  },
   "bin": {
     "otoji": "otoji-node.mjs"
   },
   "files": [
     "otoji-node.mjs",
     "otoji-gdoc.mjs",
+    "dictation.mjs",
+    "dictation-runtime.mjs",
+    "dictation.d.mts",
+    "ext.mjs",
+    "ext-runtime.mjs",
+    "ext.d.mts",
     "README.md"
   ],
   "engines": {

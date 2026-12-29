@@ -1,5 +1,5 @@
 function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_getValue('tab-dictation.live.v1',null),sendFeedback,quietVoice=text=>text,on,hot,now,id,session,owner,tabId,pageId,active,deepFocus,
-    eligible,value,privateEditor,insert,previewDraft,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
+    eligible,value,privateEditor,insert,previewDraft,finalOnly,sendButton,beforeSend,bindSelection,enableTransform,seal,openBox,keyFor,onNames,onDecision,ownInput,clearDraft,sendDraft,onPending,soundsAlike,commonWord,nameCatalog}) {
   const bus = 'tab-dictation.wake.v1'
   const ack = bus + '.ack'
   const maxBindings=128
@@ -72,14 +72,35 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       const length=nameLength(line,name)
       if (length) return {name,length,approximate:false}
     }
-    // ASR can spell an uncommon Han alias with homophones. Require a full
-    // isolated alias (or a spoken pause rendered as punctuation), not just
-    // the beginning of an ordinary phrase. Never send on this fallback.
+    // Compare whole Han syllables and preserve the original UTF-16 offset,
+    // even if ASR punctuated the name. A joined body needs an explicit end
+    // marker in this sentence to avoid claiming ordinary conversation.
     if (!soundsAlike) return null
-    const spoken=/^([\p{Script=Han}]{4,24})(?=$|[，、,:：。！？!?；;])/u.exec(line)?.[1]
-    if (!spoken) return null
-    const candidates=names.filter(name=>/^\p{Script=Han}{4,24}$/u.test(name) && soundsAlike(spoken,name))
-    return candidates.length===1 ? {name:candidates[0],length:spoken.length,approximate:true} : null
+    const chars=[],offsets=[]
+    const parts=/[\s，、,:：。.!！?？；;]*([\p{Script=Han}])/uy
+    for(let hit;chars.length<24 && (hit=parts.exec(line));){
+      chars.push(hit[1])
+      offsets.push(parts.lastIndex)
+    }
+    if(chars.length<4)return null
+    const full=[],near=[]
+    const end=compactName(node('end')?.value||'')
+    for(const name of names){
+      if(!/^\p{Script=Han}{4,24}$/u.test(name))continue
+      const size=[...name].length,length=offsets[size-1]
+      if(!length)continue
+      const rest=line.slice(length),tail=compactName(rest)
+      if(rest && !/^[\s，、,:：。.!！?？；;]/u.test(rest) &&
+         !/(?:立即[发發]送|完[毕畢]完[毕畢]|overover)$/i.test(tail) &&
+         !(end.length>=4 && tail.endsWith(end)))continue
+      const spoken=chars.slice(0,size).join('')
+      const hit={name,length,approximate:true,suggestion:/^立即[发發]送$/u.test(tail)}
+      if(soundsAlike(spoken,name))full.push(hit)
+      else if(soundsAlike.nearAddress?.(spoken,name))near.push(hit)
+    }
+    const best=full.length?full:near
+    if(best.length>1)return {...best[0],ambiguous:true,suggestion:true}
+    return best[0]||null
   }
   const sameName=(a,b)=>folded(a)===folded(b) || !!soundsAlike?.(a,b)
   const conflict=(name,except)=>[...bindings.keys()].some(w=>w!==except && sameName(w,name))
@@ -654,6 +675,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       }
       return true
     }
+    if(msg.namedDraft && !maySend())return false
     if (msg.action==='clear-draft' || msg.action==='send-draft') {
       if (!valid(n) || !current() || msg.tab!==tabId || !titleMatches(msg)) return false
       const dest = msg.ref ? fields.get(msg.ref) : null
@@ -691,7 +713,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     if (!same() || value(el) !== dest.previous || prior && prior.token!==msg.token ||
         (sending && (!maySend() || (prior ? !prior.empty : dest.previous) ||
           msg.text.length > 480 || /[\r\n]/.test(msg.text)))) return false
-    if(preview && !previewDraft)return 'unsupported'
+    if(preview && (!previewDraft || finalOnly?.()))return prior ? false : 'unsupported'
     writing = el
     try {
       if(preview || msg.token){
@@ -990,7 +1012,9 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     let body=raw.trim()
     if(fresh)body=body.slice(body.indexOf(line)+(task.match?.length || nameLength(line,task.name))).replace(/^[\s，。！？、,.!?:：；;]+/u,'')
     if(task.first && trim(body)){
-      const second=nameLength(body,task.name,true)
+      const repeat=task.match?.approximate && namedPrefix(body)
+      const second=nameLength(body,task.name,true) ||
+        (repeat && !repeat.ambiguous && repeat.name===task.name ? repeat.length : 0)
       if(preview && !second && compactName(task.name).startsWith(compactName(body)))return ''
       task.first=false
       if(second){
@@ -1092,7 +1116,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     const line=trim(msg.text)
     if(!line)return ''
     const draft=composing && now()-composing.at<=30000 ? composing : null
-    const {name,head}=prefix(line,msg,draft)
+    const {name,head,match}=prefix(line,msg,draft)
     const continuing=frame && (frame.target===msg.target && frame.start===msg.start || continuesFeedback(frame,msg,line))
     if(head?.stale)return ''
     if(head||continuing||legacyCommand.test(line)){
@@ -1105,8 +1129,10 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       return '语音指令'
     }
     if(audible && !frame)indicate({state:'idle'})
+    if(match?.ambiguous && namedOn())return '近音重名 · 请核对'
     if(audible && name && namedOn()) acknowledge(name,msg)
     const dest=name||draft?.name
+    if(match?.approximate&&namedOn())return '近音投送 · '+name+'（仅草稿）'
     return namedOn() && dest ? '指名投送 · '+dest : ''
   }
   async function route(raw,msg,n) {
@@ -1289,6 +1315,11 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     }
     // 5b can receive only text not claimed by a command above.
     if (!namedOn()) { composing = null; return }
+    if(match?.suggestion){
+      await retract(n)
+      return status(match.ambiguous?'有多个近音输入框，未发送。请核对名字':
+        '可能是「'+name+'」，近音未发送。请说「'+name+'立即发送」')
+    }
     const fresh=!composing
     if (!composing) {
       if (!name) return
@@ -1329,6 +1360,13 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     const dest = bindings.get(task.name)
     if(streaming && streaming.dest!==dest)await retract(n)
     if(!valid(n))return
+    if(!text && !trim(normalized.slice(0,-suffix.length)) && !streaming && !msg.typed &&
+       finish && /^立/u.test(finish[0]) && !task.match?.approximate && dest && dest===task.dest){
+      if(!task.send || !task.armed || !maySend())return status('指名发送未开启，未发送')
+      const sent=await call({...dest,name:task.name,action:'send-draft',namedDraft:true},n)
+      if(valid(n))status(sent?'已请求发送 '+task.name+' 的草稿':'没有可安全发送的听写草稿，请检查 '+task.name)
+      return
+    }
     if(dest!==task.dest || !dest || !text || streaming?.failed){
       await retract(n)
       return status(!text?'没有需要写入的内容':'目标已改变，已取消投送')
@@ -1436,12 +1474,25 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
       if (seen.size > 1024) seen.delete(seen.keys().next().value)
       for (let index=from; index<msg.finalized; index++) {
         const raw = msg.sentences[index]
-        if (typeof raw !== 'string' || !raw || raw.length > 2048) continue
+        const flag=msg.voiceFlags?.[index]
+        const routed=flag==='block' || flag==='dictate'
+        if(routed)previewVersion++
+        else if (typeof raw !== 'string' || !raw || raw.length > 2048) continue
         queued++
         // Earlier sentences may still be awaiting a cross-tab bind. Decide
         // here, in finalization order, before route mutates the open frame.
         sequence = sequence.then(async()=>{
           if (!valid(n) || seen.get(token)===Infinity) return
+          if(routed){
+            composing=firstCall=null
+            if(frame)dropFrame()
+            try { if(streaming)await retract(n) }
+            finally {
+              if(valid(n) && seen.get(token)!==Infinity)
+                onDecision?.(msg,index,flag!=='dictate' || typeof raw!=='string' || !trim(raw) || raw.length>2048)
+            }
+            return
+          }
           const line=trim(raw)
           const draft=composing && now()-composing.at<=30000 ? composing : null
           const {head,name}=prefix(line,msg,draft)
@@ -1494,6 +1545,7 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
     }
     disposed = true
     sync()
+    badges?.dispose?.()
   })
   return sync
 }
@@ -1501,7 +1553,34 @@ function installWake({local,idleNames,idleEligible,activateMic,liveState=()=>GM_
 // Closed shadow UI outside the editor, with one badge for all its aliases.
 function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
   const overlays=new Map()
-  let raf=0, nextCheck=0
+  let raf=0, nextCheck=0, settled=0, disposed=false
+  // Scroll events are captured for nested chat panes as well as the page.
+  // Do not interrupt a rename, a scrolling textarea or the fixed live toast.
+  function scrolling(event){
+    if(!overlays.size || overlays.has(event.target) || event.target?.isContentEditable)return
+    if(!settled){
+      if(raf)cancelAnimationFrame(raf)
+      raf=0
+      for(const item of overlays.values())item.suspend()
+    }
+    clearTimeout(settled)
+    settled=setTimeout(()=>{
+      settled=0
+      nextCheck=0
+      if(!disposed && overlays.size && !raf)raf=requestAnimationFrame(update)
+    },120)
+  }
+  window.addEventListener('scroll',scrolling,{capture:true,passive:true})
+  window.visualViewport?.addEventListener('scroll',scrolling,{passive:true})
+  function dispose(){
+    disposed=true
+    window.removeEventListener('scroll',scrolling,true)
+    window.visualViewport?.removeEventListener('scroll',scrolling)
+    clearTimeout(settled)
+    if(raf)cancelAnimationFrame(raf)
+    for(const item of overlays.values())item.remove()
+    overlays.clear()
+  }
   // A visible editor can fill the entire viewport. Prefer the outside edges,
   // then move along the viewport edge instead of hiding the name.
   function position(r,width,view,occupied,editors) {
@@ -1628,7 +1707,12 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
       clipped=!entry.isIntersecting
     }):null
     visible?.observe(el)
-    return {items,remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(r,view,occupied,editors){
+    return {items,suspend(){
+      if(root.activeElement)return
+      show(false)
+      prior=''
+      host.style.setProperty('visibility','hidden','important')
+    },remove(){visible?.disconnect();clearTimeout(timer);host.remove()},place(r,view,occupied,editors){
       if(!host.isConnected)document.documentElement.append(host)
       const hide=clipped||!r.width||!r.height||r.right<=view.left||r.left>=view.right||
         r.bottom<=view.top||r.top>=view.bottom
@@ -1649,6 +1733,7 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
     }}
   }
   function refresh(){
+    if(disposed)return
     const groups=new Map()
     for(const [ref,dest] of fields){
       if(!dest.name||!unchanged(dest))continue
@@ -1665,7 +1750,7 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
       overlays.delete(el)
     }
     for(const [el,items] of groups)if(!overlays.has(el))overlays.set(el,overlay(el,items))
-    if(!raf&&overlays.size)raf=requestAnimationFrame(update)
+    if(!settled&&!raf&&overlays.size)raf=requestAnimationFrame(update)
   }
   function update(time){
     if(time>=nextCheck){nextCheck=time+400;refresh()}
@@ -1678,5 +1763,5 @@ function wakeBadges(fields,unchanged,manage,idleFields,activateLabel) {
     for(const item of overlays.values())item.place(editors[index++],view,occupied,editors)
     raf=overlays.size?requestAnimationFrame(update):0
   }
-  return {refresh}
+  return {refresh,dispose}
 }

@@ -39,6 +39,117 @@ message (`error while loading shared libraries: libasound.so.2`), and on musl
 and Windows with a line of `otoji`'s that says what is missing. `otoji node`
 and `otoji gdoc` still work.
 
+## Launch a browser dashboard from an exported configuration
+
+Use `otoji/dictation` for speech recognition settings and `otoji/ext` for
+voice commands, input routing and reading. Both open the Otoji dashboard
+for confirmation. Your page receives no transcript or microphone access.
+
+Download the browser SDK from [the integration dialog](https://otoji.org/#popup=chain-dialog)
+and run `npm install ./otoji-browser.tgz` in a web project. The archive only
+contains the browser modules and types. Projects that also need the native CLI
+can install the full CLI package from this checkout.
+
+For a browser without a bundler, extract the archive and serve the four
+`.mjs` files together at your site's root.
+Choose a JSON file exported from Otoji, then click the button.
+
+```html
+<script type="importmap">
+{"imports":{"otoji/dictation":"/dictation.mjs","otoji/ext":"/ext.mjs"}}
+</script>
+<input id="chain" type="file" accept=".json">
+<button id="launch" disabled>Open Otoji</button>
+<script type="module">
+  import OtojiDictation from 'otoji/dictation'
+  import OtojiExtension from 'otoji/ext'
+
+  const picker = document.querySelector('#chain')
+  const launch = document.querySelector('#launch')
+  picker.onchange = async () => {
+    launch.disabled = true
+    const file = picker.files[0]
+    if (!file) return
+    const config = JSON.parse(await file.text())
+    launch.onclick = () => {
+      if (config.part === 'ext') OtojiExtension(config).open()
+      else OtojiDictation(config).open()
+    }
+    launch.disabled = false
+  }
+</script>
+```
+
+Both launchers expose a `url` string. The default dashboard is
+`https://otoji.org/`. Pass a trusted HTTPS or HTTP loopback URL as the
+second argument, for example `OtojiDictation(config, {baseURL: 'http://localhost:17860/'})`.
+The URL fragment contains the full `otoji.chain.v1` configuration, up to
+16 KiB of UTF-8 JSON. Keep secrets and private text out of it because
+the dashboard and browser history can read the fragment.
+
+### Embed a browser recognizer
+
+For embedded recognition also host `dictation-runtime.mjs` next to the
+launchers. Serve Otoji's browser dashboard assets (engine, worker and
+model loaders) on the same origin. The embedded runtime accepts only
+`asr-model` and `endpoint-ms`. Other dashboard settings require `.open()`.
+
+```js
+import OtojiDictation from 'otoji/dictation'
+
+const session = await OtojiDictation({
+  schema: 'otoji.chain.v1', part: 'dictation',
+  settings: {'asr-model': 'browser-lite', 'endpoint-ms': 200}
+}).create({
+  baseURL: new URL('/', location.href),
+  onText(text, {target}) {
+    // Each revision replaces the prior text for this target.
+    document.getElementById(target)?.replaceChildren(text)
+  }
+})
+document.querySelector('#start').onclick = () => session.start()
+document.querySelector('#stop').onclick = () => session.stop()
+```
+
+### Install the shared extension clients
+
+`attach(host)` loads `ext-runtime.mjs` from beside the launchers. It requires
+a trusted dashboard or content-script host with the existing Otoji transport.
+The adapter in `web/extension/otoji-ext.mjs` exports the same factory.
+Importing it grants no permissions, starts no microphone and sends no messages.
+
+```js
+import OtojiExtension from 'otoji/ext'
+
+// Supply the host from your extension, after reviewing the settings.
+const installed = await OtojiExtension({
+  schema: 'otoji.chain.v1', part: 'ext',
+  settings: {'command-input': true, 'named-input': false,
+    'named-send': false, 'reply-reading': true, 'reply-mode': 'auto'}
+}).attach(host)
+// When session ownership changes, call installed.wake?.() and installed.reading?.().
+window.addEventListener('pagehide', () => installed.dispose(), {once: true})
+```
+
+The full host contract is in `ext.d.mts`. Set `local` only on the trusted
+dashboard. Provide synchronous GM storage and removable subscription handles,
+session ownership, authenticated encryption callbacks, and an event adapter
+that honors the supplied AbortSignal. A page host also needs editor safety,
+insertion and send callbacks for wake routing, plus removable menu commands
+for reading. Never expose those capabilities to untrusted page scripts.
+
+The synchronous `configure(settings, signal)` callback applies validated
+settings to the host's controls and relay policy. Missing switches are off.
+The dashboard must mirror `command-input`, `named-input`, `named-send` and
+`command-speak` before returning. The wake client installs when either input
+switch is enabled. The reading client requires `reply-reading`. The host
+still owns live session updates, reading rules and speech output, ordinary
+focused input, and any authorization to send. No extension storage bridge,
+session keys, or site permissions are provisioned by this module.
+
+Run `npm run build:ext` in `cli` after editing the userscript clients or
+portable settings schema. The package also regenerates the module on prepack.
+
 ## `otoji node` — bridge a terminal into a graph
 
 The **CLI pipe** node of the graph. Text arriving at a pipe node in the graph

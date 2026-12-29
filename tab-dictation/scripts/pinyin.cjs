@@ -16,5 +16,6 @@ const source = fs.readFileSync('client.user.js','utf8')
 const license = fs.readFileSync(require.resolve(dir+'/LICENSE'),'utf8').trim().replace(/\r/g,'')
 const table = [...groups.values()].join('|')
 const alternatives = [...sounds.values()].join('|')
-fs.writeFileSync('client.user.js',source.replace(/(?:  \/\* pinyin-pro data\n[^]*?\*\/\n)?  const syllables = '[^']*'(?:\n  const nameSounds = '[^']*')?/,
-  "  /* pinyin-pro data\n"+license+"\n  */\n  const syllables = '"+table+"'\n  const nameSounds = '"+alternatives+"'"))
+const readings = [...sounds.keys()].join('|')
+fs.writeFileSync('client.user.js',source.replace(/(?:  \/\* pinyin-pro data\n[^]*?\*\/\n)?  const syllables = '[^']*'(?:\n  const nameSounds = '[^']*')?(?:\n  const namePinyin = '[^']*')?/,
+  "  /* pinyin-pro data\n"+license+"\n  */\n  const syllables = '"+table+"'\n  const nameSounds = '"+alternatives+"'\n  const namePinyin = '"+readings+"'"))

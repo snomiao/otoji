@@ -119,7 +119,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     let visited = 0, count = 0
     while (stack.length && visited++ < 900 && count < 12000) {
       const n = stack.pop()
-      if (n===heading || range && !range.intersectsNode(n)) continue
+      if (n===heading || (range && !range.intersectsNode(n))) continue
       if (n.nodeType === 3) {
         const start = n === range?.startContainer ? range.startOffset : 0
         const end = n === range?.endContainer ? range.endOffset : n.length
@@ -364,7 +364,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
     }
     function safeFeed(feed) {
       return safe(feed) && !feed.matches('html,body,main,[role="main"],nav,aside,form,dialog,[role="dialog"]') &&
-        !feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable="true"],[role="textbox"]')
+        !feed.querySelector('textarea,input:not([type="hidden"]),[contenteditable]:not([contenteditable="false"]),[role="textbox"]')
     }
     function follow(feed,row,added,selector) {
       if(!canDiscover() || !safeFeed(feed) || row?.parentElement!==feed)return false
@@ -411,16 +411,21 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       if (history===active) active.observer.observe(feed,{subtree:true,childList:true,characterData:true})
       return history===active
     }
+    function matchesBubble(el,key) {
+      return el.childElementCount<=12 && smallRegion(el) &&
+        normalize(el.textContent||'')===key && !!ownRow(el)
+    }
     function matchBubble(el,added,key,entry) {
       const previous=anchor
       if(entry.selector){
         const feed=unique(entry.selector)
-        if(feed && follow(feed,rowIn(feed,el),added,entry.selector))return
+        const row=feed && rowIn(feed,el)
+        if(row && (!dot() || row.contains(ownRow(el))) && follow(feed,row,added,entry.selector))return
         void storeRule(entry,'')
       }
       anchor={el,key,href:location.href,at:now()}
       if(!previous || previous.href!==location.href || now()-previous.at>300000 || previous.key===key ||
-          !safe(previous.el) || previous.el===el || previous.el.contains(el) || el.contains(previous.el))return
+          !matchesBubble(previous.el,previous.key) || previous.el===el || previous.el.contains(el) || el.contains(previous.el))return
       // Expand from two *different*, confirmed outgoing messages to their
       // nearest common parent. Never promote an ancestor containing a composer.
       let feed=el.parentElement
@@ -428,6 +433,8 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
       if(!safeFeed(feed))return
       const first=rowIn(feed,previous.el),second=rowIn(feed,el)
       if(!first || !second || first===second)return
+      // On Dot an author heading outside a row cannot identify its sender.
+      if (dot() && (!first.contains(ownRow(previous.el)) || !second.contains(ownRow(el)))) return
       const selector=selectorFor(feed)
       if(follow(feed,second,added,selector) && selector)void storeRule(entry,selector)
     }
@@ -453,7 +460,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
           while(stack.length && --budget>0) {
             const el=stack.pop()
             if(!safe(el))continue
-            if(el.childElementCount<=12 && normalize(el.textContent||'')===key && smallRegion(el) && ownRow(el)) {
+            if(matchesBubble(el,key)) {
               bubble=el
               if(confirmed)finish()
               return
@@ -501,7 +508,7 @@ function installReading({local,on,hot,id,now,keyFor,seal,openBox,session,owner})
           entry.ready.then(()=>{waiting=false;finish()})
           return
         }
-        if(!safe(bubble) || !smallRegion(bubble) || normalize(bubble.textContent||'')!==key || !ownRow(bubble)){
+        if(!matchesBubble(bubble,key)){
           bubble=null
           return
         }

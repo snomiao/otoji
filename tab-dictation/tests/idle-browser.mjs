@@ -46,6 +46,22 @@ try{
   const labels=await names.allTextContents()
   assert.equal(labels.length,2)
   assert.equal(new Set(labels).size,2)
+  await editor.evaluate(()=>{
+    document.body.style.minHeight='220vh'
+    document.body.style.paddingTop='160px'
+  })
+  await editor.evaluate(()=>new Promise(requestAnimationFrame))
+  assert.equal(await editor.evaluate(()=>new Promise(resolve=>{
+    const host=document.querySelector('[data-otoji-bound]')
+    addEventListener('scroll',()=>resolve(getComputedStyle(host).visibility),{once:true})
+    scrollBy(0,60)
+  })),'hidden')
+  await names.first().waitFor({state:'visible'})
+  assert.deepEqual(await names.allTextContents(),labels)
+  assert.equal(await editor.evaluate(()=>{
+    document.querySelector('textarea').dispatchEvent(new Event('scroll'))
+    return getComputedStyle(document.querySelector('[data-otoji-bound]')).visibility
+  }),'visible')
   await names.first().evaluate(el=>el.click())
   assert.ok(!await editor.evaluate(()=>GM_getValue('tab-dictation.mic-probe.v1')))
   await names.first().click()

@@ -91,3 +91,86 @@ test('closing the typed surface during disposal leaves route snapshotting to the
   close()
   assert.equal(repairs,1)
 })
+
+test('Dot writes one owned final paragraph and refuses a changed draft or editor',()=>{
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const paragraph=src.slice(src.indexOf('  function slackInsert('),src.indexOf('  function pinned('))
+  const previews=src.slice(src.indexOf('  const previews=new WeakMap()'),src.indexOf('\n  panelSession ='))
+  function fixture(){
+    let writes=0
+    const line={tagName:'P',firstChild:{nodeName:'BR'},childNodes:[{}],querySelector:()=>null,
+      replaceChildren(node){this.firstChild=node;this.childNodes=[node];writes++}}
+    const el={tagName:'DIV',isContentEditable:true,matches:()=>true,childNodes:[line],firstElementChild:line,
+      querySelector:()=>null,dispatchEvent:()=>true,
+      appendChild(){throw Error('must not append outside the existing paragraph')}}
+    const ctx={dotPage:()=>true,active:null,deepFocus:()=>null,
+      document:{createTextNode:data=>({data,nodeType:3})},InputEvent:class{},
+      namedEligible:()=>true,routeKey:()=>'key',samePage:()=>true,terminalScreen:()=>false,
+      value:el=>el.firstElementChild.firstChild.data||'',slackEditor:()=>false,space:()=>'',
+      rendering:false,pageId:'page',recordDelivery(){},id:()=>'test'}
+    const route=runInNewContext(paragraph+previews+'\nrouteDraft',ctx)
+    return {el,line,write:()=>route(el,'test',true),writes:()=>writes}
+  }
+  const a=fixture()
+  assert.equal(a.write(),true)
+  assert.equal(a.writes(),1)
+  assert.equal(a.line.firstChild.data,'test')
+  for(const change of [
+    ({line})=>{line.firstChild={data:'manual',nodeType:3}},
+    ({line})=>{line.firstChild={nodeName:'IMG'}},
+    ({el})=>{el.childNodes.push({})},
+    ({el})=>{el.querySelector=()=>({})},
+    ({el,line})=>{el.dispatchEvent=()=>{el.firstElementChild={...line};return true}},
+    ({el,line})=>{el.dispatchEvent=()=>{line.firstChild={data:'edited',nodeType:3};return true}}
+  ]){
+    const f=fixture()
+    change(f)
+    assert.equal(f.write(),false,String(change))
+    assert.equal(f.writes(),0)
+  }
+})
+
+test('the default pill clears the Dot composer without moving above the viewport',()=>{
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const position=runInNewContext(src.slice(src.indexOf('  function aboveComposer('),
+    src.indexOf('  function installBadgePosition('))+'\naboveComposer')
+  assert.equal(position(942,32,0,{top:936,bottom:966}),888)
+  assert.equal(position(942,32,20,{top:956,bottom:986}),888)
+  assert.equal(position(942,32,0,{top:200,bottom:230}),942)
+  assert.equal(position(10,32,0,{top:15,bottom:35}),10)
+})
+
+test('xterm transient helper input keeps only the visual badge through the typing guard',()=>{
+  const src=readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
+  const part=(start,end)=>src.slice(src.indexOf('  function '+start+'('),src.indexOf('  function '+end+'('))
+  const proxy={isConnected:true,tagName:'TEXTAREA',value:'x',matches:()=>false,classList:{contains:()=>true}}
+  const terminal={closest:()=>true,getBoundingClientRect:()=>({left:0,top:0,right:500,bottom:200,width:500,height:200}),
+    getRootNode:()=>({elementFromPoint:()=>terminal}),contains:node=>node===terminal}
+  const group={el:proxy}
+  let guard,retained=false,expired=false
+  const env={
+    rendering:false,session:'test',ownedDrafts:new Map(),fields:new Map([[proxy,group]]),
+    active:{group},debug:{},editing:null,resumeAt:0,editTimer:null,composing:false,
+    clearTimeout(){},setTimeout(fn){guard=fn},reconcile(){},selectionBadge(){expired=!env.keepEditingBadge()},
+    invalidate(){retained=env.keepEditingBadge()},deepFocus:()=>proxy,samePage:()=>true,
+    inputAllowed:()=>true,currentLock:()=>null,relay:false,pinned:()=>false,blocked:false,suspended:false,
+    document:{hasFocus:()=>true,visibilityState:'visible'},now:()=>1,validUntil:1000,
+    terminalScreen:()=>terminal,privateEditor:()=>false,frameVisible:()=>true,inView:()=>true,
+    getComputedStyle:()=>({visibility:'visible'}),innerWidth:800,innerHeight:600
+  }
+  runInNewContext([part('eligible','dotPage'),part('keepEditingBadge','selectionBadge'),
+    part('manual','caretMoved')].join('\n'),env)
+  env.manual({composedPath:()=>[proxy]})
+  assert.equal(retained,true)
+  assert.equal(env.eligible(proxy),false)
+  assert.equal(env.eligible(proxy,true,true),false)
+  assert.equal(env.eligible(proxy,true,true,true,'idle'),false)
+  env.privateEditor=()=>true
+  assert.equal(env.keepEditingBadge(),false)
+  env.privateEditor=()=>false
+  guard()
+  assert.equal(expired,true)
+  assert.equal(env.eligible(proxy),false)
+  proxy.value=''
+  assert.equal(env.eligible(proxy),true)
+})

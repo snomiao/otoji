@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.2.7] - 2026-12-29
+
+### Performance
+- Send the text before the recording is saved *(ptt)*
+- Keep up with a long held recording *(ptt)*
+
+## [0.2.6] - 2026-12-17
+
+### Documentation
+- Close streaming step 04 after app.js wiring *(todo)*
+- Log streaming steps 01-04 evidence *(todo)*
+
+## [0.2.5] - 2026-12-15
+
+### Bug Fixes
+- Send named voice commands in the Dot chat composer *(dictation)*
+- Read quick replies after send confirmation *(dictation)*
+- Preserve live named route through previews and disposal *(dictation)*
+- Switch dictation revisions only at safe boundaries *(dev)*
+- Resolve ChatGPT's text-only send control *(dictation)*
+- Recover named drafts from unique Han homophones *(dictation)*
+
+### CI
+- Install wrangler with bun as a web devDependency
+- Install wrangler via npm in wrangler-action (bun tarball extraction flake)
+
+### Testing
+- Isolate named routing check from badge lifecycle *(dictation)*
+
 ## [0.2.4] - 2026-12-14
 
 ## [0.2.3] - 2026-12-13

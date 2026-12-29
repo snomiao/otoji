@@ -7,7 +7,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 const source = readFileSync(new URL('../wake-client.js',import.meta.url),'utf8')
 const client = readFileSync(new URL('../client.user.js',import.meta.url),'utf8')
 const soundsAlike=runInNewContext(client.slice(client.indexOf('  const nameSounds ='),client.indexOf('  let readings'))+';soundsAlike')
-function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
+function fixture({idle,previewDraft,initialPath,sendFeedback,timers,commonWord,nameCatalog,collisions=false,wakeSend=false,onDecision,clearDraft,sendDraft,hotSwap=false,matchSound=soundsAlike}={}) {
   let i = 0, live = {wake:true,wakeSend,key:idle?'':'s',at:100}
   const store = new Map(), listeners = new Map(), boxes = new Map(), sent = []
   const id = ()=>String(++i)+(collisions?"0000":"")
@@ -23,7 +23,8 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
     ui.send = {checked:wakeSend}
     ui.cues = []
     doc.addEventListener('tab-dictation:cue',e=>ui.cues.push(e.detail))
-    const location = {href:'https://example.test/edit'}
+    const location = initialPath && !local ? new URL(initialPath,'https://chatgpt.com') : {href:'https://example.test/edit'}
+    const dotPage=runInNewContext(client.slice(client.indexOf('  function dotPage('),client.indexOf('  function sendControl('))+';dotPage',{location})
     const el = {isConnected:true,tagName:'TEXTAREA',matches:()=>false,closest:()=>null,
       getAttribute:()=>null,value:'draft'}
     const slice = {id:'target',group:{el}}
@@ -69,7 +70,7 @@ function fixture({idle,previewDraft,sendFeedback,timers,commonWord,nameCatalog,c
       bindSelection:()=>{ui.read=true;return true},
       idleNames:idle ? ()=>idle : undefined,idleEligible:el=>el.isConnected,
       activateMic:()=>ui.activations++,
-      local,tabId,id,previewDraft,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
+      local,tabId,id,previewDraft,finalOnly:dotPage,sendFeedback,soundsAlike:matchSound,commonWord,nameCatalog,onDecision,clearDraft,sendDraft,on:(doc,event,fn)=>doc.addEventListener(event,fn,hotSwap?{signal:signal.signal}:undefined),
       keyFor:k=>k,seal:async(key,name,msg)=>{const iv=id(); boxes.set(iv,{key,name,msg}); return {iv}},
       openBox:async(key,name,{iv})=>{const box=boxes.get(iv); assert.equal(name,box.name); assert.equal(key,box.key); return box.msg},
       now:()=>100,session:()=>live.key,owner:()=>local ? 's' : '',active:()=>slice,
@@ -909,6 +910,57 @@ function streamingFixture(options={}){
   return {...h,receipts,preview}
 }
 
+const dotPath='/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
+test('routed block retracts an open composer; dictate bypasses commands, names and radio',async()=>{
+  const decisions=[]
+  const {first,preview,log,sent}=streamingFixture({wakeSend:true,onDecision:(_,i,v)=>decisions.push([i,v])})
+  let sends=0
+  first.ui.button={click(){sends++}}
+  first.el.value=''
+  await first.sync.manage('bind','小林',first.el)
+  await preview('小林，明天')
+  assert.equal(first.el.value,'明天')
+  const sentences=['','小林，马上立即发送','小音小音发送草稿立即执行','普通内容']
+  const flags={voiceFlags:['block','dictate','dictate',''],radioIndices:[1]}
+  log(sentences,flags)
+  log(sentences,flags)
+  await sleep(30)
+  assert.deepEqual(decisions,[[0,true],[1,false],[2,false],[3,false]])
+  assert.equal(first.el.value,'')
+  assert.equal(sends,0)
+  assert.doesNotMatch(sent.join(''),/小林|明天|草稿/)
+})
+test('leaving Dot in the same tab restores live named previews without remounting',async()=>{
+  const {first,preview}=streamingFixture({initialPath:dotPath})
+  first.location.pathname='/'
+  first.el.value=''
+  await first.sync.manage('bind','小林',first.el)
+  await preview('小林，明天')
+  assert.equal(first.el.value,'明天')
+})
+
+test('a final-only named editor skips partial writes and sends exactly once unless edited',async()=>{
+  for(const edited of [false,true]){
+    const {first,hub,receipts,preview,log}=streamingFixture({wakeSend:true,initialPath:'/'})
+    first.location.pathname=dotPath
+    first.el.value=''
+    await first.sync.manage('bind','小林',first.el)
+    const clicks=[]
+    first.ui.button={click(){clicks.push(first.el.value);first.el.value=''}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    await preview('小林，明天')
+    await preview('小林，明天见')
+    assert.equal(first.el.value,'')
+    if(edited)first.el.value='mine'
+    log(['小林，明天见。','立即发送'])
+    log(['小林，明天见。','立即发送'])
+    await sleep(15)
+    assert.deepEqual(receipts,[])
+    assert.deepEqual(clicks,edited?[]:['明天见。'])
+    assert.equal(first.el.value,edited?'mine':'')
+  }
+})
+
 test('live named speech replaces revisions and never inserts the prefix, repeated name or ending',async()=>{
   const {first,hub,receipts,preview,log,sent}=streamingFixture({wakeSend:true})
   first.el.value=''
@@ -1078,4 +1130,73 @@ test('idle names honor style changes, visibility exclusions and revoking automat
   assert.equal(first.ui.find('td-bound-label'),undefined)
   assert.equal(first.ui.reads,0)
   assert.equal(sent.length,0)
+})
+
+test('name plus explicit send addresses an existing owned draft, near sounds only suggest',async()=>{
+  const sent=[]
+  const {hub,first,log}=fixture({wakeSend:true,sendDraft:el=>{sent.push(el);return true}})
+  await first.sync.manage('bind','雪湖星河',first.el)
+  log(['学福星河立即发送。'])
+  await sleep(15)
+  assert.match(hub.ui.status.textContent,/雪湖星河.*近音未发送/)
+  assert.equal(sent.length,0)
+  log(['雪湖星河立即发送。'],{start:2})
+  await sleep(15)
+  assert.deepEqual(sent,[first.el])
+  first.el.value='edited'
+  log(['雪湖星河立即发送。'],{start:3})
+  await sleep(15)
+  assert.equal(sent.length,1)
+})
+
+test('a single common fuzzy syllable routes only the body to the unique named draft',async()=>{
+  for(const line of ['学府月饼，下午开会，立即发送。','学，府 月餅下午开会完毕完毕','雪虎，月丙下午开会立即发送','学府月饼，学府月饼，下午开会立即发送']){
+    const {first,second,hub,log}=fixture({wakeSend:true})
+    hub.ui.end={value:'完毕完毕'}
+    first.el.value=''
+    await first.sync.manage('bind','雪虎月饼',first.el)
+    await second.sync.manage('bind','远海灯塔',second.el)
+    let clicks=0
+    first.ui.button={click(){clicks++}}
+    hub.doc.addEventListener('tab-dictation:check-wake-send',e=>e.preventDefault())
+    assert.match(hub.sync.preview({text:line,start:1,target:'fuzzy'},true),/雪虎月饼.*草稿/)
+    log([line])
+    await sleep(20)
+    assert.equal(first.el.value,'下午开会',line)
+    assert.equal(second.el.value,'draft')
+    assert.equal(clicks,0)
+  }
+})
+
+test('pinyin relaxation is limited to one confusion and never weakens name collision checks',()=>{
+  for(const [a,b] of [['学府月饼','雪虎月饼'],['蓝山星河','南山星河'],['竹雨沙漏','足语沙漏'],['长安月饼','长昂月饼']]){
+    assert.ok(soundsAlike.nearAddress(a,b),a)
+    assert.equal(soundsAlike(a,b),false)
+  }
+  assert.equal(soundsAlike.nearAddress('雪兔月饼','雪虎月饼'),false)
+  assert.equal(soundsAlike.nearAddress('蓝森星河','南生星河'),false)
+  assert.equal(soundsAlike.nearAddress('府月饼','虎月饼'),false)
+})
+
+test('a full pinyin match wins over an initial confusion',async()=>{
+  const {first,second,hub,log}=fixture()
+  await first.sync.manage('bind','雪虎月饼',first.el)
+  await second.sync.manage('bind','雪府月丙',second.el)
+  const text='学府月饼，下午开会完毕完毕'
+  // The second target has an exact phonetic reading and wins over fuzzy.
+  assert.match(hub.sync.preview({text,start:1,target:'fuzzy'}),/雪府月丙/)
+})
+
+test('two equally close pinyin targets are suppressed without a route tone or write',async()=>{
+  const {first,second,hub,log}=fixture()
+  await first.sync.manage('bind','雪虎月饼',first.el)
+  await second.sync.manage('bind','雪府月斌',second.el)
+  const ambiguous='学府月饼，下午开会完毕完毕'
+  assert.match(hub.sync.preview({text:ambiguous,start:2,target:'fuzzy'},true),/重名/)
+  log([ambiguous])
+  await sleep(20)
+  assert.match(hub.ui.status.textContent,/多个近音/)
+  assert.equal(first.el.value,'draft')
+  assert.equal(second.el.value,'draft')
+  assert.deepEqual(hub.ui.cues,[])
 })

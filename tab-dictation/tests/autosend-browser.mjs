@@ -36,9 +36,9 @@ try {
   // The native installer and the browser build share all the target code.
   // Exercise two instances with separate documents, one fake manager and
   // deterministic native inference replies. The hub has no focus or input.
-  await page.evaluate(({script,local,base})=>{
+  await page.evaluate(({script,local,base,micPage})=>{
     if (location.href !== base+'chat/') throw Error('Expected loopback fixture')
-    const hub = document.implementation.createHTMLDocument('Test microphone')
+    const hub = micPage ? document : document.implementation.createHTMLDocument('Test microphone')
     let remoteBadge
     const create = hub.createElement.bind(hub)
     hub.createElement = name => {
@@ -112,7 +112,7 @@ try {
       'GM_addValueChangeListener','GM_registerMenuCommand','GM_openInTab','GM_xmlhttpRequest','GM_removeValueChangeListener',script)
     const gm = [(key,d)=>store.get(key)??d,set,key=>set(key,null),listen,noop,noop,request,unlisten]
     mount(hub,new URL(base),...gm)
-    mount(document,location,...gm)
+    if(!micPage)mount(document,location,...gm)
     const {localSuggestions,deliveryCandidate} = new Function('document',local+';return {localSuggestions,deliveryCandidate}')(hub)
     hub.addEventListener('tab-dictation:ordinary-final',e=>{
       const row=JSON.parse(e.detail)
@@ -120,7 +120,22 @@ try {
     })
     f.mode = 'local'
     const advertise = () => hub.dispatchEvent(new CustomEvent('tab-dictation:state',
-      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,wakeSend:!!f.wakeSend,sendMode:f.mode,level:f.level??4,autoSend:!!f.mode})}))
+      {detail:JSON.stringify({key:'1'.repeat(48),at:Date.now(),context:false,wake:!!f.wake,ordinary:true,autoNames:!!f.automatic,focusSend:!!f.focusSend,phraseSend:!!f.phrase,sendPhrase:f.phrase||'',wakeSend:!!f.wakeSend,sendMode:f.mode,holdPolish:!!f.hold,level:f.level??4,autoSend:!!f.mode&&!f.phrase,
+        wakePhase:f.phase,sleeping:['light','deep','word'].includes(f.phase),voicePTT:f.ptt,voiceRoute:f.route,voiceRouting:!!f.route})}))
+    f.phaseChange=phase=>{f.phase=phase;advertise()}
+    f.holds=[]
+    hub.addEventListener('tab-dictation:route-ptt',e=>f.holds.push(JSON.parse(e.detail)))
+    f.routed=()=>{
+      const h=f.lastFocus
+      f.mockFocus=h['X-TD-Target']
+      f.text='Ignored. Dictate approved.'
+      f.version=2
+      const detail=JSON.stringify({sentences:['','approved.'],finalized:2,
+        voiceFlags:['block','dictate'],voiceOriginal:['','Dictate approved.'],voiceLength:f.text.length,
+        target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],start:+h['X-TD-Start'],version:2,
+        origin:h['X-TD-Origin'],field:'textarea'})
+      hub.dispatchEvent(new CustomEvent('tab-dictation:wake-log',{detail}))
+    }
     f.nameAll=()=>{f.automatic=true;advertise()}
     f.heartbeat = setInterval(advertise,1700)
     f.enableWake = () => {
@@ -221,6 +236,11 @@ try {
     f.stream = ()=>remoteBadge?.querySelector('[aria-hidden=true]')?.textContent || ''
     f.destination = ()=>remoteBadge?.querySelector('[role=status]')?.textContent || ''
     f.raw = text=>{ f.text=text; f.version++ }
+    f.process = (raw,text,index=0,extra={})=>{
+      const h=f.processFocus
+      deliveryCandidate({target:h['X-TD-Target'],tab:h['X-TD-Tab'],page:h['X-TD-Page'],
+        raw,text,index,processed:true,...extra},'cloud')
+    }
     f.fresh = ()=>{f.text='';f.version=0;f.requests=[];f.fault=f.onPreview=''}
     f.reply = (raw,index=0,text=null,extra={})=>{
       const lock=store.get(LOCK)
@@ -250,7 +270,7 @@ try {
       }
     })
     advertise()
-  },{script,local,base})
+  },{script,local,base,micPage:process.argv.includes('--mic-page')})
   const field = page.locator('#message')
   const chord = async (modifier='Meta') => {
     assert.equal(page.url(),base+'chat/')
@@ -258,6 +278,22 @@ try {
   }
   const wait = (fn,arg) => page.waitForFunction(fn,arg,{timeout:9000})
   const value = text => wait(t=>document.getElementById('message').value===t,text)
+  if(process.argv.includes('--mic-page')){
+    await page.evaluate(()=>{
+      document.getElementById('message').id='test'
+      window.fixture.enableWake()
+      window.fixture.focusSend=true
+      window.fixture.setting('local')
+    })
+    await page.locator('#test').focus()
+    await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+    await page.evaluate(()=>window.fixture.mixed())
+    await wait(()=>document.getElementById('test').value==='Just a sentence.')
+    await page.waitForTimeout(1700)
+    assert.equal(await page.locator('#test').inputValue(),'Just a sentence.')
+    assert.deepEqual(await page.evaluate(()=>window.fixture.sent),[])
+    console.log('Mic page test field receives ordinary text once and never sends')
+  }else{
   const locked = (expected=true) => wait(e=>window.fixture.active()===e,expected)
   const start = async (mode='local',modifier='Meta')=>{
     await page.evaluate(mode=>{window.fixture.fresh();window.fixture.setting(mode)},mode)
@@ -293,6 +329,10 @@ try {
   await wait(()=>window.fixture.rootFor('#td-pill')?.textContent.includes('Unassigned sample'))
   assert.equal(await field.inputValue(),'')
   await copyCaption('Unassigned sample')
+  for(const [phase,label] of [['light','浅眠'],['deep','深眠'],['loading','正在唤醒'],['word','等待唤醒口令'],['disabled','唤醒规则已关闭'],['on','清醒']]){
+    await page.evaluate(v=>window.fixture.phaseChange(v),phase)
+    await wait(s=>window.fixture.rootFor('#td-wake-state')?.querySelector('#td-wake-state').getAttribute('aria-label')===s,label)
+  }
   assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.stored).includes('Unassigned sample')),false)
   const onset=await page.evaluate(()=>{
     const at=Date.now()
@@ -330,6 +370,99 @@ try {
   await page.waitForTimeout(500)
   console.log('Stable pill throughout manual input and recovery')
   console.log('Floating preview stays out of unfocused inputs and only ongoing speech bridges into focus')
+  const processing=async(hold,phrase='')=>{
+    await field.blur()
+    await page.evaluate(([hold,phrase])=>{
+      const f=window.fixture
+      Object.assign(f,{hold,phrase,lastFocus:null,mockFocus:null,edits:[]})
+      f.fresh()
+      f.setting('cloud')
+      const el=document.getElementById('message')
+      el.value=''
+      el.oninput=e=>f.edits.push([e.inputType,e.data,el.value])
+    },[hold,phrase])
+    await field.focus()
+    await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+    await page.evaluate(()=>{
+      const f=window.fixture
+      f.processFocus=f.lastFocus
+      f.mockFocus=f.lastFocus['X-TD-Target']
+    })
+  }
+  const processText=(...args)=>page.evaluate(args=>window.fixture.process(...args),args)
+  const waitPoll=async()=>{
+    const previous=await page.evaluate(()=>window.fixture.requests.length)
+    await wait(n=>window.fixture.requests.length>=n+3,previous)
+  }
+  await processing(true)
+  await page.evaluate(()=>window.fixture.raw('Draft alpha. Draft beta.'))
+  await waitPoll()
+  assert.equal(await field.inputValue(),'')
+  await processText('Draft beta.','Second result.',1)
+  await processText('Draft alpha.','Wrong destination.',0,{page:'a'.repeat(32)})
+  await waitPoll()
+  assert.equal(await field.inputValue(),'')
+  await processText('Draft alpha.','First result.')
+  await value('First result. Second result.')
+  await wait(()=>window.fixture.requests.some(h=>h['X-TD-Length']===String(window.fixture.text.length)))
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits.map(e=>e[2])),['First result. Second result.'])
+  const boxes=await page.evaluate(()=>window.fixture.stored.filter(([k,v])=>k.startsWith('tab-dictation.out.edit-') && v))
+  assert.equal(boxes.length,3)
+  assert.ok(boxes.every(([,v])=>!!v.iv))
+  assert.doesNotMatch(JSON.stringify(boxes),/Draft alpha|Draft beta|First result|Second result/)
+  await processing(false,'立即发送')
+  await hear('Write blue today.')
+  await processText('Write blue today.','Write green today.')
+  await value('Write green today.')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits.slice(-2).map(e=>e.slice(0,2))),
+    [['deleteContentBackward',null],['insertText','green']])
+  await hear('Write blue today. Second draft.')
+  await value('Write green today. Second draft.')
+  await processText('Second draft.','Second revision.',1)
+  await value('Write green today. Second revision.')
+  assert.equal((await sent()).length,0)
+  await processing(true,'立即发送')
+  let transcript=''
+  for(const [i,word] of ['First','Second'].entries()){
+    const raw=word+' phrase 立即发送'
+    transcript+=(i?' ':'')+raw
+    await page.evaluate(t=>window.fixture.raw(t),transcript)
+    await waitPoll()
+    await processText(raw,word+' polished 立即发送',i)
+    await wait(n=>window.fixture.sent.length===n,i+1)
+    await value('')
+  }
+  assert.deepEqual(await sent(),['First polished','Second polished'])
+  await page.evaluate(()=>{window.fixture.sent.length=0;window.fixture.acks.length=0})
+  await processing(false)
+  await hear('Keep this draft.')
+  await field.fill('Manual edit')
+  await processText('Keep this draft.','Unwanted change.')
+  await page.waitForTimeout(650)
+  assert.equal(await field.inputValue(),'Manual edit')
+  await processing(true)
+  await page.evaluate(()=>window.fixture.raw('Previous field.'))
+  await waitPoll()
+  await page.locator('#second').focus()
+  await processText('Previous field.','Late correction.')
+  await page.waitForTimeout(550)
+  assert.equal(await field.inputValue(),'')
+  assert.equal(await page.locator('#second').inputValue(),'')
+  assert.equal((await sent()).length,0)
+  await page.evaluate(()=>{window.fixture.lastFocus=null})
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Target'])
+  assert.equal(await field.inputValue(),'')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.edits),[])
+  await field.blur()
+  await page.evaluate(()=>{
+    const f=window.fixture
+    Object.assign(f,{hold:false,phrase:'',mockFocus:null})
+    document.getElementById('message').oninput=null
+    f.fresh()
+    f.setting('local')
+  })
+  console.log('Encrypted wait mode, ordered results and focused backspace revisions preserve ASR offsets and manual edits')
   await field.fill('')
   await field.blur()
   await page.evaluate(()=>{window.fixture.lastFocus=null})
@@ -423,6 +556,21 @@ try {
   await locked(false)
   assert.equal(await field.inputValue(),'Existing draft')
   console.log('Untrusted shortcut, no polishing provider and preexisting text cannot arm the lock')
+  await page.evaluate(()=>{window.fixture.phrase='立即发送'})
+  await start()
+  await hear('草稿正文。')
+  await reply('草稿正文。')
+  await value('草稿正文。')
+  assert.deepEqual(await sent(),[])
+  await hear('草稿正文。立即发送。')
+  await reply(['草稿正文。','立即发送。'],1)
+  await wait(()=>window.fixture.sent.length===1)
+  assert.deepEqual(await sent(),['草稿正文。'])
+  await value('')
+  await page.keyboard.press('Escape')
+  await locked(false)
+  await page.evaluate(()=>{const f=window.fixture;f.sent.pop();f.phrase='';f.fresh();f.setting('local')})
+  console.log('Explicit phrase sends a verified spoken draft with timer off')
 
   await field.fill('')
   await field.blur()
@@ -576,6 +724,27 @@ try {
   await wait(()=>window.fixture.sent.length===6)
   assert.equal((await sent()).at(-1),'Just a sentence.')
   await field.blur()
+  await page.evaluate(()=>{
+    const f=window.fixture
+    f.fresh(); f.sent.pop(); f.lastFocus=null; f.ptt='F8'; f.route='Paused'; f.setting('local')
+    window.dispatchEvent(new KeyboardEvent('keydown',{code:'F8'}))
+  })
+  await page.keyboard.down('F8')
+  await wait(()=>window.fixture.holds.length>=2)
+  await page.keyboard.up('F8')
+  await wait(()=>window.fixture.holds.at(-1)?.held===false)
+  await field.focus()
+  await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
+  await wait(()=>window.fixture.rootFor('#td-pill')?.querySelector('#td-pill')?.textContent.includes('Paused'))
+  const holds=await page.evaluate(()=>window.fixture.holds)
+  assert.ok(holds.every(h=>h.tab===holds[0].tab && Object.keys(h).length===2))
+  await page.keyboard.press('F8')
+  await page.evaluate(()=>window.fixture.routed())
+  await wait(()=>window.fixture.sent.length===6)
+  assert.equal((await sent()).at(-1),'approved.')
+  assert.deepEqual(await page.evaluate(()=>window.fixture.holds),holds)
+  await field.blur()
+  await page.evaluate(()=>{window.fixture.route='';window.fixture.ptt=''})
   await page.evaluate(()=>{const f=window.fixture;f.sent.pop();f.mockFocus=null;f.focusSend=false;f.lastFocus=null;f.setting('')})
   await field.focus()
   await wait(()=>!!window.fixture.lastFocus?.['X-TD-Tab'])
@@ -777,6 +946,7 @@ try {
   assert.doesNotMatch(events.stored,/Dictation chat fixture|Draft only|One attempt|Otoji|utterance|123456|Cancel this sentence|Rewritten by hand|Delayed confirmation|Another draft|otoji.input.transform|Cuemessage|send me|send again|orbit|Sample reading area|ExampleToken|Late result/)
   assert.deepEqual(errors,[])
   console.log('No second click after uncertain delivery and no plaintext in manager messages')
+  }
 } catch (error) {
   console.error('Fixture state',await page.evaluate(()=>({
     focus:document.activeElement?.id, current:document.querySelector('#message')?.value,

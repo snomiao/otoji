@@ -61,7 +61,7 @@ test('long digits, opaque strings, hidden controls and excessive text fail close
 })
 
 const client = readFileSync(new URL('../client.user.js', import.meta.url), 'utf8')
-const delivery = client.slice(client.indexOf('  function unsentOffset('),client.indexOf('  function render(group)'))
+const delivery = client.slice(client.indexOf('  function unsentOffset('),client.indexOf('  async function refineDraft('))
 
 function composer(text) {
   let time = 10000, timeout

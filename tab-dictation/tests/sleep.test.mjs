@@ -12,6 +12,13 @@ function setup(extra={},hooks={}){
   tick(0)
   return {controller,opt,sent,phases,stops,tick}
 }
+for(const vad of ['auto','adaptive'])test(vad+' learns a persistent noise floor, sleeps and wakes on speech',()=>{
+  const {tick,phases}=setup({vad,deep:0})
+  for(let t=20;t<=20000;t+=20)tick(t,t%1000===0?.045:.015+.001*Math.sin(t))
+  assert.equal(phases.at(-1),'light')
+  tick(20020,.08);tick(20040,.07)
+  assert.equal(phases.at(-1),'on')
+})
 const flush=()=>new Promise(r=>setImmediate(r))
 test('light sleep drops silence and replays bounded pre-roll once after two voiced frames',()=>{
   const {sent,phases,tick}=setup()

@@ -38,8 +38,9 @@ try{
     assert.ok(await p.locator('#sleep-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
     if(process.env.VAD_SHOTS)await p.screenshot({path:process.env.VAD_SHOTS+'/vad'+width+'.png'})
   }
+  await p.click('#sleep-close')
   await ctx.setOffline(true)
-  const response=await p.goto(p.url())
+  const response=await p.reload()
   assert.ok(response.fromServiceWorker())
   await p.click('#sleep-config')
   assert.equal(await p.inputValue('#sleep-vad'),'silero')
