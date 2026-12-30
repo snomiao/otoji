@@ -4,7 +4,7 @@ import { PeerMesh } from "../net/peers";
 
 // M1 demo: join a room (pairing code), establish a P2P mesh, and echo messages
 // over data channels. Proves signaling + WebRTC transport end-to-end.
-// Reachable at otoji.org/?mesh=1
+// Reachable at otoji.org/graph/?mesh=1
 export function MeshPanel() {
   const [room, setRoom] = useState("");
   const [name, setName] = useState("device");

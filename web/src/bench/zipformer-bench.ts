@@ -138,6 +138,22 @@ function percentile(samples: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!;
 }
 
+function assertFiniteOutputs(
+  stage: string,
+  outputs: Record<string, { data: ArrayLike<number | bigint> }>,
+  chunk: number,
+): void {
+  for (const [name, { data }] of Object.entries(outputs)) {
+    for (let i = 0; i < data.length; i++) {
+      const value = data[i];
+      // Integer cache tensors can contain bigints, which Number.isFinite rejects.
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new Error(`Non-finite ${stage} output ${name}[${i}] in chunk ${chunk + 1}: ${value}`);
+      }
+    }
+  }
+}
+
 export async function runZipformerBench(opts: ZipformerBenchOptions = {}): Promise<ZipformerBenchResult> {
   const chunks = opts.chunks ?? 100;
   const backend = opts.backend ?? "wasm";
@@ -190,8 +206,15 @@ export async function runZipformerBench(opts: ZipformerBenchOptions = {}): Promi
         const name = joiner.inputNames[i];
         joinerFeeds[name] = fitTensor(ort, sources[i], metadataFor(joiner, name), name);
       }
-      for (let t = 0; t < tOut; t++) await joiner.run(joinerFeeds);
-      times.push(performance.now() - started);
+      // Retain only this chunk's outputs so validation stays outside the timed interval.
+      const joinerResults = [];
+      for (let t = 0; t < tOut; t++) joinerResults.push(await joiner.run(joinerFeeds));
+      const elapsed = performance.now() - started;
+
+      assertFiniteOutputs("encoder", encoderResult, chunk);
+      assertFiniteOutputs("decoder", decoderResult, chunk);
+      for (const result of joinerResults) assertFiniteOutputs("joiner", result, chunk);
+      times.push(elapsed);
     }
   } finally {
     await Promise.all([encoder.release?.(), decoder.release?.(), joiner.release?.()]);

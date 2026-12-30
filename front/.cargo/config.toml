@@ -1,0 +1,8 @@
+# The front has to start on a Windows without the Visual C++ Redistributable:
+# link the C runtime into the binary. (On Linux the musl targets are static by
+# themselves; macOS has nothing to add.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

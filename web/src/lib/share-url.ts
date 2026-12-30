@@ -10,7 +10,7 @@ export const SHARE_HASH_PREFIX = "#g=";
 /** Build a self-contained share URL that opens the local editor with `tpl`. */
 export function graphShareUrl(tpl: GraphTemplate, origin = location.origin): string {
   const packed = compressToEncodedURIComponent(JSON.stringify({ v: 1, tpl }));
-  return `${origin}/?local${SHARE_HASH_PREFIX}${packed}`;
+  return `${origin}/graph/?local${SHARE_HASH_PREFIX}${packed}`;
 }
 
 /** Decode a shared graph from a `#g=` hash; null if absent or malformed. */

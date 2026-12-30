@@ -18,6 +18,6 @@ describe("serverless pairing blobs", () => {
   it("builds a guest URL that carries the offer in the hash", () => {
     const blob = encodeDirectBlob({ v: 1, type: "offer", sdp: "v=0" });
     const url = directOfferUrl(blob, "https://otoji.org");
-    expect(url).toBe(`https://otoji.org/?direct#o=${blob}`);
+    expect(url).toBe(`https://otoji.org/graph/?direct#o=${blob}`);
   });
 });

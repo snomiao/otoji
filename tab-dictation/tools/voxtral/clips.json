@@ -1,0 +1,60 @@
+{
+  "decoder": "158.0.8127.108",
+  "manifest": [
+    {
+      "id": "00",
+      "samples": 59904,
+      "sha256": "0a112ace6e49f4e91c6575436ff75f169b623e2fae99285ec04be3ab2027c0db"
+    },
+    {
+      "id": "01",
+      "samples": 62784,
+      "sha256": "f8ec6f28457caff35aa0d741a675a35d9567cc2dbf144a7c2b3ad15f5f23c4d7"
+    },
+    {
+      "id": "02",
+      "samples": 90432,
+      "sha256": "469e4d90e5f5a8c7cffb3cb589fd4d01fb0e50fe371ae7ad64045d52d1f9fedc"
+    },
+    {
+      "id": "03",
+      "samples": 99072,
+      "sha256": "474e38a42db1d76320c9280d1bf8fc25d38c1ebe9331594b2191d364310755a5"
+    },
+    {
+      "id": "04",
+      "samples": 124992,
+      "sha256": "3c09addeb268ec993316f78e4e6b1008e4108f87ad3e84d6db27083b43e32d78"
+    },
+    {
+      "id": "05",
+      "samples": 70272,
+      "sha256": "ec5acd19492d4395a946cf7c6b7a68872e0c63318194597a4f4950223e48f09d"
+    },
+    {
+      "id": "06",
+      "samples": 76032,
+      "sha256": "fe50d30ce155214342b7a63bb13c3928234c1cd35a4c50784df79172fd8f4f14"
+    },
+    {
+      "id": "07",
+      "samples": 75456,
+      "sha256": "f6f45d202c28b0cfa73356e836676a5bef7172a49b49a0d0967dc3c5ae4fa881"
+    },
+    {
+      "id": "08",
+      "samples": 150336,
+      "sha256": "b7a3aeb96d1a3a3be2e3f4ceca7108bbb151f713a10cc56c285a630aa9bafbc5"
+    },
+    {
+      "id": "09",
+      "samples": 247680,
+      "sha256": "c3fbc4ab243cbb26b6b9f7c66d7c40f4d529912d9367862fbc7663808b942ec8"
+    },
+    {
+      "id": "10",
+      "samples": 658944,
+      "sha256": "3b74d57651e52430cb663a99ac7652b5e04ec0488676437c8388e6d6b63140b8"
+    }
+  ]
+}
