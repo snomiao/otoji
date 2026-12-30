@@ -218,6 +218,7 @@ class Recognizer:
         self.before = deque(maxlen=12)
         self.live = []
         self.results = []
+        self.segments = []
         self.finalized = self.final_length = 0
         self.completed = set()
         self.jobs = set()
@@ -292,10 +293,12 @@ class Recognizer:
             self.before.append(window)
             if not voice:
                 return
+            # Silero signals only after its onset/silence debounce. Keep a
+            # separate interval for every sentence on this focus target.
+            start = max(self.audio_origin or 0, self.sample - length - self.onset)
+            self.segments.append({"start": round(start * 1000 / RATE)})
             if self.speech_start is None:
-                # Silero signals only after its onset/silence debounce.
-                start = max(self.audio_origin or 0, self.sample - length - self.onset)
-                self.speech_start = round(start * 1000 / RATE)
+                self.speech_start = self.segments[-1]["start"]
             self.live = list(self.before)
             self.before.clear()
             self.results.append("")
@@ -304,7 +307,8 @@ class Recognizer:
         else:
             self.live.append(window)
         trailing = 0 if voice else self.silence
-        self.speech_end = max(self.speech_start, round((self.sample - trailing) * 1000 / RATE))
+        self.speech_end = max(self.segments[-1]["start"], round((self.sample - trailing) * 1000 / RATE))
+        self.segments[-1]["end"] = self.speech_end
         if not voice or len(self.live) * WINDOW >= 15 * RATE:
             self._end_segment()
 
@@ -393,6 +397,7 @@ class Recognizer:
         for job in tuple(self.jobs):
             job.cancel()
         self.results.clear()
+        self.segments.clear()
         self.preview = None
         self.live.clear()
         self.before.clear()

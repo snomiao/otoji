@@ -62,6 +62,9 @@ test('personal samples stay in the current browser and selected environment',{sk
   const clips=page=>page.evaluate(()=>api.clips().map(({id,reference,kind,pcm})=>({id,reference,kind,size:pcm.length,first:pcm[0]})))
   const place=async(page,name)=>{
     const picker=page.getByLabel('当前环境')
+    // A listbox keeps real keyboard changes in the page. On headless macOS
+    // ArrowDown on a collapsed select opens an inaccessible native menu.
+    await picker.evaluate(el=>{el.size=el.options.length})
     await picker.press(name==='家里'?'Home':'ArrowDown')
     await idle(page)
     assert.equal(await picker.inputValue(),name)

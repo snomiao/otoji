@@ -48,12 +48,13 @@ function fixture() {
     }
     page.buttons=()=>page.picker.children.at(-1).children.filter(el=>el.tag==='button')
     page.confirm=()=>page.buttons().find(el=>el.id==='td-confirm-reading').click()
+    document.querySelectorAll = css => page.select?.(css) || []
     document.querySelector = css => { page.queries++; return css === '#feed' ? page.feed : null }
     document.addEventListener('tab-dictation:read',e=>page.messages.push(JSON.parse(e.detail)))
     const api = runInNewContext(cryptoHelpers + '\n' + src + '\n;({installReading,seal,keyFor,openBox})',{
-      document,window,URL,AbortController,location:page.location,crypto:webcrypto,btoa,atob,TextDecoder,
+      document,window,URL,AbortController,location:page.location,crypto:webcrypto,btoa,atob,TextDecoder,TextEncoder,
       encoder:new TextEncoder(),CustomEvent,clearTimeout:()=>{},
-      setTimeout(fn,ms){ if(ms===450) page.scans.push(fn); return 1 },
+      setTimeout(fn,ms){ if(ms===450) page.scans.push(fn); if(ms===350)page.retry=fn; return 1 },
       GM_setValue:set, GM_getValue:k=>cache.get(k), GM_deleteValue:k=>set(k,null),
       GM_addValueChangeListener:(k,cb)=>listeners.push([k,cb]),
       GM_registerMenuCommand:(label,fn)=>page.menus.push(fn),
@@ -283,7 +284,10 @@ test('a reply inserted before the send receipt is read once, without reading the
   feed.querySelector=()=>null
   const row=text=>Object.assign(element(text),{parentElement:feed,localName:'div',textContent:text,
     childElementCount:0,closest(selector){return selector.startsWith('[role="log"]') ? feed : null}})
+  feed.contains=node=>node.parentElement===feed
+  const first=row('First voice message')
   const sent=row('New voice message')
+  first.nextElementSibling=sent
   const old=row('Existing content below the new row')
   const fast=row('Fast assistant reply')
   sent.nextElementSibling=old
@@ -291,7 +295,11 @@ test('a reply inserted before the send receipt is read once, without reading the
 
   hub.configure([],true,true)
   let confirm
-  await until(()=>{confirm=page.sync.beforeSend('New voice message');return !!confirm})
+  await until(()=>{confirm=page.sync.beforeSend('First voice message');return !!confirm})
+  page.mutate([{addedNodes:[first]}])
+  confirm()
+  assert.equal(page.sync.monitoring(),false)
+  confirm=page.sync.beforeSend('New voice message')
   page.mutate([{addedNodes:[sent]}])
   page.mutate([{addedNodes:[fast]}])
   assert.equal(hub.messages.length,0)
@@ -302,8 +310,9 @@ test('a reply inserted before the send receipt is read once, without reading the
   assert.deepEqual(hub.messages.map(m=>m.text),['Fast assistant reply'])
 })
 
-function conversation(page, dot=false) {
+function conversation(page, seen=[], dot=false) {
   const feed=Object.assign(element(),{localName:'section',querySelector:()=>null})
+  page.select=css=>{seen.push(css);return css==='section'?[feed]:[]}
   function append(text,who='你') {
     const heading=element(who)
     heading.textContent=who
@@ -314,15 +323,59 @@ function conversation(page, dot=false) {
     feed.childNodes.push(item)
     return el
   }
-  function send(text) {
+  function send(text,visible=true) {
     const confirm=page.sync.beforeSend(text)
     const el=append(text)
+    el.hidden=!visible
     page.mutate([{addedNodes:[el]}])
     confirm()
     return el
   }
   return {feed,append,send}
 }
+
+test('expand only after two distinct confirmed messages; persist a scoped selector, not content',async()=>{
+  const {key,tab,cache,writes}=fixture()
+  const hub=tab(true,'https://hub.example',key),page=tab(false)
+  const selected=[]
+  const {send,append}=conversation(page,selected)
+  hub.configure([],true,true)
+  await until(()=>page.sync.beforeSend('Startup'))
+  const invisible=send('First message',false)
+  invisible.hidden=false
+  page.retry()
+  send('FIRST, message!')
+  assert.equal(page.sync.monitoring(),false)
+  append('Do not read this old response','Other')
+  send('Second message')
+  assert.equal(page.sync.monitoring(),true)
+  assert.deepEqual(selected,['section'])
+  await until(()=>cache.has('tab-dictation.reading.v1.automatic'))
+  assert.doesNotMatch(JSON.stringify(writes),/First message|Second message|old response|section|news\.example|chat\/1/)
+  const another=tab(false)
+  const fresh=conversation(another)
+  another.location.href+='/another'
+  await until(()=>another.sync.beforeSend('Only here'))
+  fresh.send('Different route')
+  assert.equal(another.sync.monitoring(),false)
+
+  const reopened=tab(false)
+  const same=conversation(reopened)
+  await until(()=>reopened.sync.beforeSend('Fresh test'))
+  assert.equal(reopened.sync.monitoring(),false)
+  same.send('Reopened reply')
+  same.append('Only new text','Other')
+  reopened.mutate([{addedNodes:[same.feed.childNodes.at(-1)]}])
+  await until(()=>reopened.sync.monitoring())
+  await until(()=>hub.messages.length===1)
+  assert.equal(hub.messages[0].text,'Only new text')
+  reopened.select=()=>[same.feed,element()]
+  reopened.mutate()
+  reopened.scans.shift()()
+  assert.equal(reopened.sync.monitoring(),false)
+  same.send('Start discovery again')
+  assert.equal(reopened.sync.monitoring(),false)
+})
 
 test('inferred feeds require distinct confirmed text and stop if a composer appears',async()=>{
   const {key,tab}=fixture()
@@ -366,7 +419,7 @@ test('Dot expands from two nested outgoing bubbles and excludes author headings 
   const hub=tab(true,'https://hub.example',key),page=tab(false,'https://chatgpt.com')
   page.location.pathname='/dots/01234567-89ab-cdef-1234-56789abcdef0~0123456789abcdef0123456789abcdef'
   page.location.href=page.location.origin+page.location.pathname
-  const {send,append}=conversation(page,true)
+  const {send,append}=conversation(page,[],true)
   hub.configure([],true,true)
   await until(()=>page.sync.beforeSend('Setup'))
   send('First')

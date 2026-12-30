@@ -161,7 +161,7 @@
       <button type="button" id="reply-close" autofocus>关闭</button>
     </div>
     <p class="hint" id="reply-policy">排队按顺序朗读，最多等待 10 条，超出时丢弃新消息。打断会丢弃未读完的旧消息。插队优先读新消息，再从上一个词或短句继续。你开口时，朗读会暂停。</p>
-    <p class="hint">自动发现会在语音发送后查找相同的消息。普通列表可能需要发送两条才能定位。只读新回复，手动规则优先。</p>
+    <p class="hint">自动发现会匹配两条内容不同、已确认发送的语音消息，向上扩展到共同的消息列表，自动生成并保存本页的 CSS 选择器。再次发送时验证并复用，失效后重新发现。只读新回复，手动规则优先。</p>
   </dialog>
   <dialog id="words-dialog" aria-labelledby="words-title" data-no-dictation data-no-reading>
     <div class="line">
@@ -710,7 +710,7 @@
         </div>
         <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
       </section>
-  <footer><span id="identity">OTOJI.org v1.19.80</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+  <footer><span id="identity">OTOJI.org v1.19.81</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
     <button type="button" id="live-open" aria-haspopup="dialog">实时字幕</button>
     <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
     <span id="service-badges" role="status" aria-label="已启用的处理位置">

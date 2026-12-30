@@ -103,6 +103,7 @@ class Entry:
                     focusStart=target.start if assigned else None, focusEnd=focus_end,
                     speechStart=getattr(engine, "speech_start", None),
                     speechEnd=getattr(engine, "speech_end", None),
+                    segments=[s.copy() for s in getattr(engine, "segments", ())],
                     recognizedAt=getattr(engine, "recognized_at", None),
                     text=engine.text, sentences=list(engine.results), delivered=self.delivered,
                     tab=self.tab, site=self.site, origin=self.origin, homophones=list(matches), field=self.field_type, page=self.page,

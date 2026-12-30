@@ -70,7 +70,8 @@
       .replace(/([，。！？、；：]) +(?=\p{Script=Han})/gu, '$1')
 
     if (/[吗嗎]$/u.test(out)) return out + '？'
-    if (/[\p{L}\p{N}\p{M}]$/u.test(out)) {
+    // Some engines start a trailing match inside a supplementary Han character.
+    if (/[\p{L}\p{N}\p{M}]/u.test(Array.from(out).at(-1) ?? '')) {
       const last = out.split(/[。！？!?]|\.(?=\s)/u).at(-1)
       if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(last)) out += '。'
       else if (/\p{Script=Latin}/u.test(last)) out += '.'
@@ -769,28 +770,88 @@
     const archive=window.OtojiReplay?.mount(ui.signal)
     const reading = $('reading-settings') && window.TabDictationReading?.mount({root:$('reading-settings'),signal:ui.signal})
     // The capture clock is independent of ASR, network latency and routing.
-    // Two loud frames interrupt playback. Bridge short pauses within words.
+    // Web Speech exposes no reference PCM. Use the native playback edges
+    // and a short-lived output envelope, not a claim of echo cancellation.
+    function overlapsReading(s, msg, index) {
+      const segment=msg.segments?.[index]
+      const timed=Number.isFinite(segment?.start) && Number.isFinite(segment?.end) && segment.end>=segment.start
+      const start=timed ? segment.start : msg.speechStart
+      const end=timed ? segment.end : msg.speechEnd ?? start
+      // Precise segments end just after the last voiced sample. Keep the
+      // conservative inclusive boundary for older servers and point events.
+      return Number.isFinite(start) && Number.isFinite(end) &&
+        s.readingWindows?.some(window=>start<window.end &&
+          (timed && end>start ? end>window.start : end>=window.start))
+    }
+    // Each target sends cumulative snapshots. A pause between sentences may
+    // contain a whole reply. Keep sentence indices stable for wake and radio
+    // receipts, without replaying text suppressed in an earlier snapshot.
+    function guardReading(s,msg) {
+      if (!overlapsReading(s,msg)) return msg
+      if (!Array.isArray(msg.sentences) || !Array.isArray(msg.segments) ||
+          msg.segments.length!==msg.sentences.length || overlapsReading(s,msg,msg.sentences.length-1)) return null
+      const sentences=msg.sentences.map((text,i)=>overlapsReading(s,msg,i)?'':text)
+      if (sentences.every((text,i)=>text===msg.sentences[i])) return msg
+      return {...msg,sentences,text:sentences.filter(Boolean).join(' '),delivered:''}
+    }
     function readingDetector(s) {
       let noise = .002, attack = 0, quiet = 0, speaking = false
       let onset=0,last=0
+      let renderFrames=0, audible=0, envelope=0, tail=0
       return frame => {
         const pcm = new Int16Array(frame,8)
         let sum = 0, power = 0
         for (const n of pcm) { sum += n; power += n*n }
         const rms = Math.sqrt(Math.max(0,power/pcm.length-(sum/pcm.length)**2))/32768
-        const loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
-        if(loud){
+        const rendering = reading?.playing?.() === true
+        const overlap = rendering || tail > 0
+        let loud = rms > Math.max(.009,noise * (speaking ? 2 : 3.5))
+        if (rendering) {
+          // 20 ms frames. Learn the first 160 ms of audible output (at
+          // most 280 ms in headphones), then follow its decaying peaks.
+          // Freeze on a possible near voice so it cannot raise its own bar.
+          tail=10
+          const learning=++renderFrames<=14 && audible<8
+          if (loud) audible++
+          const threshold=learning ? .22 : Math.min(.22,Math.max(.009,envelope*1.8))
+          loud=loud && rms>threshold
+          if (!loud) envelope=Math.max(envelope*.995,rms)
+        } else {
+          renderFrames=audible=envelope=0
+          if (tail>0) {
+            tail--
+            if (!speaking) loud=false
+          }
+        }
+        if(loud || rendering){
           s.idleWatch?.interrupt()
           s.probeQuiet=0
           latency?.interrupt?.()
           review?.interrupt?.()
         }else if(!s.probeQuiet)s.probeQuiet=performance.now()
         s.probeFrame=performance.now()
-        if (!speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
+        if (!overlap && !speaking && !loud) noise = .96*noise + .04*Math.min(.015,rms)
         attack = loud ? attack+1 : 0
         quiet = loud ? 0 : quiet+1
-        if (!speaking && attack >= 2) {speaking=true; reading?.activity?.(true)}
+        if (!speaking && attack >= (rendering ? 4 : 2)) {speaking=true; reading?.activity?.(true)}
         else if (speaking && quiet >= 18) {speaking=false; reading?.activity?.(false)}
+        // The live mic and optional archive keep running. Send silence with
+        // the original timestamp to every ASR path during overlap and for
+        // 200 ms after output stops. A real interruption pauses native TTS;
+        // subsequent speech passes normally once the speaker tail drains.
+        if (overlap) {
+          const stamp=new DataView(frame).getFloat64(0,true)
+          const windows=s.readingWindows??=[]
+          const lastWindow=windows.at(-1)
+          if (lastWindow && stamp>=lastWindow.start && stamp<=lastWindow.end+1) {
+            lastWindow.end=Math.max(lastWindow.end,stamp+20)
+          } else {
+            windows.push({start:stamp,end:stamp+20})
+            if (windows.length>64) windows.shift()
+          }
+          pcm.fill(0)
+          return 0
+        }
         if (!current?.key || current.standalone || current.externalAudio || !writing() || !history.focusTime || wake?.checked) return rms
         const stamp=Math.round(new DataView(frame).getFloat64(0,true))
         if(!onset && attack>=2)onset=stamp-20
@@ -1776,8 +1837,8 @@
       const first=seen.get(key)||0
       if (msg.finalized<=first) return
       seen.set(key,msg.finalized)
-      const valid=()=>current===s && wake.checked && epoch===wakeEpoch
       for (let i=first;i<msg.finalized;i++) {
+        const valid=()=>current===s && wake.checked && epoch===wakeEpoch && !overlapsReading(s,msg,i)
         const text=msg.sentences[i]
         if (!msg.voiceFlags?.[i] && (!text || (!msg.radioIndices?.includes(i) && !localPolish(text)))) continue
         s.pendingWake=(s.pendingWake||0)+1
@@ -2535,7 +2596,7 @@
     const sendGuide = sendHint?.textContent
     // These versions ship with this dashboard. Never fetch or run another
     // userscript just to display its version.
-    const latestClient = '1.19.80', latestLoader = '1.4.4'
+    const latestClient = '1.19.81', latestLoader = '1.4.4'
     function compareVersion(version,latest) {
       const valid = /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(version)
       const parts = valid ? version.split('.').map(Number) : []
@@ -3302,12 +3363,12 @@
             // Biometric calibration and enrollment are intentionally ephemeral.
             if (!s.registering && (!s.gated || s.key) && track.enabled!==false && !track.muted)
               archive?.capture(data.frame,stamp)
-            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
-              second?.capture(data.frame,stamp)
             if (!buffered && !s.key) return
             if (now - stamp > (buffered ? bufferSeconds * 1000 : 1000)) return
             new DataView(data.frame).setFloat64(0, stamp, true)
             const rms = s.registering ? 0 : senseSpeech(data.frame)
+            if(!s.display && s.key && !s.gated && !s.sleeping && !s.registering && !s.catching && track.enabled!==false && !track.muted)
+              second?.capture(data.frame,stamp)
             if(rms>.003)s.lastSound=Date.now()
             if(!s.registering && Number.isFinite(rms)){
               // Follow the noise floor, with slow attack so speech peaks don't
@@ -3794,6 +3855,8 @@
                 if(s.key && !s.gate?.match(msg))journal?.record({...msg,voiceFlags:[]})
                 return
               }
+              msg=guardReading(s,msg)
+              if(!msg)return
               if (s.micOff || s.catching || (s.recordOnlyUntil && (msg.speechStart ?? msg.start) <= s.recordOnlyUntil)) {
                 if(s.key){
                   const note=routing()?voiceRouter.route(msg):msg
