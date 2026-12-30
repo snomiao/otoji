@@ -9,7 +9,6 @@
 
 use super::{cls, msg0, msg1_ptr, nsstring, objc_msgSend, sel, NSRect, PTT_HELD};
 use std::ffi::c_void;
-use std::io::BufRead;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -24,6 +23,9 @@ struct Caption {
     updated: Option<Instant>,
     /// Bumped on every change so `tick` can skip redundant AppKit calls.
     rev: u64,
+    system_text: String,
+    system_live: bool,
+    system_updated: Option<Instant>,
 }
 
 static CAPTION: Mutex<Caption> = Mutex::new(Caption {
@@ -31,9 +33,11 @@ static CAPTION: Mutex<Caption> = Mutex::new(Caption {
     live: false,
     updated: None,
     rev: 0,
+    system_text: String::new(), system_live: false, system_updated: None,
 });
 static READER_ID: Mutex<Option<String>> = Mutex::new(None);
 pub fn reader_id() -> Option<String> { if !is_listening() { return None; } READER_ID.lock().unwrap().clone() }
+static RUN_CANCELLED: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = Mutex::new(None);
 static LISTEN_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 
 // Live pipeline stats for the tray menu (reset on each listen start).
@@ -129,6 +133,11 @@ fn set_caption(text: &str, live: bool) {
     c.rev += 1;
 }
 
+pub fn system_caption(text: &str, live: bool) {
+    let mut caption = CAPTION.lock().unwrap(); caption.system_text = text.into();
+    caption.system_live = live; caption.system_updated = Some(Instant::now()); caption.rev += 1;
+}
+
 /// Briefly show a status line (e.g. "otoji off") in the caption panel.
 pub fn notify(text: &str) {
     set_caption(text, false);
@@ -136,7 +145,7 @@ pub fn notify(text: &str) {
 
 /// 44-byte WAV header for an endless 16 kHz mono s16le stream (same layout
 /// `otoji mic` writes; sizes are 0xFFFFFFFE because the length is unknown).
-fn streaming_wav_header() -> [u8; 44] {
+pub fn streaming_wav_header() -> [u8; 44] {
     let (rate, channels, bits) = (16_000u32, 1u16, 16u16);
     let mut h = [0u8; 44];
     h[0..4].copy_from_slice(b"RIFF");
@@ -158,7 +167,7 @@ fn streaming_wav_header() -> [u8; 44] {
 /// macOS grants the Microphone to the app bundle (otoji-tray); a spawned
 /// `otoji listen` opening the mic itself was fed digital silence, so the
 /// process that holds the grant does the capture. Ends when the child exits.
-fn pump_mic(mut stdin: std::process::ChildStdin, generation: u64) {
+fn pump_mic(mut stdin: std::process::ChildStdin, generation: u64, track: Option<super::streams::OwnedTrack>, cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::io::Write;
     use otoji::tray_instance::CaptureStep;
     if crate::test_mode() {
@@ -178,8 +187,9 @@ fn pump_mic(mut stdin: std::process::ChildStdin, generation: u64) {
     let (mut peak, mut sum_sq, mut n) = (0i32, 0f64, 0u64);
     let mut last_report = Instant::now();
     let mut last_class = "";
-    let result = crate::capture_guard().run_capture(generation, || {
+    let result = crate::capture_guard().run_capture_with_cancel(generation, &cancelled, || {
         let stream = otoji::audio::mic::start(None, 20, tx)?;
+        if let Some(track) = &track { super::streams::capture_ready(track); }
         eprintln!("otoji-tray: mic capture started");
         Ok::<_, anyhow::Error>(stream)
     }, |_stream| {
@@ -222,6 +232,7 @@ fn pump_mic(mut stdin: std::process::ChildStdin, generation: u64) {
             }
             return CaptureStep::Done;
         }
+        if let Some(track) = &track { super::streams::frames(track, chunk.pcm.len() / 2, None); }
         CaptureStep::Frame
     });
     if let Err(e) = result { eprintln!("otoji-tray: mic capture failed: {e:#}"); }
@@ -295,14 +306,20 @@ pub fn start_listen() -> bool {
     // Binding is performed only by an explicit dictation trigger or its
     // deferred owned-child startup; never by a system/wake transcript.
     super::cursor::bind_reader(reader_identity.clone());
-    if let Some(stdin) = child.stdin.take() {
-        std::thread::Builder::new()
-            .name("mic-pump".into())
-            .spawn(move || pump_mic(stdin, generation))
-            .ok();
-    }
+    let stdin = child.stdin.take();
     *guard = Some(child);
     drop(guard);
+    let track = super::streams::mic_started();
+    let pump_track = track.clone();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader_cancelled = cancelled.clone();
+    if let Some(old) = RUN_CANCELLED.lock().unwrap().replace(cancelled.clone()) { old.store(true, Ordering::Release); }
+    if let Some(stdin) = stdin {
+        std::thread::Builder::new()
+            .name("mic-pump".into())
+            .spawn(move || pump_mic(stdin, generation, pump_track, cancelled))
+            .ok();
+    }
     WANT_LISTEN.store(true, Ordering::Release);
     *LISTEN_ENV.lock().unwrap() = listen_env;
     super::graph::on_listen_started();
@@ -313,7 +330,7 @@ pub fn start_listen() -> bool {
     if let Some(out) = stdout {
         std::thread::Builder::new()
             .name("listen-events".into())
-            .spawn(move || read_events(out, reader_identity))
+            .spawn(move || read_events(out, reader_identity, track, reader_cancelled))
             .ok();
     }
     eprintln!(
@@ -328,13 +345,22 @@ pub fn start_listen() -> bool {
 /// from the owned child. pump_mic drops its stream and stdin on the next frame;
 /// supervise cannot restart it without another explicit owner start.
 pub fn finish_test_segment() {
+    if let Some(cancelled) = RUN_CANCELLED.lock().unwrap().as_ref() { cancelled.store(true, Ordering::Release); }
     crate::capture_guard().owner_stop();
     WANT_LISTEN.store(false, Ordering::Release);
+}
+
+// Close this run after ASR EOF while preserving production supervision policy.
+pub fn cancel_capture_after_eof() {
+    if let Some(cancelled) = RUN_CANCELLED.lock().unwrap().as_ref() { cancelled.store(true, Ordering::Release); }
+    crate::capture_guard().owner_stop();
 }
 
 /// Kill the tray-owned listen child, if any. Returns true if one was running.
 pub fn stop_listen() -> bool {
     WANT_LISTEN.store(false, Ordering::Release);
+    if let Some(cancelled) = RUN_CANCELLED.lock().unwrap().as_ref() { cancelled.store(true, Ordering::Release); }
+    crate::capture_guard().owner_stop();
     otoji::tray_instance::stop_owned(&mut *LISTEN_CHILD.lock().unwrap())
 }
 
@@ -373,21 +399,30 @@ fn events_log_path() -> std::path::PathBuf {
 }
 const EVENTS_LOG_MAX: u64 = 4 * 1024 * 1024;
 
-fn read_events(out: std::process::ChildStdout, reader_identity: String) {
+fn read_events(out: std::process::ChildStdout, reader_identity: String, track: Option<super::streams::OwnedTrack>, cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let _revoke = otoji::dual_audio::CancelOnReaderDrop(cancelled);
     use std::io::Write;
     let open_log = || std::fs::File::create(events_log_path()).ok();
     let mut log = open_log();
-    for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+    let mut events = std::io::BufReader::new(out);
+    loop {
+        let v = match otoji::dual_audio::read_asr_event(&mut events) {
+            Ok(Some(value)) => value,
+            Ok(None) => break,
+            Err(error) => {
+                if let Some(track) = &track { super::streams::reader_failed(track, error.clone()); }
+                else { notify(&error); }
+                break;
+            }
+        };
         if let Some(f) = log.as_mut() {
             let ts = chrono::Local::now().format("%H:%M:%S%.3f");
-            let _ = writeln!(f, "{ts} {line}");
+            let _ = writeln!(f, "{ts} {v}");
             if f.metadata().map(|m| m.len() > EVENTS_LOG_MAX).unwrap_or(false) {
                 log = open_log();
             }
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
+        if let Some(track) = &track { super::streams::recognition(track, &v); }
         let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").trim();
         if kind == "ptt_final" { super::cursor::enqueue_final(&reader_identity, otoji::core::AudioSource::Mic, &v); }
@@ -438,6 +473,7 @@ fn read_events(out: std::process::ChildStdout, reader_identity: String) {
             _ => {}
         }
     }
+    if let Some(track) = &track { super::streams::closed(track); }
     super::cursor::reader_closed(reader_identity);
     eprintln!("otoji-tray: listen event stream closed");
 }
@@ -555,15 +591,14 @@ pub fn tick() {
         // A partial can be orphaned if listen dies mid-utterance, so it expires too.
         let ttl = if c.live { LINGER * 4 } else { LINGER };
         let fresh = c.updated.is_some_and(|t| t.elapsed() < ttl);
-        let text = if held && (c.text.is_empty() || !c.live) {
-            "● …".to_string()
-        } else {
-            c.text.clone()
-        };
-        // Fold `held` into rev so the "● …" placeholder appears/disappears.
-        // The pipeline's overlay line turned off → keep the panel hidden.
+        let mic_text = if held && (c.text.is_empty() || !c.live) { "● …".to_string() } else { c.text.clone() };
+        let system_fresh = c.system_updated.is_some_and(|t| t.elapsed() < if c.system_live { LINGER * 4 } else { LINGER });
+        let text = if system_fresh && !c.system_text.is_empty() {
+            if fresh || held { format!("[mic] {mic_text}\n[sys] {}", c.system_text) } else { format!("[sys] {}", c.system_text) }
+        } else { mic_text };
         let on = super::graph::overlay_enabled();
-        (c.rev * 2 + held as u64, text, on && (held || (fresh && !c.text.is_empty())))
+        // Freshness affects visibility/text even without another frame update.
+        (c.rev * 8 + held as u64 + 2 * fresh as u64 + 4 * system_fresh as u64, text, on && (held || (fresh && !c.text.is_empty()) || (system_fresh && !c.system_text.is_empty())))
     };
     let mut shown = SHOWN.lock().unwrap();
     if *shown == (rev, visible) {
