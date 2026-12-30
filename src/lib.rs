@@ -18,6 +18,7 @@ pub mod polish;
 pub mod session;
 pub mod slug;
 pub mod tray_ctl;
+pub mod tray_instance;
 pub mod tts;
 
 #[cfg(feature = "node")]

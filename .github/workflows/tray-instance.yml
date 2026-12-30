@@ -1,0 +1,29 @@
+name: Tray instance boundaries
+
+on:
+  pull_request:
+    paths:
+      - "src/tray_*.rs"
+      - "src/bin/tray.rs"
+      - "src/bin/tray/**"
+      - "src/main.rs"
+      - "src/notes.rs"
+      - ".github/workflows/tray-instance.yml"
+
+jobs:
+  offline:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - name: Mocked process and capture-policy tests only
+        run: "cargo test --lib tray_instance::"
+      - name: Deterministic early-release feedback tests only
+        run: |
+          cargo test --lib tray_ctl::tests::cold_short_hold_reports_loss_and_cancels_delayed_start
+          cargo test --lib tray_ctl::tests::delivered_start_releases_normally
+      - name: Compile native tray and child without launching either
+        run: cargo check --bin otoji-tray --bin otoji

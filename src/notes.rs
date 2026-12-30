@@ -60,6 +60,11 @@ pub fn data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("OTOJI_DATA_DIR") {
         return PathBuf::from(custom);
     }
+    default_data_dir()
+}
+
+/// Platform data directory without any instance override.
+pub fn default_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {

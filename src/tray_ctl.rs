@@ -82,8 +82,14 @@ pub fn socket_path() -> PathBuf {
 /// nobody is bound to it (tray not running).
 #[cfg(unix)]
 pub fn send(cmd: TrayCmd) -> std::io::Result<()> {
+    send_to(cmd, &socket_path())
+}
+
+/// Send to exactly the caller-selected endpoint, without default fallback.
+#[cfg(unix)]
+pub fn send_to(cmd: TrayCmd, path: &std::path::Path) -> std::io::Result<()> {
     let sock = std::os::unix::net::UnixDatagram::unbound()?;
-    sock.send_to(cmd.as_str().as_bytes(), socket_path())?;
+    sock.send_to(cmd.as_str().as_bytes(), path)?;
     Ok(())
 }
 

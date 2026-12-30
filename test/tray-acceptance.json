@@ -1,0 +1,25 @@
+{
+  "mode": "static-only-no-launch",
+  "artifact_commit": "7bb9fc120138285c4c705aa51c1bfc0b36b19874",
+  "capture_enabled": false,
+  "cloud_nodes": [],
+  "synthetic_cursor_case": {
+    "text": "Quartz umbrella, 42. 雲の庭。",
+    "expected_insertions": 1,
+    "preserve_focus": true,
+    "duplicate_final_must_not_reinsert": true
+  },
+  "synthetic_track_cases": [
+    {"source": "mic", "text": "Copper orchard."},
+    {"source": "sys", "text": "Velvet satellite."}
+  ],
+  "required_invariants": [
+    "No capture before explicit owner trigger",
+    "Mic continues while system track is active",
+    "Independent source-tagged output and lifecycle",
+    "Cold early release shows cancellation exactly once",
+    "No global process discovery, signalling or termination",
+    "No installed configuration or app changes"
+  ],
+  "status": "specification-only; runtime has no cursor or dual-track implementation"
+}

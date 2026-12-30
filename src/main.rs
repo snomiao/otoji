@@ -703,12 +703,15 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn cli_main() -> Result<()> {
-    // Load .env / .env.local (manifest dir, then cwd). Silent if absent.
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let _ = dotenvy::from_path(manifest.join(".env.local"));
-    let _ = dotenvy::from_path(manifest.join(".env"));
-    let _ = dotenvy::from_filename(".env.local");
-    let _ = dotenvy::from_filename(".env");
+    // The explicit tray test child never loads credential/config dotenv files.
+    if std::env::var("OTOJI_TRAY_TEST_MODE").as_deref() != Ok("1") {
+        // Load .env / .env.local (manifest dir, then cwd). Silent if absent.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let _ = dotenvy::from_path(manifest.join(".env.local"));
+        let _ = dotenvy::from_path(manifest.join(".env"));
+        let _ = dotenvy::from_filename(".env.local");
+        let _ = dotenvy::from_filename(".env");
+    }
 
     // PTT signal handling for `--plain` stdin mode (used by CapsLockX).
     // SIGUSR1 starts a PTT segment, SIGUSR2 ends it and emits ptt_final.

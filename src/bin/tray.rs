@@ -11,8 +11,80 @@
 //! and child-process spawning come next.
 
 #[cfg(target_os = "macos")]
+static OPTIONS: std::sync::OnceLock<otoji::tray_instance::LaunchOptions> =
+    std::sync::OnceLock::new();
+#[cfg(target_os = "macos")]
+fn options() -> &'static otoji::tray_instance::LaunchOptions {
+    OPTIONS.get_or_init(Default::default)
+}
+#[cfg(target_os = "macos")]
+fn test_mode() -> bool {
+    options().test_mode
+}
+#[cfg(target_os = "macos")]
+fn capture_guard() -> &'static otoji::tray_instance::CaptureGuard {
+    static GUARD: std::sync::OnceLock<otoji::tray_instance::CaptureGuard> =
+        std::sync::OnceLock::new();
+    GUARD.get_or_init(|| otoji::tray_instance::CaptureGuard::new(test_mode()))
+}
+#[cfg(target_os = "macos")]
+fn tray_socket_path() -> std::path::PathBuf {
+    options()
+        .socket
+        .clone()
+        .unwrap_or_else(otoji::tray_ctl::socket_path)
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let opts = match otoji::tray_instance::LaunchOptions::parse(
+        &args[1..],
+        &otoji::notes::default_data_dir(),
+    ) {
+        Ok(opts) => opts,
+        Err(e) => {
+            eprintln!("otoji-tray: {e}");
+            std::process::exit(2);
+        }
+    };
+    let sending = args.iter().any(|a| a == "--send");
+    if opts.test_mode && !sending {
+        let exe = std::env::current_exe().expect("current executable");
+        if let Err(e) = opts.validate_executable(&exe) {
+            eprintln!("otoji-tray: {e}");
+            std::process::exit(2);
+        }
+    }
+    if opts.test_mode {
+        let dir = opts.data_dir.as_ref().unwrap();
+        if (!sending && std::fs::create_dir_all(dir).is_err())
+            || std::fs::canonicalize(dir).ok().as_ref() != Some(dir)
+        {
+            eprintln!("otoji-tray: test data directory must be canonical, writable and free of symlink aliases");
+            std::process::exit(2);
+        }
+        for production in [otoji::notes::default_data_dir(), otoji::notes::data_dir()] {
+            let resolved = std::fs::canonicalize(&production).unwrap_or(production);
+            if dir.starts_with(&resolved) || resolved.starts_with(dir) {
+                eprintln!("otoji-tray: test data must not alias production data");
+                std::process::exit(2);
+            }
+        }
+        if opts
+            .socket
+            .as_ref()
+            .and_then(|p| std::fs::symlink_metadata(p).ok())
+            .is_some_and(|m| m.file_type().is_symlink())
+        {
+            eprintln!("otoji-tray: test endpoint must not be a symlink");
+            std::process::exit(2);
+        }
+    }
+    if let Some(dir) = &opts.data_dir {
+        std::env::set_var("OTOJI_DATA_DIR", dir);
+    }
+    OPTIONS.set(opts).expect("launch options set once");
     if args.iter().any(|a| a == "--dump-menu") {
         // Diagnostic: print what the menu *would* contain without
         // touching AppKit. Lets us verify the recent-notes path from
@@ -53,12 +125,12 @@ fn send_command(arg: Option<&str>) -> i32 {
         eprintln!("usage: otoji-tray --send <{}>", names.join("|"));
         return 2;
     };
-    match otoji::tray_ctl::send(cmd) {
+    match otoji::tray_ctl::send_to(cmd, &tray_socket_path()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!(
                 "otoji-tray: tray not reachable at {} ({e}) — is otoji running?",
-                otoji::tray_ctl::socket_path().display()
+                tray_socket_path().display()
             );
             1
         }
@@ -101,11 +173,6 @@ mod tray_macos {
         include!("tray/wake.rs");
     }
 
-    /// pgrep/pkill pattern for real `otoji listen` processes: the program
-    /// itself must be `otoji` with `listen` as its first argument, so shells,
-    /// editors or agents that merely mention "otoji listen" don't match.
-    const LISTEN_PROC_PATTERN: &str = "^[^ ]*/?otoji listen( |$)";
-
     /// Auto-start listening as soon as the microphone is allowed.
     static AUTO_LISTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static HOTKEY_INSTALLED: std::sync::atomic::AtomicBool =
@@ -143,7 +210,7 @@ mod tray_macos {
             AUTO_LISTEN.store(false, Ordering::Release);
             overlay::start_listen();
         }
-        if state & 2 != 0 && !HOTKEY_INSTALLED.load(Ordering::Acquire) {
+        if !super::test_mode() && state & 2 != 0 && !HOTKEY_INSTALLED.load(Ordering::Acquire) {
             unsafe { install_hotkeys() };
         }
         let prev = PERM_STATE.swap(state, Ordering::AcqRel);
@@ -774,15 +841,9 @@ mod tray_macos {
         }
     }
 
-    /// Returns true if at least one `otoji listen` process is running.
+    /// Only the child retained by this tray instance counts as running.
     fn listen_is_running() -> bool {
-        std::process::Command::new("pgrep")
-            .args(["-f", LISTEN_PROC_PATTERN])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        overlay::is_listening()
     }
 
     /// Count notes whose stem starts with today's UTC date prefix
@@ -822,21 +883,19 @@ mod tray_macos {
         (y as i32, m as u32, d as u32)
     }
 
-    /// Click → stop listening: the tray-owned child, plus any stray
-    /// `otoji listen` started elsewhere.
+    /// Click → stop only this tray instance's owned listener.
     unsafe extern "C" fn action_stop_listen(
         _this: *mut c_void,
         _cmd: *mut c_void,
         _sender: *mut c_void,
     ) {
+        super::capture_guard().owner_stop();
         if let Some(n) = graph::pipeline().nodes().find(|n| n.kind == "mic") {
             graph::set_enabled(&n.id.clone(), false);
         }
         apply_pipeline();
-        // Also stop any stray `otoji listen` started elsewhere.
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", LISTEN_PROC_PATTERN])
-            .status();
+        // Stop only the retained child, even if the pipeline was already off.
+        overlay::stop_listen();
         eprintln!("otoji-tray: listen stopped from menu");
         rebuild_menu();
     }
@@ -883,7 +942,9 @@ mod tray_macos {
     unsafe extern "C" fn action_quit(_this: *mut c_void, _cmd: *mut c_void, _sender: *mut c_void) {
         overlay::stop_listen();
         let _ = std::fs::write(super::quit_marker(), b"quit from the menu\n");
-        if std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCH_AGENT_LABEL) {
+        if !super::test_mode()
+            && std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCH_AGENT_LABEL)
+        {
             eprintln!("otoji-tray: quit — unloading LaunchAgent {LAUNCH_AGENT_LABEL}");
             // bootout SIGTERMs this process; the exit below is the fallback.
             let _ = std::process::Command::new("launchctl")
@@ -901,6 +962,7 @@ mod tray_macos {
         _cmd: *mut c_void,
         _sender: *mut c_void,
     ) {
+        super::capture_guard().owner_start();
         if listen_is_running() {
             return;
         }
@@ -1104,6 +1166,9 @@ mod tray_macos {
 
     /// Make the listen child match the pipeline (mic + stt lines on/off).
     fn apply_pipeline() {
+        if !super::capture_guard().permits_capture() {
+            return;
+        }
         let want = graph::wants_listen();
         let running = overlay::is_listening();
         // VAD settings changed → restart listen so they take effect.
@@ -1121,9 +1186,7 @@ mod tray_macos {
             overlay::start_listen();
         } else if !want && running {
             overlay::stop_listen();
-            let _ = std::process::Command::new("pkill")
-                .args(["-f", LISTEN_PROC_PATTERN])
-                .status();
+
             overlay::notify("otoji off");
         }
     }
@@ -1454,10 +1517,12 @@ mod tray_macos {
         if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             toggle_otoji();
         }
-        if TICKS.load(Ordering::Relaxed) % 10 == 0 {
-            wake::sync(&otoji::config::load());
+        if !super::test_mode() {
+            if TICKS.load(Ordering::Relaxed) % 10 == 0 {
+                wake::sync(&otoji::config::load());
+            }
+            wake_tick();
         }
-        wake_tick();
         drain_control();
         overlay::tick();
         overlay::supervise();
@@ -1652,7 +1717,7 @@ mod tray_macos {
     //   The `/` keystroke is swallowed so it isn't typed; CapsLock can't be
     //   (but a CapsLock remapped to F18, as CapsLockX does, is).
     // - Optional hold-to-talk (config `ptt_hotkey`, default "off"): holding a
-    //   modifier sends SIGUSR1/SIGUSR2 to every `otoji listen` (PTT start/end).
+    //   modifier queues PTT controls for this tray-owned child only.
     // The callback only flips atomics; refresh_tick does the actual toggle so
     // the tap never stalls keyboard input.
 
@@ -1674,19 +1739,6 @@ mod tray_macos {
     static HOTKEY_TAP: std::sync::atomic::AtomicPtr<c_void> =
         std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-    fn signal_listen_processes(sig: libc::c_int) {
-        let out = std::process::Command::new("pgrep")
-            .args(["-f", LISTEN_PROC_PATTERN])
-            .output();
-        if let Ok(out) = out {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                if let Ok(pid) = line.trim().parse::<i32>() {
-                    unsafe { libc::kill(pid, sig) };
-                }
-            }
-        }
-    }
-
     // ── External control (otoji::tray_ctl) ───────────────────────────────────
     //
     // Other apps (e.g. CapsLockX's CLX+V) send one-word datagrams to
@@ -1701,18 +1753,14 @@ mod tray_macos {
     static WAKE_HOLD: std::sync::Mutex<Option<(std::time::Instant, std::time::Instant)>> =
         std::sync::Mutex::new(None);
 
-    fn start_control_socket() {
+    fn start_control_socket() -> std::io::Result<()> {
         use std::os::unix::net::UnixDatagram;
-        let path = otoji::tray_ctl::socket_path();
-        let _ = std::fs::create_dir_all(otoji::notes::data_dir());
-        let _ = std::fs::remove_file(&path);
-        let sock = match UnixDatagram::bind(&path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("otoji-tray: control socket {}: {e}", path.display());
-                return;
-            }
-        };
+        let path = super::tray_socket_path();
+        std::fs::create_dir_all(otoji::notes::data_dir())?;
+        // Never replace another instance's live or ambiguous endpoint.
+        let sock = UnixDatagram::bind(&path)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         eprintln!("otoji-tray: control socket {}", path.display());
         std::thread::Builder::new()
             .name("tray-ctl".into())
@@ -1725,30 +1773,27 @@ mod tray_macos {
                         None => eprintln!("otoji-tray: unknown control command {msg:?}"),
                     }
                 }
-            })
-            .ok();
+            })?;
+        Ok(())
     }
 
-    /// Deliver a PTT line to the tray-owned listen child via its control
-    /// socket; with no tray child, signal any other `otoji listen` instead.
-    /// False = the tray child exists but isn't accepting yet (retry later).
-    fn send_ptt(line: &str, sig: libc::c_int) -> bool {
-        use std::io::Write;
-        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(overlay::control_socket_path()) {
-            if s.write_all(format!("{line}\n").as_bytes()).is_ok() {
-                return true;
-            }
-        }
-        if overlay::is_listening() {
-            return false;
-        }
-        signal_listen_processes(sig);
-        true
+    /// Send only to the socket peer verified against our retained child PID.
+    fn send_ptt(line: &str) -> bool {
+        overlay::send_control(line)
     }
 
     fn set_on(on: bool) {
+        if on {
+            super::capture_guard().owner_start();
+        } else {
+            PTT_PENDING.lock().unwrap().take();
+            super::capture_guard().owner_stop();
+            overlay::stop_listen();
+        }
         if graph::wants_listen() != on {
             toggle_otoji();
+        } else if on {
+            apply_pipeline();
         }
     }
 
@@ -1758,7 +1803,9 @@ mod tray_macos {
         for cmd in cmds {
             eprintln!("otoji-tray: control {}", cmd.as_str());
             match cmd {
-                TrayCmd::Toggle => toggle_otoji(),
+                TrayCmd::Toggle => {
+                    set_on(super::capture_guard().toggle_target(graph::wants_listen()))
+                }
                 TrayCmd::On => set_on(true),
                 TrayCmd::Off => set_on(false),
                 TrayCmd::PttStart => {
@@ -1773,16 +1820,19 @@ mod tray_macos {
                             overlay::notify(notice);
                         },
                     ) {
-                        send_ptt("PTT_END", libc::SIGUSR2);
+                        send_ptt("PTT_END");
                     }
                     *WAKE_HOLD.lock().unwrap() = None;
+                    if super::test_mode() {
+                        overlay::finish_test_segment();
+                    }
                 }
                 TrayCmd::Settings => OPEN_SETTINGS_FLAG.store(true, Ordering::SeqCst),
             }
         }
         let mut pending = PTT_PENDING.lock().unwrap();
         if let Some(since) = *pending {
-            if send_ptt("PTT_START", libc::SIGUSR1) {
+            if send_ptt("PTT_START") {
                 *pending = None;
             } else if since.elapsed() > std::time::Duration::from_secs(20) {
                 eprintln!("otoji-tray: ptt-start dropped — listen never became ready");
@@ -1914,7 +1964,11 @@ mod tray_macos {
                 if mask != 0 && (want_key == u64::MAX || keycode == want_key) {
                     let held = flags & mask != 0;
                     if held != PTT_HELD.swap(held, SeqCst) {
-                        signal_listen_processes(if held { libc::SIGUSR1 } else { libc::SIGUSR2 });
+                        CTL_QUEUE.lock().unwrap().push(if held {
+                            otoji::tray_ctl::TrayCmd::PttStart
+                        } else {
+                            otoji::tray_ctl::TrayCmd::PttEnd
+                        });
                     }
                 }
                 event
@@ -1995,10 +2049,21 @@ mod tray_macos {
                 unsafe { libc::dup2(f.into_raw_fd(), 2) };
             }
         }
-        maybe_migrate_from_clx();
+        if let Err(e) = start_control_socket() {
+            eprintln!(
+                "otoji-tray: refusing occupied/ambiguous endpoint {}: {e}",
+                super::tray_socket_path().display()
+            );
+            return;
+        }
+        if !super::test_mode() {
+            maybe_migrate_from_clx();
+        }
         // LLM keys for polish/translate: launchd gives the tray no shell env,
         // so read <data>/.env (KEY=value lines) when present.
-        let _ = dotenvy::from_path(otoji::notes::data_dir().join(".env"));
+        if !super::test_mode() {
+            let _ = dotenvy::from_path(otoji::notes::data_dir().join(".env"));
+        }
         graph::reload();
 
         unsafe {
@@ -2066,22 +2131,25 @@ mod tray_macos {
             }
 
             // Global hotkeys: Fn+/ or Alt+CapsLock on/off, optional hold-to-talk.
-            install_hotkeys();
-            // External control: `otoji-tray --send <cmd>` / other apps.
-            start_control_socket();
+            if !super::test_mode() {
+                install_hotkeys();
+            }
+            // The explicit control endpoint was bound before any AppKit setup.
 
             // Caption overlay + tray-owned listen child. Skipped when another
             // `otoji listen` already holds the mic (e.g. one spawned by CLX).
             overlay::init();
             AUTO_LISTEN.store(
-                !std::env::args().any(|a| a == "--no-listen"),
+                !super::test_mode() && !std::env::args().any(|a| a == "--no-listen"),
                 Ordering::Release,
             );
             // Ask for what otoji needs with native UI (system dialogs / an
             // alert that opens the right Settings pane); poll_permissions()
             // starts listening and the hotkey as soon as access is granted.
-            permissions::ensure_mic();
-            permissions::prompt_accessibility();
+            if !super::test_mode() {
+                permissions::ensure_mic();
+                permissions::prompt_accessibility();
+            }
             poll_permissions();
 
             eprintln!(
