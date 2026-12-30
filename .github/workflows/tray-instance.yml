@@ -46,6 +46,7 @@ jobs:
         run: |
           cargo test --lib dual_audio::
           cargo test --lib system_audio::
+          cargo test --bin otoji system_event_tests::
       - name: Compile and link ScreenCaptureKit helper without executing it
         run: bash scripts/build-system-audio.sh "$RUNNER_TEMP/otoji-system-audio"
       - name: Compile and link native tray and child without launching either

@@ -50,7 +50,9 @@ identity, including late finals from a replaced mic reader.
 The extra journal is disabled by default. To keep both sources in one file,
 enable it in Settings or set `"source_journal": true` in `config.json` and
 restart the tray. This option is read once at startup. Disabling it and
-restarting stops appends and leaves any existing file in place.
+restarting stops appends and leaves any existing file in place. The
+system recognizer emits caption events only. It never creates independent
+audio, subtitle or note files, even when the text journal is enabled.
 
 `source-transcripts.jsonl` is an append-only local journal opened with mode 0600
 and no symlink following. Each final record carries `source` (`mic` or `sys`),

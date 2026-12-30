@@ -180,7 +180,8 @@ existing screen capture permission. For an additional, persistent local
 history of **both microphone and system text**, enable the transcript
 journal in Settings and restart the tray. It defaults to off. The file
 `<data dir>/source-transcripts.jsonl` grows until you remove it. Existing
-mic notes are independent. See [dual streams](docs/DUAL-SOURCE-STREAMS.md).
+mic notes are independent. System audio is never saved as a recording.
+See [dual streams](docs/DUAL-SOURCE-STREAMS.md).
 
 ## Wake word (macOS app)
 

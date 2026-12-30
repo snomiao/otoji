@@ -1261,6 +1261,28 @@ async fn drive_plain<P: AsrProvider + 'static>(
         }
     });
 
+    use std::io::Write;
+    // Emit a single JSON event line with flush.
+    fn emit(ev: &otoji::core::AsrEvent) -> std::io::Result<()> {
+        let line = serde_json::to_string(ev).unwrap_or_default();
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        writeln!(out, "{line}")?;
+        out.flush()?;
+        Ok(())
+    }
+
+    // The tray owns optional text retention. System audio must never enter
+    // the mic notes, recording, polish, or speech playback paths.
+    if transcript_source() == Some(otoji::core::AudioSource::System) {
+        while let Some(ev) = event_rx.recv().await {
+            if emit(&ev).is_err() || matches!(ev, otoji::core::AsrEvent::Closed) {
+                break;
+            }
+        }
+        return Ok(());
+    }
+
     let polisher: Option<Arc<dyn Polisher>> = ptt_polish
         .as_deref()
         .and_then(|name| resolve_polisher(name));
@@ -1321,17 +1343,6 @@ async fn drive_plain<P: AsrProvider + 'static>(
             "[otoji] PTT context file: {:?}",
             ptt_context_file.as_ref().unwrap()
         );
-    }
-
-    use std::io::Write;
-    // Emit a single JSON event line with flush.
-    fn emit(ev: &otoji::core::AsrEvent) -> std::io::Result<()> {
-        let line = serde_json::to_string(ev).unwrap_or_default();
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        writeln!(out, "{line}")?;
-        out.flush()?;
-        Ok(())
     }
 
     // Track the stem of the most recent PttFinal so the async polish task
@@ -2521,5 +2532,68 @@ mod npm_tests {
             "{help}"
         );
         assert!(help.contains("gdoc  Realtime Google Docs bridge"), "{help}");
+    }
+}
+
+#[cfg(test)]
+mod system_event_tests {
+    use super::*;
+    use otoji::core::AsrEvent;
+
+    struct SimulatedAudio;
+    #[async_trait::async_trait]
+    impl AsrProvider for SimulatedAudio {
+        fn name(&self) -> &'static str {
+            "synthetic"
+        }
+        async fn run(
+            &self,
+            _: audio::AudioRx,
+            events: otoji::asr::AsrEventTx,
+        ) -> otoji::core::Result<()> {
+            events
+                .send(AsrEvent::Final {
+                    seg_id: 1,
+                    text: "system caption".into(),
+                    words: vec![],
+                    audio: Some(vec![0.5; 1600]),
+                })
+                .await
+                .unwrap();
+            events.send(AsrEvent::Closed).await.unwrap();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn system_finals_reach_the_tray_without_recordings_or_notes() {
+        // Isolate the data directory and source from parallel mic tests.
+        if std::env::var_os("OTOJI_SYSTEM_TEST_CHILD").is_some() {
+            let (_, rx) = audio::channel(1);
+            drive_plain(SimulatedAudio, rx, None, None, None, None, String::new())
+                .await
+                .unwrap();
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("otoji-system-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "system_event_tests::system_finals_reach_the_tray_without_recordings_or_notes",
+                "--nocapture",
+            ])
+            .env("OTOJI_SYSTEM_TEST_CHILD", "1")
+            .env("OTOJI_TRANSCRIPT_SOURCE", "sys")
+            .env("OTOJI_DATA_DIR", &dir)
+            .output()
+            .unwrap();
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains(r#""text":"system caption""#), "{output}");
+        assert!(!output.contains(r#""audio":"#));
+        assert_eq!(files, 0);
     }
 }
