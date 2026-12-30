@@ -37,7 +37,7 @@ vi.mock("../providers/translate/webllm", () => ({
 import { GraphRuntime, type Transport } from "../graph/runtime";
 import type { EdgeFrame } from "../graph/frames";
 import { emptyGraph, type VoiceGraph } from "../graph/model";
-import { browserTranslate } from "../providers/translate/browser-translator";
+import { browserTranslate, disposeBrowserTranslate } from "../providers/translate/browser-translator";
 import { webllmTranslate } from "../providers/translate/webllm";
 
 /** Two-device in-memory mesh: each side's send() delivers to the other's receiver. */
@@ -138,7 +138,11 @@ describe("cross-device translate routing", () => {
 });
 
 describe("translate output language", () => {
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(async () => {
+    await disposeBrowserTranslate();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   // Run only the translator's device and inject a text-only transcript.
   async function route(lang?: string, type: "translate" | "browser-translate-api" = "translate") {
@@ -174,15 +178,25 @@ describe("translate output language", () => {
     expect(frame).toMatchObject({ text: "Hello", lang: "en" });
   });
 
-  it.each([
-    ["Hello", "en"],
-    ["[Japanese] Hello", "ja"],
-  ])("labels browser output %s as %s", async (text, lang) => {
+  function mockBrowser(translate: (text: string) => Promise<string>) {
     vi.spyOn(browserTranslate, "warm").mockResolvedValue(undefined);
-    vi.spyOn(browserTranslate, "isAvailable").mockReturnValue(true);
-    vi.spyOn(browserTranslate, "translate").mockResolvedValue(text);
+    vi.stubGlobal("Translator", {
+      availability: async () => "available",
+      create: async () => ({ translate }),
+    });
+  }
+
+  it("keeps the source language on an internal browser translator failure", async () => {
+    mockBrowser(async () => { throw new Error("translation failed"); });
     const { frame } = await route("en", "browser-translate-api");
-    expect(frame).toMatchObject({ text, lang });
+    expect(frame).toMatchObject({ text: "Hello", lang: "en" });
+    expect(await browserTranslate.translate("Hello", "Japanese", undefined, "en")).toBe("Hello");
+  });
+
+  it.each(["Hello", "[Japanese] Hello"])("labels successful browser output %s with the target language", async (text) => {
+    mockBrowser(async () => text);
+    const { frame } = await route("en", "browser-translate-api");
+    expect(frame).toMatchObject({ text, lang: "ja" });
   });
 
   it("uses the target language code after successful translation", async () => {

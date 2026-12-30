@@ -1666,9 +1666,14 @@ export class GraphRuntime {
             let lang = tr.lang;
             try {
               if (provider.isAvailable()) {
-                text = await provider.translate(tr.text, targetLang, modelId, tr.lang ?? cfgSourceLang, promptTemplate);
-                // The browser provider returns the input verbatim on internal failures.
-                if (provider !== browserTranslate || text !== tr.text) lang = langNameToCode(targetLang) ?? undefined;
+                const sourceLang = tr.lang ?? cfgSourceLang;
+                const translated = provider === browserTranslate
+                  ? await browserTranslate.tryTranslate(tr.text, targetLang, sourceLang)
+                  : await provider.translate(tr.text, targetLang, modelId, sourceLang, promptTemplate);
+                if (translated !== null) {
+                  text = translated;
+                  lang = langNameToCode(targetLang) ?? undefined;
+                }
               }
             } catch (e) {
               this.hooks.onError?.(e instanceof Error ? e : new Error(String(e)));
