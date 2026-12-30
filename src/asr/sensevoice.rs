@@ -19,6 +19,8 @@ use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceM
 use std::sync::mpsc as smpsc;
 
 const SAMPLE_RATE: u32 = 16_000;
+/// Less sound than this is not decoded: one second.
+const MIN_SAMPLES: usize = SAMPLE_RATE as usize;
 
 /// Global handle to the worker's input channel — used by the SIGUSR1/SIGUSR2
 /// signal handler to inject PttStart/PttEnd commands.
@@ -45,7 +47,7 @@ pub struct SenseVoiceConfig {
     pub model_dir: String,
     /// Language hint passed to SenseVoice (`"auto"`, `"zh"`, `"en"`, ...).
     pub language: String,
-    /// Re-decode interval for partial hypotheses, in milliseconds.
+    /// Shortest re-decode interval for partial hypotheses, in milliseconds.
     pub partial_ms: u32,
     /// RMS threshold for the energy VAD (linear, ~0..1).
     pub vad_threshold: f32,
@@ -56,17 +58,21 @@ pub struct SenseVoiceConfig {
 }
 
 pub fn cache_dir() -> std::path::PathBuf {
-    std::env::var_os("OTOJI_CACHE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| {
-                let mut p = std::path::PathBuf::from(h);
-                p.push(".cache");
-                p.push("otoji");
-                p
-            })
-        })
-        .unwrap_or_else(|| std::path::PathBuf::from(".otoji-cache"))
+    cache_dir_with(|key| std::env::var_os(key))
+}
+
+fn cache_dir_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    use std::path::PathBuf;
+
+    if let Some(dir) = var("OTOJI_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = var("HOME");
+    // Native Windows launches commonly lack HOME, unlike Git Bash.
+    #[cfg(windows)]
+    let home = home.or_else(|| var("USERPROFILE"));
+    home.map(|dir| PathBuf::from(dir).join(".cache").join("otoji"))
+        .unwrap_or_else(|| PathBuf::from(".otoji-cache"))
 }
 
 /// Resolve the SenseVoice model directory for a given variant name.
@@ -123,7 +129,8 @@ impl SenseVoiceConfig {
             model_dir: std::env::var("OTOJI_SENSEVOICE_DIR").unwrap_or(default_model_dir),
             language: std::env::var("OTOJI_SENSEVOICE_LANG").unwrap_or_else(|_| "auto".into()),
             // Each partial re-runs SenseVoice on the *entire* utterance buffer,
-            // so cost grows O(n²) with utterance length. 300ms cadence pegged
+            // so at a fixed pace cost grows O(n²) with utterance length (a long
+            // held recording gets fewer, see `LivePace`). 300ms cadence pegged
             // a single thread at >100% CPU for ~10s utterances and pushed the
             // pipeline below realtime on M-series. 1500ms keeps the live UX
             // feeling responsive while running ~5x faster overall. Set to 0
@@ -340,6 +347,51 @@ fn parse_language_tag(raw: &str) -> Option<String> {
     }
 }
 
+/// Says when a held recording is decoded for its next live text.
+///
+/// Every live text decodes the recording from its beginning. At a fixed pace
+/// that work grows with the square of the length, and the final text has to
+/// wait for all of it: after some minutes of speech, or on a slow computer,
+/// for minutes. So live texts may take a third of the time at most. While the
+/// recording is short, they come at the usual pace.
+struct LivePace {
+    /// The usual pace in samples. 0 switches live texts off.
+    step: usize,
+    /// Samples that came since the last live text began.
+    since: usize,
+    /// How long the last live text took, in samples.
+    took: usize,
+}
+
+impl LivePace {
+    fn new(partial_ms: u32) -> Self {
+        Self {
+            step: partial_ms as usize * SAMPLE_RATE as usize / 1000,
+            since: 0,
+            took: 0,
+        }
+    }
+
+    /// A new recording begins.
+    fn begin(&mut self) {
+        self.since = 0;
+        self.took = 0;
+    }
+
+    fn hear(&mut self, samples: usize) {
+        self.since += samples;
+    }
+
+    fn is_due(&self) -> bool {
+        self.step > 0 && self.since >= self.step.max(3 * self.took)
+    }
+
+    fn decoded(&mut self, took: std::time::Duration) {
+        self.since = 0;
+        self.took = (took.as_secs_f64() * SAMPLE_RATE as f64) as usize;
+    }
+}
+
 fn i16_to_f32(samples: &[i16]) -> Vec<f32> {
     samples.iter().map(|&s| s as f32 / 32768.0).collect()
 }
@@ -412,6 +464,55 @@ fn worker_main(
     )));
     let _ = out_tx.send(WorkerEvt::Open);
 
+    let decode = |audio: &[f32]| -> Option<String> {
+        if audio.len() < MIN_SAMPLES {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let stream = recognizer.create_stream();
+        stream.accept_waveform(SAMPLE_RATE as i32, audio);
+        recognizer.decode(&stream);
+        let _ = out_tx.send(WorkerEvt::Decode(started.elapsed().as_millis() as u64));
+        let raw = stream.get_result()?.text;
+        // Language extraction now happens via DECODED_LANG thread-local so
+        // callers can read it without mutable borrow conflicts.
+        DECODED_LANG.with(|slot| {
+            *slot.borrow_mut() = parse_language_tag(&raw);
+        });
+        let text = raw.trim().to_string();
+        let has_content = text.chars().any(|c| {
+            !c.is_ascii_punctuation()
+                && !c.is_ascii_whitespace()
+                && !matches!(c, '。' | '、' | '？' | '！' | '・')
+        });
+        if has_content {
+            Some(text)
+        } else {
+            None
+        }
+    };
+    listen(
+        &cfg,
+        first,
+        ptt_pending,
+        standby_pending,
+        &in_rx,
+        &out_tx,
+        decode,
+    );
+    let _ = out_tx.send(WorkerEvt::Closed);
+}
+
+/// Handles sound and commands until the sound ends. `decode` turns sound into text.
+fn listen(
+    cfg: &SenseVoiceConfig,
+    first: WorkerMsg,
+    ptt_pending: bool,
+    standby_pending: bool,
+    in_rx: &smpsc::Receiver<WorkerMsg>,
+    out_tx: &smpsc::Sender<WorkerEvt>,
+    decode: impl Fn(&[f32]) -> Option<String>,
+) {
     // ── Sliding-window architecture ──
     //
     // Single continuous decode track: decode the full buffer after each batch
@@ -432,7 +533,6 @@ fn worker_main(
     //  30s buf → 1.36s decode (0.7 updates/sec)
 
     let max_samples = (cfg.vad_max_ms as usize) * SAMPLE_RATE as usize / 1000;
-    let min_samples = SAMPLE_RATE as usize; // 1s minimum to decode
 
     let mut buf: Vec<f32> = Vec::new();
     // Language tag from the most recent decode (parked in DECODED_LANG
@@ -471,7 +571,7 @@ fn worker_main(
         eprintln!("[sensevoice] starting in standby (pre-warm: mic warm, ambient VAD suppressed)");
     }
     let mut ptt_buf: Vec<f32> = Vec::new();
-    let mut ptt_samples_since_partial: usize = 0;
+    let mut live_pace = LivePace::new(cfg.partial_ms);
     let mut ptt_last_partial = String::new();
 
     fn normalize_sentence(s: &str) -> String {
@@ -516,6 +616,7 @@ fn worker_main(
     let mut silence_run: usize = 0;
     // Reported speech state (hysteresis: 300 ms of silence ends speech).
     let mut vad_speaking = false;
+    let mut quiet = usize::MAX; // samples since the last loud block
 
     fn rms(samples: &[f32]) -> f32 {
         if samples.is_empty() {
@@ -525,39 +626,12 @@ fn worker_main(
         (sum_sq / samples.len() as f32).sqrt()
     }
 
-    let decode = |audio: &[f32]| -> Option<String> {
-        if audio.len() < min_samples {
-            return None;
-        }
-        let started = std::time::Instant::now();
-        let stream = recognizer.create_stream();
-        stream.accept_waveform(SAMPLE_RATE as i32, audio);
-        recognizer.decode(&stream);
-        let _ = out_tx.send(WorkerEvt::Decode(started.elapsed().as_millis() as u64));
-        let raw = stream.get_result()?.text;
-        // Language extraction now happens via DECODED_LANG thread-local so
-        // callers can read it without mutable borrow conflicts.
-        DECODED_LANG.with(|slot| {
-            *slot.borrow_mut() = parse_language_tag(&raw);
-        });
-        let text = raw.trim().to_string();
-        let has_content = text.chars().any(|c| {
-            !c.is_ascii_punctuation()
-                && !c.is_ascii_whitespace()
-                && !matches!(c, '。' | '、' | '？' | '！' | '・')
-        });
-        if has_content {
-            Some(text)
-        } else {
-            None
-        }
-    };
-
     // (split_sentences removed — replaced by split_into_sentences)
 
-    let mut pending_first = Some(first);
+    // The next message, when it is known already.
+    let mut next = Some(first);
     loop {
-        let msg = match pending_first.take() {
+        let msg = match next.take() {
             Some(m) => m,
             None => match in_rx.recv() {
                 Ok(m) => m,
@@ -568,7 +642,7 @@ fn worker_main(
             WorkerMsg::Eof => {
                 // Final flush: decode everything remaining and emit.
                 // EOF: emit any uncommitted sentences.
-                if buf.len() >= min_samples {
+                if buf.len() >= MIN_SAMPLES {
                     if let Some(text) = decode(&buf) {
                         let sentences = split_into_sentences(&text);
                         for sentence in &sentences {
@@ -646,7 +720,7 @@ fn worker_main(
             WorkerMsg::PttStart => {
                 ptt_active = true;
                 ptt_buf.clear();
-                ptt_samples_since_partial = 0;
+                live_pace.begin();
                 ptt_last_partial.clear();
                 eprintln!("[sensevoice] PTT start");
             }
@@ -691,7 +765,6 @@ fn worker_main(
                     };
                     let _ = out_tx.send(WorkerEvt::PttFinal { text, audio, lang });
                     ptt_buf.clear();
-                    ptt_samples_since_partial = 0;
                     ptt_last_partial.clear();
                 }
             }
@@ -701,21 +774,22 @@ fn worker_main(
                 // Feed PTT buffer if active.
                 if ptt_active {
                     ptt_buf.extend_from_slice(&block);
-                    ptt_samples_since_partial += block.len();
-                    // Periodic PTT partial (every partial_ms).
-                    let ptt_partial_step = (cfg.partial_ms as usize) * SAMPLE_RATE as usize / 1000;
-                    let ptt_min_samples = min_samples;
-                    if ptt_partial_step > 0
-                        && ptt_samples_since_partial >= ptt_partial_step
-                        && ptt_buf.len() >= ptt_min_samples
-                    {
-                        ptt_samples_since_partial = 0;
-                        if let Some(text) = decode(&ptt_buf) {
-                            flush_lang!();
-                            if text != ptt_last_partial {
-                                ptt_last_partial = text.clone();
-                                let _ = out_tx.send(WorkerEvt::PttPartial { text });
-                            }
+                    live_pace.hear(block.len());
+                    next = in_rx.try_recv().ok();
+                }
+                // More is waiting already: this computer does not keep up. Then
+                // only the final text of the held recording is decoded, until
+                // everything that waits has been heard.
+                let behind = next.is_some();
+                if ptt_active && !behind && live_pace.is_due() && ptt_buf.len() >= MIN_SAMPLES {
+                    let started = std::time::Instant::now();
+                    let text = decode(&ptt_buf);
+                    live_pace.decoded(started.elapsed());
+                    if let Some(text) = text {
+                        flush_lang!();
+                        if text != ptt_last_partial {
+                            ptt_last_partial = text.clone();
+                            let _ = out_tx.send(WorkerEvt::PttPartial { text });
                         }
                     }
                 }
@@ -762,6 +836,24 @@ fn worker_main(
                 let block_rms = rms(&block);
                 let active = block_rms >= threshold;
 
+                quiet = if active {
+                    0
+                } else {
+                    quiet.saturating_add(block.len())
+                };
+                let speaking = quiet < SAMPLE_RATE as usize * 3 / 10;
+                if speaking != vad_speaking {
+                    vad_speaking = speaking;
+                    let _ = out_tx.send(WorkerEvt::Vad(speaking));
+                }
+
+                // In standby a held recording has its text from above. A second
+                // decode for the subtitles would only delay it, and save the
+                // same words twice.
+                if standby {
+                    continue;
+                }
+
                 if !speech_active && !active {
                     continue;
                 }
@@ -781,11 +873,6 @@ fn worker_main(
                 } else {
                     silence_run += block.len();
                 }
-                let speaking = silence_run < SAMPLE_RATE as usize * 3 / 10;
-                if speaking != vad_speaking {
-                    vad_speaking = speaking;
-                    let _ = out_tx.send(WorkerEvt::Vad(speaking));
-                }
 
                 // Trim front if buf exceeds max (keep context, discard old).
                 if buf.len() > max_samples {
@@ -802,8 +889,8 @@ fn worker_main(
                 // large buf (buf/6). Prevents O(n²) in burst mode while keeping
                 // ~1s partial updates for realtime mic input.
                 let decode_interval = (buf.len() / 8).max(SAMPLE_RATE as usize * 2);
-                let enough_new = samples_since_decode >= decode_interval;
-                if enough_new && buf.len() >= min_samples {
+                let enough_new = samples_since_decode >= decode_interval && !behind;
+                if enough_new && buf.len() >= MIN_SAMPLES {
                     samples_since_decode = 0;
 
                     if let Some(text) = decode(&buf) {
@@ -910,7 +997,7 @@ fn worker_main(
                 }
 
                 // Force flush on long silence (speaker truly stopped).
-                if silence_run >= silence_samples_needed && buf.len() >= min_samples {
+                if silence_run >= silence_samples_needed && buf.len() >= MIN_SAMPLES && !behind {
                     if let Some(text) = decode(&buf) {
                         let trim_text = text.trim().to_string();
                         let trim_norm = normalize_sentence(&trim_text);
@@ -943,6 +1030,186 @@ fn worker_main(
             }
         }
     }
+}
 
-    let _ = out_tx.send(WorkerEvt::Closed);
+#[cfg(test)]
+mod cache_tests {
+    use super::cache_dir_with;
+    use std::path::PathBuf;
+
+    #[test]
+    fn explicit_cache_then_home_take_precedence() {
+        let dir = cache_dir_with(|key| Some(key.into()));
+        assert_eq!(dir, PathBuf::from("OTOJI_CACHE_DIR"));
+        let dir = cache_dir_with(|key| (key != "OTOJI_CACHE_DIR").then(|| key.into()));
+        assert_eq!(dir, PathBuf::from("HOME/.cache/otoji"));
+    }
+
+    #[test]
+    fn only_windows_uses_profile_when_home_is_missing() {
+        let dir = cache_dir_with(|key| (key == "USERPROFILE").then(|| "profile".into()));
+        #[cfg(windows)]
+        assert_eq!(dir, PathBuf::from("profile/.cache/otoji"));
+        #[cfg(not(windows))]
+        assert_eq!(dir, PathBuf::from(".otoji-cache"));
+        assert_eq!(cache_dir_with(|_| None), PathBuf::from(".otoji-cache"));
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Holds the key for `seconds` on a computer that decodes `speed` times as
+    /// fast as people speak. Returns when the live texts began and how long
+    /// each took, in seconds.
+    fn hold(pace: &mut LivePace, seconds: usize, speed: f64) -> Vec<(f64, f64)> {
+        let mut texts = Vec::new();
+        let mut now = 0.0_f64;
+        pace.begin();
+        for block in 1..=seconds * 50 {
+            let heard = block as f64 / 50.0;
+            now = now.max(heard);
+            pace.hear(SAMPLE_RATE as usize / 50);
+            let behind = now > heard + 0.02;
+            if !behind && pace.is_due() {
+                let took = heard / speed;
+                texts.push((heard, took));
+                now += took;
+                pace.decoded(std::time::Duration::from_secs_f64(took));
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn a_short_recording_has_a_live_text_at_every_step() {
+        let begun: Vec<f64> = hold(&mut LivePace::new(1500), 10, 22.0)
+            .iter()
+            .map(|t| t.0)
+            .collect();
+        assert_eq!(begun, [1.5, 3.0, 4.5, 6.0, 7.5, 9.0]);
+    }
+
+    #[test]
+    fn live_texts_of_a_long_recording_take_a_third_of_the_time_at_most() {
+        for speed in [1.5, 3.2, 8.0, 22.0] {
+            let texts = hold(&mut LivePace::new(1500), 60, speed);
+            let (last, before) = texts.split_last().unwrap();
+            let worked: f64 = before.iter().map(|t| t.1).sum();
+            assert!(
+                worked <= last.0 / 3.0,
+                "{speed}x: worked {worked} s in the first {} s",
+                last.0
+            );
+            assert!(before.len() >= 3, "{speed}x: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_recording_starts_at_the_usual_pace() {
+        let mut pace = LivePace::new(1500);
+        hold(&mut pace, 60, 1.5);
+        assert_eq!(hold(&mut pace, 2, 1.5)[0].0, 1.5);
+    }
+
+    #[test]
+    fn no_live_text_when_they_are_switched_off() {
+        assert!(hold(&mut LivePace::new(0), 60, 22.0).is_empty());
+    }
+
+    /// Sound in blocks of 20 ms.
+    fn sound(seconds: f64, level: i16) -> Vec<WorkerMsg> {
+        let block: Vec<i16> = (0..320)
+            .map(|i| if i % 2 == 0 { level } else { -level })
+            .collect();
+        (0..(seconds * 50.0).round() as usize)
+            .map(|_| WorkerMsg::Pcm(block.clone()))
+            .collect()
+    }
+    /// The loop needs two seconds to learn how loud the room is.
+    fn room() -> Vec<WorkerMsg> {
+        sound(2.1, 3)
+    }
+    fn speech(seconds: f64) -> Vec<WorkerMsg> {
+        sound(seconds, 3000)
+    }
+
+    /// Runs the loop over messages that are all there from the start. Returns
+    /// how long the pieces were that it decoded, in seconds, and its events.
+    fn run(standby: bool, messages: Vec<Vec<WorkerMsg>>) -> (Vec<f64>, Vec<WorkerEvt>) {
+        let (in_tx, in_rx) = smpsc::channel();
+        let (out_tx, out_rx) = smpsc::channel();
+        for message in messages.into_iter().flatten() {
+            in_tx.send(message).unwrap();
+        }
+        in_tx.send(WorkerMsg::Eof).unwrap();
+        let cfg = SenseVoiceConfig {
+            model_dir: String::new(),
+            language: "auto".into(),
+            partial_ms: 1500,
+            vad_threshold: 0.0005,
+            vad_silence_ms: 3000,
+            vad_max_ms: 15_000,
+        };
+        let decoded = RefCell::new(Vec::new());
+        let first = in_rx.recv().unwrap();
+        listen(&cfg, first, false, standby, &in_rx, &out_tx, |audio| {
+            decoded
+                .borrow_mut()
+                .push(audio.len() as f64 / SAMPLE_RATE as f64);
+            Some("Somebody said a sentence.".to_string())
+        });
+        drop(out_tx);
+        (decoded.into_inner(), out_rx.into_iter().collect())
+    }
+
+    #[test]
+    fn a_recording_held_in_standby_is_decoded_only_for_itself() {
+        let hold = vec![
+            room(),
+            vec![WorkerMsg::PttStart],
+            speech(20.0),
+            vec![WorkerMsg::PttEnd],
+            speech(5.0),
+        ];
+        let (decoded, events) = run(true, hold);
+        assert_eq!(decoded, [20.0]);
+        let texts = |e: &&WorkerEvt| {
+            matches!(
+                e,
+                WorkerEvt::Partial { .. } | WorkerEvt::Final { .. } | WorkerEvt::PttFinal { .. }
+            )
+        };
+        let texts: Vec<_> = events.iter().filter(texts).collect();
+        assert!(matches!(texts[..], [WorkerEvt::PttFinal { text, .. }] if !text.is_empty()));
+        // The caller still learns that somebody speaks.
+        assert!(events.iter().any(|e| matches!(e, WorkerEvt::Vad(true))));
+    }
+
+    #[test]
+    fn subtitles_go_on_during_a_hold_but_its_text_comes_first() {
+        let hold = vec![
+            room(),
+            vec![WorkerMsg::PttStart],
+            speech(5.0),
+            vec![WorkerMsg::PttEnd],
+            speech(1.0),
+        ];
+        let (decoded, events) = run(false, hold);
+        assert_eq!(decoded[0], 5.0);
+        assert!(*decoded.last().unwrap() == 6.0, "{decoded:?}");
+        let place = |wanted: fn(&WorkerEvt) -> bool| events.iter().position(wanted).unwrap();
+        assert!(
+            place(|e| matches!(e, WorkerEvt::PttFinal { .. }))
+                < place(|e| matches!(e, WorkerEvt::Final { .. }))
+        );
+    }
+
+    #[test]
+    fn without_a_hold_the_subtitles_keep_their_pace() {
+        let (decoded, _) = run(false, vec![room(), speech(7.0)]);
+        assert_eq!(decoded, [2.0, 4.0, 6.0, 7.0]);
+    }
 }

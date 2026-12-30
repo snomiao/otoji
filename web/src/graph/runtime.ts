@@ -1538,7 +1538,7 @@ export class GraphRuntime {
               // Two-pass (M6.3): audio tagged with a provisional's identity
               // makes this result the final revision that supersedes it.
               ...(seg.segmentId !== undefined && seg.revision !== undefined
-                ? { segmentId: seg.segmentId, revision: seg.revision + 1, replacesRevision: seg.revision, status: "final" as const }
+                ? { sourceId: seg.sourceId, segmentId: seg.segmentId, revision: seg.revision + 1, replacesRevision: seg.revision, status: "final" as const }
                 : {}),
             } as TranscriptMsg;
             this.emit(id, "out", caption);
@@ -1663,21 +1663,26 @@ export class GraphRuntime {
             // Pass through the original text on any failure (no WebGPU, download
             // error, inference error) so downstream sink/recordings keep working.
             let text = tr.text;
+            let lang = tr.lang;
             try {
-              // Feed SenseVoice's detected source language so the provider can skip
-              // its own detection (browser API) / steer the prompt (LLM).
-              if (provider.isAvailable()) text = await provider.translate(tr.text, targetLang, modelId, tr.lang ?? cfgSourceLang, promptTemplate);
+              if (provider.isAvailable()) {
+                const sourceLang = tr.lang ?? cfgSourceLang;
+                const translated = provider === browserTranslate
+                  ? await browserTranslate.tryTranslate(tr.text, targetLang, sourceLang)
+                  : await provider.translate(tr.text, targetLang, modelId, sourceLang, promptTemplate);
+                if (translated !== null) {
+                  text = translated;
+                  lang = langNameToCode(targetLang) ?? undefined;
+                }
+              }
             } catch (e) {
               this.hooks.onError?.(e instanceof Error ? e : new Error(String(e)));
             }
             this.hooks.onRecognized?.(id, text);
-            // The text is now in the target language, so `lang` becomes the target
-            // code — keeps the sink badge accurate AND lets a chained translate node
-            // use the correct source. Carry CTC timing through for the cue's SRT.
             this.emit(id, "out", {
               text,
               audio: tr.audio,
-              lang: langNameToCode(targetLang) ?? undefined,
+              lang,
               emotion: tr.emotion, // emotion/event describe the source audio — unchanged
               event: tr.event,
               tStartMs: tr.tStartMs,
@@ -1916,8 +1921,13 @@ export class GraphRuntime {
       const sinkId = this.graph.nodes[id]?.config?.sinkId as string | undefined;
       let ctx: AudioContext | null = null;
       let chain: Promise<void> = Promise.resolve();
+      let cancelPlayback: (() => void) | undefined;
+      // The graph can be draining other nodes, or already restarted with a new speaker.
+      let stopped = false;
+      const cancelled = () => stopped || !this.running;
       return {
         input: (_port, msg) => {
+          if (cancelled()) return;
           const m = msg as Partial<TranscriptMsg> & Partial<SegmentMsg>;
           const audio: SegmentMsg | null = m.audio
             ? m.audio
@@ -1926,6 +1936,7 @@ export class GraphRuntime {
               : null;
           if (!audio || !audio.samples.length) return;
           chain = chain.then(async () => {
+            if (cancelled()) return;
             try {
               if (!ctx) {
                 const AudioCtor: typeof AudioContext = (window as any).AudioContext || (window as any).webkitAudioContext;
@@ -1934,9 +1945,11 @@ export class GraphRuntime {
                 // not in all browsers/headless, so guard it.
                 if (sinkId && typeof (ctx as any).setSinkId === "function") {
                   await (ctx as any).setSinkId(sinkId).catch(() => {});
+                  if (cancelled()) return;
                 }
               }
               if (ctx.state === "suspended") await ctx.resume().catch(() => {}); // autoplay policy
+              if (cancelled()) return;
               const buf = ctx.createBuffer(1, audio.samples.length, audio.sampleRate);
               buf.copyToChannel(audio.samples as Float32Array<ArrayBuffer>, 0);
               const source = ctx.createBufferSource();
@@ -1946,13 +1959,23 @@ export class GraphRuntime {
               await new Promise<void>((resolve) => {
                 source.onended = () => resolve();
                 source.start();
+                cancelPlayback = () => {
+                  source.onended = null;
+                  try { source.stop(); } catch { /* already ended */ }
+                  // Closing the context need not deliver an ended event.
+                  resolve();
+                };
               });
+              cancelPlayback = undefined;
             } catch (e) {
               this.hooks.onError?.(e instanceof Error ? e : new Error(String(e)));
             }
           });
         },
         stop: async () => {
+          if (stopped) return;
+          stopped = true;
+          cancelPlayback?.();
           await ctx?.close().catch(() => {});
         },
       };

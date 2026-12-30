@@ -39,24 +39,31 @@ export interface MicVadHandle {
   stop: () => Promise<void>;
 }
 
-function downsample(buffer: Float32Array, srcRate: number): Float32Array {
-  if (srcRate === MIC_VAD_SR) return buffer;
-  const ratio = srcRate / MIC_VAD_SR;
-  const out = new Float32Array(Math.round(buffer.length / ratio));
-  let oi = 0;
-  let bi = 0;
-  while (oi < out.length) {
-    const next = Math.round((oi + 1) * ratio);
-    let acc = 0;
-    let cnt = 0;
-    for (let i = bi; i < next && i < buffer.length; i++) {
-      acc += buffer[i];
-      cnt++;
+/** Keep the sample clock and unfinished average across callbacks for one stream. */
+export function createMicDownsampler(srcRate: number) {
+  if (srcRate === MIC_VAD_SR) return (buffer: Float32Array) => buffer;
+
+  // Each input sample advances MIC_VAD_SR ticks. Bias by just under half a
+  // sample so window k ends at Math.round(k * srcRate / MIC_VAD_SR), ties up.
+  let phase = MIC_VAD_SR / 2 - 1;
+  let sum = 0;
+  let count = 0;
+  return (buffer: Float32Array) => {
+    const out = new Float32Array(Math.floor((phase + buffer.length * MIC_VAD_SR) / srcRate));
+    let written = 0;
+    for (let i = 0; i < buffer.length; i++) {
+      sum += buffer[i];
+      count++;
+      phase += MIC_VAD_SR;
+      while (phase >= srcRate) {
+        phase -= srcRate;
+        out[written++] = count ? sum / count : 0;
+        sum = 0;
+        count = 0;
+      }
     }
-    out[oi++] = cnt ? acc / cnt : 0;
-    bi = next;
-  }
-  return out;
+    return out;
+  };
 }
 
 /**
@@ -183,7 +190,7 @@ export async function startMicRaw(opts: MicRawOptions): Promise<MicVadHandle> {
   });
   const AudioCtor: typeof AudioContext = (window as any).AudioContext || (window as any).webkitAudioContext;
   const audioCtx = new AudioCtor({ sampleRate: MIC_VAD_SR });
-  const srcRate = audioCtx.sampleRate;
+  const downsample = createMicDownsampler(audioCtx.sampleRate);
   const source = audioCtx.createMediaStreamSource(stream);
   const FRAME = Math.round((MIC_VAD_SR * Math.max(20, opts.frameMs ?? 250)) / 1000);
   let carry: Float32Array = new Float32Array(0);
@@ -196,7 +203,7 @@ export async function startMicRaw(opts: MicRawOptions): Promise<MicVadHandle> {
   let levelCount = 0;
   let lastLevelAt = 0;
   const ingest = (input: Float32Array) => {
-    const ds = downsample(input, srcRate);
+    const ds = downsample(input);
     for (let i = 0; i < ds.length; i++) levelSum += ds[i] * ds[i];
     levelCount += ds.length;
     const now = performance.now();
@@ -271,7 +278,7 @@ export async function startMicVad(opts: MicVadOptions): Promise<MicVadHandle> {
 export function vadFromStream(stream: MediaStream, opts: MicVadOptions): MicVadHandle {
   const AudioCtor: typeof AudioContext = (window as any).AudioContext || (window as any).webkitAudioContext;
   const audioCtx = new AudioCtor({ sampleRate: MIC_VAD_SR });
-  const srcRate = audioCtx.sampleRate;
+  const downsample = createMicDownsampler(audioCtx.sampleRate);
   const source = audioCtx.createMediaStreamSource(stream);
   const proc = audioCtx.createScriptProcessor(4096, 1, 1);
 
@@ -295,7 +302,7 @@ export function vadFromStream(stream: MediaStream, opts: MicVadOptions): MicVadH
   };
 
   proc.onaudioprocess = (e) => {
-    const ds = downsample(new Float32Array(e.inputBuffer.getChannelData(0)), srcRate);
+    const ds = downsample(new Float32Array(e.inputBuffer.getChannelData(0)));
     for (let i = 0; i < ds.length; i++) carry.push(ds[i]);
 
     while (carry.length >= VAD_WIN) {

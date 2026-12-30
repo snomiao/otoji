@@ -15,7 +15,7 @@ const tpl: GraphTemplate = {
 describe("graph share URL", () => {
   it("roundtrips a template through the #g= hash", () => {
     const url = graphShareUrl(tpl, "https://otoji.org");
-    expect(url.startsWith(`https://otoji.org/?local${SHARE_HASH_PREFIX}`)).toBe(true);
+    expect(url.startsWith(`https://otoji.org/graph/?local${SHARE_HASH_PREFIX}`)).toBe(true);
     const hash = url.slice(url.indexOf("#"));
     const back = readSharedGraph(hash);
     expect(back).not.toBeNull();
