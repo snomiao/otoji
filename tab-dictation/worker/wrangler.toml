@@ -1,0 +1,22 @@
+name = "otoji-dictation-polish"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+ALLOWED_ORIGINS = "https://otoji.org"
+
+[secrets]
+required = ["POLISH_TOKEN"]
+
+[ai]
+binding = "AI"
+
+[[ratelimits]]
+name = "POLISH_LIMIT"
+# Use a namespace unique within your Cloudflare account.
+namespace_id = "428561"
+simple = { limit = 30, period = 60 }

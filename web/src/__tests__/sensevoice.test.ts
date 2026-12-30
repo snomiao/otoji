@@ -73,6 +73,38 @@ describe("LFR + CMVN", () => {
 });
 
 describe("CTC greedy + detokenize", () => {
+  const symbols = ["<blk>", "<|zh|>", "<|NEUTRAL|>", "<|Speech|>", "<|woitn|>", "字", "▁word", "<|tag|>", "▁"];
+  function decode(content: [number, number][], offset = 0) {
+    const sequence: [number, number][] = [[1, 0.01], [2, 0.01], [3, 0.01], [4, 0.01], ...content];
+    const logits = new Float32Array(sequence.length * symbols.length).fill(offset - 20);
+    sequence.forEach(([token, margin], frame) => {
+      const start = frame * symbols.length;
+      logits[start + token] = offset + margin;
+      // Place the runner-up both before and after winning token IDs.
+      logits[start + (token === 6 ? 8 : token === 0 ? 1 : 0)] = offset;
+    });
+    return ctcGreedy(logits, sequence.length, symbols.length, 0, symbols);
+  }
+
+  it("scores emitted words only, ignoring metadata, extra tags, whitespace, blanks and repeats", () => {
+    const content: [number, number][] = [[5, 6], [5, 0.01], [0, 0.01], [7, 0.01], [8, 0.01], [6, 2]];
+    for (const offset of [0, -30, 100]) {
+      const result = decode(content, offset);
+      expect(result.frames).toEqual([0, 1, 2, 3, 4, 7, 8, 9]);
+      expect(result.confidence).toBeCloseTo(Math.tanh(1));
+    }
+    expect(decode([[6, 0]]).confidence).toBe(0);
+    expect(decode([[5, 100]]).confidence).toBe(1);
+  });
+
+  it("uses the lower tail for longer utterances and omits confidence without finite word evidence", () => {
+    const words: [number, number][] = Array.from({length:11}, (_, i) => [5 + (i % 2), i + 1]);
+    expect(decode(words.reverse()).confidence).toBeCloseTo(Math.tanh(1));
+    expect(decode([]).confidence).toBeUndefined();
+    expect(decode([[7, 3], [0, 4], [8, 5]]).confidence).toBeUndefined();
+    expect(decode([[5, Infinity]]).confidence).toBeUndefined();
+  });
+
   it("collapses repeats, drops blank, skips 4 specials", () => {
     const vocab = 5;
     // frames argmax: 0(blank) 1 1 2 0 3 4 4 -> collapse/blank -> [1,2,3,4]

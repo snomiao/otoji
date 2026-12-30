@@ -1,0 +1,9 @@
+# Semantic endpoints
+
+Enable **唤醒规则 → 配置 → 语义断句**. The browser fetches the [Pipecat Smart Turn v3.2 CPU artifact](https://huggingface.co/pipecat-ai/smart-turn-v3/tree/f766f81d3cfdf7737ac64aad813d91bbfd56bf93) only when enabled. The model is distributed separately under BSD-2-Clause. The worker checks the 8,679,182 byte model against SHA-256 `2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f` on download and cache reads. No speech leaves the browser for this classifier.
+
+Following the [reference preprocessing](https://github.com/pipecat-ai/smart-turn), take the last eight seconds at 16 kHz and left-pad short utterances with zeroes before normalization. The full padded window is the input to the feature extractor. Use a periodic Hann window, 400-point FFT, 160-sample hop and 80 Slaney mel bands. Run one 80 × 800 input per pause in a dedicated WASM worker.
+
+Only browser and native recognition without speaker verification use the gate. After 40 ms of silence the active utterance may request one prediction. The existing endpoint can wait up to 160 ms for an answer. A probability below 0.5 can extend the original endpoint by up to 600 ms total. Resumed speech invalidates the prediction. Explicit release, stopping and the 12-second limit win. Worker failure or a stalled prediction (1.5 seconds) disables the gate until it is toggled again. Ordinary VAD remains active throughout.
+
+Run `node --test tests/smart-turn.test.mjs tests/browser-engine.test.mjs`. With a built site and Chrome, run `node tests/smart-turn-browser.mjs` for a corrupt download or set TURN_MODEL to the local pinned ONNX file for real inference. On one public Chinese FLEURS clip in Chrome the first half scored 0.074 and the entire clip 0.982. This checks the processing path on one example. It does not estimate multilingual accuracy.

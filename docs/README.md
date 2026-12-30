@@ -29,3 +29,4 @@ Cloudflare Durable Object 経由で同期される。現状の全体像とマイ
 - [11 — パイプライン言語 (pipeline.otoji)](./11-pipeline-language.md)
 - [ASR ベンチ (2026-05-14)](./2026-05-14-asr-bench.md)
 - [Polish ベンチ (2026-05-14)](./2026-05-14-polish-bench.md)
+- [Local audio graph validation plan](./local-audio-validation.md)

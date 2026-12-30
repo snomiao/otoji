@@ -839,10 +839,10 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
     sig.connect();
     setJoined(true);
     // Reflect the room in the address bar so it's a shareable join URL.
-    if (isRoomCode(room.trim())) history.replaceState(null, "", `/${room.trim()}`);
+    if (isRoomCode(room.trim())) history.replaceState(null, "", `/graph/${room.trim()}`);
   }
 
-  // Auto-join when arriving via a shareable room link (otoji.org/<code>): the
+  // Auto-join when arriving via a shareable room link (otoji.org/graph/<code>): the
   // room/name/role fields are already populated with sensible defaults, so drop
   // straight into the editor instead of showing the gate a second time. The ref
   // guards against React StrictMode's double effect-invocation opening two
@@ -2567,7 +2567,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       onItemClick: (it) => {
         const api = rguiApiRef.current;
         switch (it.id) {
-          case "room": window.location.href = "/"; break;
+          case "room": window.location.href = "/graph/"; break;
           case "share": tbActionsRef.current.share(); break;
           case "view-graph": setView("graph"); break;
           case "view-network": setView("network"); break;
