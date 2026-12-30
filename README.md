@@ -168,6 +168,15 @@ If the send fails, the tray isn't running: start it with
 starts listening according to the pipeline, so send `on` or `ptt-start` after a
 launch rather than `toggle`, which could turn it straight back off.
 
+## Focused dictation (experimental, macOS)
+
+Enable PTT insertion in Settings or set `"ptt_cursor": true` in
+`<data dir>/config.json` to let explicit push-to-talk type the final text
+into a supported editor. This requires Accessibility access and is off by
+default. Both the hotkey and an external `ptt-start` can trigger insertion.
+Wake words and continuous transcription cannot. See the
+[editor checks and limitations](docs/DICTATION-COMMITS.md).
+
 ## Wake word (macOS app)
 
 Off by default. With `"wake_word": true` in `<data dir>/config.json`, hearing the

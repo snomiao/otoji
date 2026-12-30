@@ -7,6 +7,11 @@ on:
       - "src/bin/tray.rs"
       - "src/bin/tray/**"
       - "src/main.rs"
+      - "src/core.rs"
+      - "src/dictation.rs"
+      - "src/asr/sensevoice.rs"
+      - "tests/ptt_protocol.rs"
+      - "test/tray-acceptance.json"
       - "src/notes.rs"
       - ".github/workflows/tray-instance.yml"
 
@@ -25,5 +30,13 @@ jobs:
         run: |
           cargo test --lib tray_ctl::tests::cold_short_hold_reports_loss_and_cancels_delayed_start
           cargo test --lib tray_ctl::tests::delivered_start_releases_normally
-      - name: Compile native tray and child without launching either
-        run: cargo check --bin otoji-tray --bin otoji
+      - name: Neutral target sink and correlated PTT tests only
+        run: |
+          cargo test --lib dictation::
+          cargo test --lib correlated_control_tests
+          cargo test --test ptt_protocol
+          cargo test --lib source_tag_tests
+      - name: Compile and link native tray and child without launching either
+        run: |
+          cargo check --bin otoji-tray --bin otoji
+          cargo build --bin otoji-tray --bin otoji

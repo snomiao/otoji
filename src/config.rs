@@ -43,6 +43,10 @@ pub struct OtojiConfig {
     #[serde(default = "default_ptt_hotkey")]
     pub ptt_hotkey: String,
 
+    /// Allow explicit push-to-talk to insert text at the focused Mac editor.
+    #[serde(default)]
+    pub ptt_cursor: bool,
+
     /// Wake word (otoji-tray): while otoji is on, hearing the keyword starts a
     /// push-to-talk segment that ends after ~1.2 s of silence (8 s cap).
     /// Off by default. Uses the tray's own mic stream — no second mic open.
@@ -251,6 +255,7 @@ impl Default for OtojiConfig {
             ptt_polish_provider: default_ptt_polish_provider(),
             ptt_polish_model: String::new(),
             ptt_hotkey: default_ptt_hotkey(),
+            ptt_cursor: false,
             wake_word: false,
             wake_keyword: String::new(),
             wake_threshold: default_wake_threshold(),
@@ -324,6 +329,15 @@ pub fn load() -> OtojiConfig {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn ptt_cursor_requires_opt_in() {
+        assert!(!OtojiConfig::default().ptt_cursor);
+        let old: OtojiConfig = serde_json::from_str("{}").unwrap();
+        assert!(!old.ptt_cursor);
+        let enabled: OtojiConfig = serde_json::from_str(r#"{"ptt_cursor":true}"#).unwrap();
+        assert!(enabled.ptt_cursor);
+    }
 
     #[test]
     fn upgrades_old_polish_chain_default() {

@@ -14,6 +14,7 @@ fn serialize_ptt_events_as_json_lines() {
             text: "hello".into(),
         },
         AsrEvent::PttFinal {
+            segment_id: None,
             text: "hello world".into(),
             audio: None,
             lang: None,
