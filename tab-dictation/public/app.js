@@ -70,7 +70,8 @@
       .replace(/([，。！？、；：]) +(?=\p{Script=Han})/gu, '$1')
 
     if (/[吗嗎]$/u.test(out)) return out + '？'
-    if (/[\p{L}\p{N}\p{M}]$/u.test(out)) {
+    // Some engines start a trailing match inside a supplementary Han character.
+    if (/[\p{L}\p{N}\p{M}]/u.test(Array.from(out).at(-1) ?? '')) {
       const last = out.split(/[。！？!?]|\.(?=\s)/u).at(-1)
       if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(last)) out += '。'
       else if (/\p{Script=Latin}/u.test(last)) out += '.'
