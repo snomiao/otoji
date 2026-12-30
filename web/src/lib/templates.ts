@@ -407,7 +407,7 @@ Available common node types: mic-vad, mic-raw, file-audio, file-image, file-text
     category: "voice",
     featured: true,
     name: "Interpreter booth (2 devices)",
-    desc: "Each speaker hears the other in their own language: mic → streaming ASR → translate → speech, both directions. Assign each lane's Mic and TTS to opposite devices.",
+    desc: "Zipformer streams A's English. SenseVoice transcribes B's Japanese after each pause. Assign each lane's mic and TTS to opposite devices for two-way translation.",
     builtin: true,
     nodes: [
       // Lane A: speaker A (en) → heard by B in Japanese
@@ -417,8 +417,8 @@ Available common node types: mic-vad, mic-raw, file-audio, file-image, file-text
       { key: "ttsA", type: "tts", dx: COL * 3, dy: 0 },
       { key: "sinkA", type: "sink", dx: COL * 3, dy: ROW },
       // Lane B: speaker B (ja) → heard by A in English
-      { key: "micB", type: "mic-raw", dx: 0, dy: ROW * 2.5, config: { frameMs: 100, title: "Speaker B mic" } },
-      { key: "asrB", type: "stream-asr", dx: COL, dy: ROW * 2.5 },
+      { key: "micB", type: "mic-vad", dx: 0, dy: ROW * 2.5, config: { title: "Speaker B mic" } },
+      { key: "asrB", type: "stt", dx: COL, dy: ROW * 2.5, config: { model: "sensevoice-small-int8" } },
       { key: "trB", type: "browser-translate-api", dx: COL * 2, dy: ROW * 2.5, config: { lang: "en", sourceLang: "ja" } },
       { key: "ttsB", type: "tts", dx: COL * 3, dy: ROW * 2.5 },
       { key: "sinkB", type: "sink", dx: COL * 3, dy: ROW * 3.5 },
