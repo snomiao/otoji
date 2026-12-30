@@ -76,21 +76,27 @@ export class BrowserTranslateProvider implements TranslateProvider {
   }
 
   async translate(text: string, targetLang: string, _modelId?: string, sourceLang?: string, _promptTemplate?: string): Promise<string> {
+    return (await this.tryTranslate(text, targetLang, sourceLang)) ?? text;
+  }
+
+  // A successful translation can be identical to the input (e.g. names).
+  // Return null only for passthrough so callers can preserve source metadata.
+  async tryTranslate(text: string, targetLang: string, sourceLang?: string): Promise<string | null> {
     const src0 = text.trim();
     if (!src0) return "";
     const tgt = langNameToCode(targetLang);
-    if (!tgt || !hasTranslator()) return text; // passthrough
+    if (!tgt || !hasTranslator()) return null;
     // Prefer the caller's detected source (e.g. SenseVoice LID); else detect.
     const src = sourceLang || (await detectSource(src0));
-    if (!src || src === "und") return text; // unknown source -> passthrough
+    if (!src || src === "und") return null;
     if (src === tgt) return text; // already in target
     try {
       const av = await (self as any).Translator.availability({ sourceLanguage: src, targetLanguage: tgt });
-      if (av === "unavailable") return text;
+      if (av === "unavailable") return null;
       const t = await getTranslator(src, tgt);
-      return ((await t.translate(src0)) ?? "").trim() || text;
+      return ((await t.translate(src0)) ?? "").trim() || null;
     } catch {
-      return text; // passthrough on any failure
+      return null;
     }
   }
 }
