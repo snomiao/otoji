@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录自部署服务 · OTOJI.org</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}
+main{max-width:22rem;margin:12vh auto;padding:1.5rem}
+form,label{display:grid;gap:.6rem}form{gap:1rem}
+input,button{padding:.7rem;border:1px solid #8887;border-radius:.65rem;font:inherit}
+button{background:#18604a;color:white;cursor:pointer}small{opacity:.8}
+</style>
+<main data-no-dictation data-no-reading>
+<strong>OTOJI.org · 自部署</strong>
+<h1>登录听写服务</h1>
+<p id="host"></p>
+<form method="post">
+<label>用户名<input id="name" autocomplete="username" maxlength="64" required></label>
+<label>密码<input type="password" id="password" autocomplete="current-password" maxlength="1024" required></label>
+<button>登录</button></form>
+<p role="status" id="status"></p><small>仅使用本机服务账号。登录不会开启麦克风。</small>
+</main><script src="./gate.js"></script></html>

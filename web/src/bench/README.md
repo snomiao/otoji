@@ -1,8 +1,11 @@
 # Streaming Zipformer browser benchmark
 
-This feasibility harness measures one streaming encoder chunk plus one dummy
-decoder/joiner pass per iteration. It excludes the first three iterations and
-reports mean, p50, p95, and real-time factor against a 320 ms chunk cadence.
+Each iteration measures one streaming encoder chunk, one dummy decoder pass,
+and one joiner call per encoder output frame. The harness excludes the first
+three iterations from mean, p50, p95, and real-time factor at a 320 ms cadence.
+It checks all outputs, including encoder state and every joiner frame, after
+timing each chunk. NaN or infinity aborts the run without reporting timings,
+even during warmup.
 
 Run it in Chrome:
 
@@ -21,7 +24,11 @@ WebGPU can be sampled with `backend: "webgpu"`. A custom mirror or model
 directory can be supplied as `baseUrl`; it must contain the chunk-16-left-128
 int8 encoder, decoder, and joiner filenames used by the upstream repository.
 
-The default filenames were checked against the Hugging Face repository listing.
+The default June 2023 export has produced all-NaN encoder output on ORT Web
+1.27 WASM, as documented in the [production provider](../providers/stt/zipformer.ts).
+Production uses the February 2023 20M export with different filenames and an
+FP32 decoder. Changing `baseUrl` alone cannot switch between those exports.
+
 Files are fetched through the browser Cache API. The first-load measurement
 therefore includes download/session creation on a cold cache and session
 creation on a warm cache.

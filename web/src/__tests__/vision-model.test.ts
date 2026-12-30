@@ -76,6 +76,23 @@ describe("builtin templates", () => {
     }
   });
 
+  it("uses streaming English and segmented Japanese recognition in the interpreter booth", () => {
+    const booth = BUILTIN_TEMPLATES.find((t) => t.id === "interpreter-booth")!;
+    const nodes = new Map(booth.nodes.map((n) => [n.key, n]));
+    expect(nodes.get("micA")?.type).toBe("mic-raw");
+    expect(nodes.get("asrA")?.type).toBe("stream-asr");
+    expect(nodes.get("trA")?.config).toMatchObject({ sourceLang: "en", lang: "ja" });
+    expect(nodes.get("micB")?.type).toBe("mic-vad");
+    expect(nodes.get("micB")?.config).not.toHaveProperty("frameMs");
+    expect(nodes.get("asrB")).toMatchObject({ type: "stt", config: { model: "sensevoice-small-int8" } });
+    expect(nodes.get("trB")?.config).toMatchObject({ sourceLang: "ja", lang: "en" });
+    for (const lane of ["A", "B"]) {
+      for (const [from, to] of [["mic", "asr"], ["asr", "tr"], ["tr", "tts"], ["asr", "sink"], ["tr", "sink"]]) {
+        expect(booth.edges).toContainEqual({ from: from + lane, fromHandle: "out", to: to + lane, toHandle: "in" });
+      }
+    }
+  });
+
   it("includes a screen OCR diff TTS workflow", () => {
     const t = BUILTIN_TEMPLATES.find((x) => x.id === "screen-ocr-diff-tts");
     expect(t?.nodes.map((n) => n.type)).toEqual(["screen-share", "paddle-ocr", "stt", "text-normalize", "text-diff", "text-filter", "text-aggregate", "llm-agent", "tts"]);

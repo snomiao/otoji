@@ -1,0 +1,32 @@
+# The npm package's `otoji` command: a small binary in front of the full one.
+# See src/main.rs. It has no dependencies, so that it builds as a static musl
+# binary on Linux and links the C runtime in on Windows (.cargo/config.toml),
+# and starts wherever node does.
+#
+# Not published, and not part of the otoji crate: `cargo install otoji`
+# installs the full binary as `otoji`, as before. Build it from this directory
+# (`cd front && cargo build --release`), so that .cargo/config.toml applies.
+
+[package]
+name = "otoji-front"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The npm otoji command: hands otoji node / otoji gdoc to the JavaScript and starts the full otoji binary for the rest."
+
+[[bin]]
+name = "otoji"
+path = "src/main.rs"
+
+[dependencies]
+
+# Its own workspace: the repository's Cargo.toml is the otoji crate's.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

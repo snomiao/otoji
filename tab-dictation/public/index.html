@@ -1,0 +1,798 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f1">
+  <title>OTOJI · 随页听写</title>
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./install.js"></script>
+  <script defer src="./locations.js"></script>
+  <script defer src="./latency.js"></script>
+  <script defer src="./polish.js"></script>
+  <link rel="stylesheet" href="./reading.css">
+  <script defer src="./reading.js"></script>
+  <link rel="stylesheet" href="./screen.css">
+  <script defer src="./identity.js"></script>
+  <script defer src="./screen.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body data-mode="off">
+  <header>
+    <h1 class="brand"><img src="./icon-512.png" width="36" height="36" alt="">OTOJI.org</h1>
+    <button type="button" id="brand-line" hidden data-no-dictation data-no-reading><span></span></button>
+    <span class="local">
+      <span class="signal-path" aria-label="听写路径">
+        浏览器麦克风 → <span id="asr-location">本机</span>识别 · <span id="model">连接中</span>
+        → <span id="polish-path">未开启润稿</span>
+        <br><span id="speaker-path" hidden></span> → <span id="write-path">其他标签页的输入框</span>
+      </span>
+      <button type="button" id="install-app" hidden>安装应用</button>
+    </span>
+  </header>
+  <dialog id="install-help" aria-labelledby="install-title" data-no-dictation>
+    <h2 id="install-title">安装 OTOJI</h2>
+    <p>在 Chrome 或 Edge 的浏览器菜单中，选择“安装应用”或“将网页安装为应用”。</p>
+    <p>在 iPhone 或 iPad 上，用 Safari 打开此页，轻点“分享”，再选择“添加到主屏幕”。</p>
+    <p>联网打开一次，看到「可离线」后可离线打开页面。离线听写需先在语音识别配置里下载浏览器模型。跨网页输入需要浏览器支持用户脚本，安装应用不会自动安装脚本。</p>
+    <form method="dialog"><button type="submit" autofocus>知道了</button></form>
+  </dialog>
+  <dialog id="provider-dialog" aria-labelledby="provider-title" data-no-dictation data-no-reading>
+    <h2 id="provider-title">自定义 API</h2>
+    <p id="provider-warning"></p>
+    <label>完整 HTTPS 地址<input type="url" autocomplete="off" id="provider-url" spellcheck="false"></label>
+    <label>模型名称<input type="text" autocomplete="off" id="provider-model" spellcheck="false" maxlength="128"></label>
+    <label>API 密钥<input type="password" id="provider-key" autocomplete="new-password" maxlength="2048"></label>
+    <p>浏览器直连你配置的 API，数据不经 otoji.org 转发。费用由所选 API 服务商按你的账户计收。请只使用可信服务。密钥仅留在本次页面内存中，关麦时清除。浏览器需要接口允许跨域请求。</p>
+    <label class="switch"><input type="checkbox" id="provider-consent" autocomplete="off">我同意将上述数据发送给此服务</label>
+    <p id="provider-error" role="alert"></p>
+    <div><button type="button" id="provider-cancel">取消</button><button type="button" id="provider-apply">确认使用</button></div>
+  </dialog>
+  <dialog id="speaker-dialog" aria-labelledby="speaker-title" aria-describedby="speaker-info" data-no-dictation data-no-reading>
+    <h2 id="speaker-title">录制声纹 · CAM++</h2>
+    <p id="speaker-info">请戴好耳机，在安静的环境下录音。先保持安静 1 秒，看到提示后单独朗读 6 秒。</p>
+    <blockquote>今天我在这里测试语音听写。我会用平时说话的音量和语速，清楚地读完这段话。</blockquote>
+    <progress id="speaker-progress" max="300" value="0" aria-label="声纹录音进度"></progress>
+    <p id="speaker-step" role="status"></p>
+    <small id="speaker-privacy"></small>
+    <div><button type="button" id="speaker-cancel">取消</button><button type="button" id="speaker-start">开始录音</button></div>
+  </dialog>
+  <dialog id="sleep-dialog" aria-labelledby="sleep-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="sleep-title">唤醒规则</h2>
+      <button type="button" id="sleep-close" autofocus>关闭</button>
+    </div>
+    <div class="line sleep-summary">
+      <span id="sleep-state" role="status"></span>
+      <span id="routing-current" role="status"></span>
+      <button type="button" id="sleep-wake">立即唤醒</button>
+    </div>
+    <fieldset id="routing-settings">
+      <legend>语音路由</legend>
+      <label>接收方式 <select id="routing-mode">
+        <option value="all">全部接收</option>
+        <option value="exclude">排除其他助手</option>
+        <option value="prefix">仅指定前缀</option>
+        <option value="session">前缀唤醒会话</option>
+        <option value="ptt">按住说话</option>
+      </select></label>
+      <span id="routing-duration" hidden>会话 <input id="routing-seconds" type="number" min="1" max="3600" value="30"> 秒</span>
+      <label id="routing-key-label" hidden>按键 <select id="routing-key"><option>F8</option><option>F9</option><option value="Space">空格</option><option value="KeyV">V</option></select></label>
+      <p id="routing-hint" class="hint"></p>
+      <div id="routing-extras" hidden>
+        <label><input type="checkbox" id="routing-notes">忽略的内容仍记入笔记</label>
+        <label><input type="checkbox" id="routing-phonetic">中文同音匹配</label>
+      </div>
+      <details id="routing-catalog">
+        <summary id="routing-count">前缀规则</summary>
+        <input id="routing-search" type="search" placeholder="搜索 Siri、Alexa、小爱同学…" aria-label="搜索前缀">
+        <button id="routing-add" type="button">添加</button>
+        <button id="routing-default" type="button">恢复预设</button>
+        <div id="routing-rows"></div>
+        <small>优先匹配最长前缀。忽略设 0 秒只跳过当句，隐私暂停设 0 秒需手动或用本地口令恢复。预设包括常见称呼，可自行修改。</small>
+      </details>
+      <p class="hint">只控制 Otoji。普通忽略仍会识别，录音按原设置保存。隐私暂停从识别出口令后开始，停止向识别服务提交新音频和本地存档；仅用已有浏览器 SenseVoice 听恢复口令。其他应用仍可听到麦克风。</p>
+      <button id="routing-pause" type="button">隐私暂停</button>
+      <span id="routing-message" role="status"></span>
+    </fieldset>
+    <p class="hint" id="sleep-policy"></p>
+    <fieldset id="sleep-timers">
+      <legend>连续静音时长</legend>
+      <div class="sleep-options">
+        <label><span id="sleep-light-label">浅眠</span><input id="sleep-light" type="number" min="3" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+        <label id="sleep-deep-row">深眠<input id="sleep-deep" type="number" min="0" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+        <label id="sleep-off-row">关麦<input id="sleep-off" type="number" min="0" max="86400" step="1" inputmode="numeric" autocomplete="off">秒</label>
+      </div>
+      <p class="hint" id="sleep-timer-hint">从最后一次说话起算。深眠和关麦填 0 可停用，关麦后需手动开麦。</p>
+    </fieldset>
+    <fieldset id="sleep-detector">
+      <legend>语音活动检测 · VAD</legend>
+      <div class="sleep-options">
+        <label class="sleep-detector-row">检测模型<select id="sleep-vad" autocomplete="off" aria-describedby="sleep-vad-info">
+          <option value="auto">自动 · 优先 Silero</option>
+          <option value="silero">Silero VAD v4 · 浏览器</option>
+          <option value="webrtc">WebRTC VAD · 浏览器</option>
+          <option value="adaptive">自适应音量</option>
+          <option value="energy">固定音量</option>
+        </select></label>
+        <div class="sleep-detector-row"><span id="sleep-vad-status" role="status">未开麦</span><span class="sleep-live">当前 <span id="sleep-current" aria-live="off">—</span></span></div>
+        <label class="sleep-detector-row"><span><input type="checkbox" id="smart-turn" autocomplete="off"> 语义断句 · Smart Turn 3.2</span><span id="smart-turn-state" role="status"></span></label>
+        <p class="hint">浏览器和本机 App 识别时，未说完的句子最多再等 600 毫秒。首次启用从 Hugging Face 下载 8.7 MB，音频仅在本页判断。</p>
+        <label><input id="metal-stream" type="checkbox" autocomplete="off"> 本机 Qwen · 增量识别（下次加载生效）</label>
+        <p id="sleep-vad-info" class="hint"></p>
+        <label id="sleep-threshold-row"><span id="sleep-threshold-title">人声阈值</span><input id="sleep-threshold" type="range" min="0.05" max="0.95" step="0.05"><output id="sleep-level" for="sleep-threshold"></output></label>
+        <label>前缓冲<input id="sleep-pre" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
+        <label>后缓冲<input id="sleep-post" type="number" min="0" max="2000" step="20" inputmode="numeric" autocomplete="off">毫秒</label>
+      </div>
+      <div id="vad-compare"></div>
+    </fieldset>
+    <fieldset id="sleep-triggers">
+      <legend>唤醒方式</legend>
+      <div class="sleep-options">
+        <label id="sleep-voice-row"><input id="sleep-voice" type="checkbox" autocomplete="off">检测到人声</label>
+        <label id="sleep-focus-row"><input id="sleep-focus" type="checkbox" autocomplete="off">聚焦输入框</label>
+        <label><input id="sleep-click" type="checkbox" autocomplete="off">点击徽标</label>
+      </div>
+      <label id="sleep-words-row">唤醒词<input id="sleep-words" type="text" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="sleep-words-hint"></label>
+      <p id="sleep-words-hint" class="hint">多个词用逗号分隔。保存在当前浏览器的本站存储中。</p>
+    </fieldset>
+    <div class="pipeline">
+        <div class="step">
+          <label><input type="checkbox" id="wake-filter" checked autocomplete="off">指令唤醒词</label>
+          <select id="wake-model" aria-label="唤醒词检测"><option value="auto">自动</option><option value="match">ASR 定稿匹配</option></select>
+        </div>
+      <p>用于语音指令和指名投送，与休眠唤醒分开设置。</p>
+    </div>
+    <div class="sleep-options">
+      <label><input id="sleep-tones" type="checkbox" autocomplete="off">休眠和唤醒提示音</label>
+      <label id="sleep-memory-row"><input id="sleep-memory" type="checkbox" autocomplete="off">内存紧张时提前深眠</label>
+    </div>
+    <div class="line sleep-summary">
+      <span class="hint" id="sleep-save">更改立即生效</span>
+      <button type="button" id="sleep-reset">恢复默认</button>
+    </div>
+  </dialog>
+  <dialog id="reply-dialog" aria-labelledby="reply-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="reply-title">回信朗读</h2>
+      <button type="button" id="reply-close" autofocus>关闭</button>
+    </div>
+    <p class="hint" id="reply-policy">排队按顺序朗读，最多等待 10 条，超出时丢弃新消息。打断会丢弃未读完的旧消息。插队优先读新消息，再从上一个词或短句继续。你开口时，朗读会暂停。</p>
+    <p class="hint">自动发现会在语音发送后查找相同的消息。普通列表可能需要发送两条才能定位。只读新回复，手动规则优先。</p>
+  </dialog>
+  <dialog id="words-dialog" aria-labelledby="words-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="words-title">语音识别</h2>
+      <button type="button" id="words-close" autofocus>关闭</button>
+    </div>
+    <p id="asr-note"></p>
+    <div class="pipeline">
+      <div class="step" id="speaker-settings">
+        <label><input type="checkbox" id="speaker-filter" autocomplete="off">声纹筛选</label>
+        <select id="speaker-model" aria-label="声纹模型"><option value="auto">自动 · CAM++</option><option value="campp">CAM++ · 中英</option></select>
+        <button id="speaker-record" type="button" aria-haspopup="dialog" aria-controls="speaker-dialog">录音</button>
+      </div>
+      <div class="step">
+        <label for="words-rule">热词规则</label>
+        <select id="words-rule">
+          <option id="words-auto-label" value="site" selected>自动</option>
+          <option id="words-page-label" value="page">仅激活页</option>
+          <option value="viewport">仅可见区域</option>
+          <option value="manual">仅自定义</option>
+        </select>
+      </div>
+    </div>
+    <p class="hint">当前模型不支持热词，切换到支持的模型后生效。</p>
+  </dialog>
+  <dialog id="telegram-guide" class="polish-config" aria-labelledby="telegram-title" data-no-dictation data-no-reading>
+    <div class="line"><h2 id="telegram-title">电报手册</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+    <p>读出输入框旁的名字。听到提示音后可以停顿、分几句说，目标页不需要在前台。</p>
+    <p><b>竹猫星桥</b>，我刚到。你在哪儿？<b>立即发送</b></p>
+    <p><b>竹猫星桥</b>，明早九点见。<b>完毕完毕</b></p>
+    <p><b>Peach Tiger Bell</b>, see you at nine. <b>Over over</b></p>
+    <p>只说一次「完毕」或「over」不会结束。连续 30 秒没有新定稿会取消。4b2 关闭时只写草稿，发送需要空白聊天框和明确的发送按钮。</p>
+    <p>四字以上中文名支持同音字和一个音节的常见近音。名字后请停顿，或在同一句说完结束词。近音匹配只写草稿，多个候选并列时不投送。</p>
+    <p>改名可悬停输入框标签，或在 4b1 配置里修改。</p>
+  </dialog>
+  <dialog id="wake-dialog" aria-labelledby="wake-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="wake-title">指名投送</h2>
+      <button type="button" id="wake-close" autofocus>关闭</button>
+    </div>
+  </dialog>
+  <dialog id="adapter-dialog" aria-labelledby="adapter-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="adapter-title">语音指令</h2>
+      <button type="button" id="adapter-close" autofocus>关闭</button>
+    </div>
+  </dialog>
+  <main>
+    <div class="intro">
+      <p id="intro">保持此页打开，在其他网页点入输入框后说话。</p>
+      <div class="pipeline" data-no-dictation data-no-reading>
+        <div class="step" id="mic-step">
+          <label><small>1a</small><input type="checkbox" id="input-mics" autocomplete="off" checked>麦克风</label>
+          <button type="button" id="mic-devices" popovertarget="mic-device-list" aria-label="选择麦克风设备，可多选">系统默认</button>
+          <div popover id="mic-device-list" role="group" aria-label="麦克风设备"></div>
+        </div>
+        <div class="step" id="display-step">
+          <label><small>1b</small><input type="checkbox" id="input-display" autocomplete="off">共享音频</label>
+          <span id="display-tip">标签页或系统声音</span>
+        </div>
+        <div class="step" id="sleep-step">
+          <label><small>1c</small><input type="checkbox" id="sleep-enabled" checked autocomplete="off">唤醒规则</label>
+          <select id="sleep-mode" aria-label="休眠模式" autocomplete="off">
+            <option value="auto">自动</option>
+            <option value="always">常驻听写</option>
+            <option value="eco">省电</option>
+            <option value="wake">唤醒词</option>
+            <option value="privacy">隐私</option>
+          </select>
+          <button id="sleep-config" type="button" aria-haspopup="dialog" aria-controls="sleep-dialog" aria-expanded="false" aria-label="配置唤醒规则">配置</button>
+        </div>
+        <div id="asr-picker" class="step" hidden>
+          <label title="关闭后不识别语音。本地录音单独控制。"><small>1d</small><input id="asr-enabled" type="checkbox" autocomplete="off" checked>语音识别</label>
+          <select id="asr-model" aria-label="语音识别模型" data-no-dictation aria-describedby="asr-note">
+            <option value="auto">自动 · 优先 Qwen3-ASR</option>
+            <option value="qwen">Qwen3-ASR 0.6B</option>
+            <option value="lite" data-export="sherpa-onnx · INT8">SenseVoice Small</option>
+          </select>
+          <button type="button" id="words-config" aria-label="配置语音识别、声纹和热词" aria-haspopup="dialog" aria-controls="words-dialog" aria-expanded="false">配置</button>
+        </div>
+        <div id="second-home" hidden>
+        <div id="second-pass">
+          <label><input type="checkbox" id="second-enable" autocomplete="off">二次精听</label>
+          <span id="second-plan">首遍低延迟 · 二遍高准确率</span>
+          <button type="button" popovertarget="second-options">配置</button>
+          <div id="second-options" popover role="dialog" class="model-menu" aria-label="精听规则" data-no-dictation data-no-reading>
+            <strong>二次精听 · 先听音频，再润稿</strong>
+          <select id="second-model" aria-label="精听模型">
+            <option value="auto">自动 · 共用勾选模型</option>
+            <option value="browser-qwen">浏览器 · Qwen3-ASR 0.6B</option>
+            <option value="browser-native" hidden disabled>本机 App · Whisper Small</option>
+            <option value="browser-native-qwen" hidden disabled>本机 App · Qwen3-ASR 0.6B BF16</option>
+            <option value="browser-native-qwen-q4" hidden disabled>本机 App · Qwen3-ASR 0.6B Q4</option>
+            <option value="browser-native-qwen-17-q4" hidden disabled>本机 App · Qwen3-ASR 1.7B Q4</option>
+            <option value="byok">云端 · Whisper API</option>
+          </select>
+            <p>自动模式从上方勾选的可用模型中选择。首遍优先低延迟，二遍只重听语音片段，按近期语音量和实测速度选择能跟上的高准确率模型。没有合适的第二个模型时保留首遍。手动指定会覆盖自动选择。</p>
+            <label>触发条件 <select id="second-rule"><option value="auto">自动 · 首遍有疑点</option><option value="always" selected>每句</option></select></label>
+            <label>候选分差阈值 <input id="second-threshold" type="number" min="0" max="1" step="0.05" value="0.35"></label>
+            <p>浏览器 SenseVoice 分差越低，候选越接近。分差不是准确率。没有分数时仍检查重复和识别修订。仅重听边界明确、最长 15 秒的定稿。声纹开启时跳过。</p>
+            <p>浏览器模型需已下载。云端可单独配置转写 API，授权仅本次开麦有效。</p>
+            <button type="button" id="second-configure">配置转写 API</button>
+          </div>
+          <span id="second-status" role="status"></span>
+        </div>
+        </div>
+        <div id="polish-picker" class="step" hidden>
+          <label><small>2a</small><input type="checkbox" autocomplete="off" id="polish-enabled">润稿模型</label>
+          <select id="polish-model" aria-label="润稿模型" aria-describedby="polish-model-info">
+            <option value="auto">自动</option>
+            <option value="api">API · DeepSeek V4.1 Flash</option>
+          </select>
+          <input type="checkbox" hidden id="polish-context" autocomplete="off" checked>
+          <label for="polish-range"><small>2b</small>润稿范围</label>
+          <select id="polish-range" aria-label="润稿范围">
+            <option value="auto">自动 · 同源近期上下文</option>
+            <option value="page">整页 · 本页已写入内容和词汇</option>
+            <option value="sentence">仅当前句</option>
+          </select>
+          <span id="polish-model-info" role="status"></span>
+          <div id="polish-local-controls"><span id="polish-local-status" role="status"></span></div>
+        </div>
+        <div class="step" id="polish-timing">
+          <label for="polish-display"><small>2c</small>上屏时机</label>
+          <select id="polish-display" title="仅在润稿开启时生效。自动发送会等待润稿与翻译完成。">
+            <option value="live">实时上屏 · 润稿后退格修订</option>
+            <option value="wait">等待润稿 · 完成后上屏</option>
+          </select>
+        </div>
+        <div class="step" id="repeat-settings">
+          <label><small>2d</small><input type="checkbox" id="notes-auto" checked autocomplete="off">短句过滤</label>
+          <button type="button" id="notes-filter" popovertarget="notes-options" aria-label="重复短句过滤设置">笔记与语音输入</button>
+        </div>
+        <div class="step" id="translation-settings">
+          <label><small>2e</small><input type="checkbox" id="translate-enable" autocomplete="off">翻译</label>
+          <button id="translate-trigger" class="model-trigger" type="button" popovertarget="translate-menu" aria-haspopup="dialog">
+            <i class="translation-spinner" hidden></i><span id="translate-name">Chrome · 中文 → 英语</span>
+          </button>
+          <div popover id="translate-menu" class="model-menu" role="dialog" aria-label="浏览器翻译" data-no-dictation data-no-reading>
+            <strong><i class="translation-spinner" hidden></i> Chrome Translator</strong>
+            <div class="translation-pair">
+              <select id="translate-from" aria-label="原文语言"></select>
+              <button type="button" id="translate-swap" aria-label="交换语言">⇄</button>
+              <select id="translate-to" aria-label="译文语言"></select>
+            </div>
+            <p>本地翻译新定稿，优先使用润稿结果。译文显示在笔记下方。已启用的普通输入自动发送会使用译文。首次使用可能下载语言包。</p>
+            <button type="button" id="translate-apply">启用翻译</button>
+          </div>
+          <span role="status" id="translate-status"></span>
+        </div>
+        <div class="step guide connect-row" id="capabilities">
+          <label for="capability-trigger"><small>3</small><span id="installed" role="status" data-ready="false" title="等待安装">等待安装</span>收发能力</label>
+          <button type="button" id="capability-trigger" class="model-trigger" aria-expanded="false" aria-controls="capability-list">Userscript</button>
+          <button type="button" id="connection-status" popovertarget="connect-popup" aria-label="配置收发能力" aria-haspopup="dialog" aria-controls="connect-popup">配置</button>
+          <div id="capability-list" role="group" aria-label="收发能力，可多选" hidden>
+            <div class="capability-entry">
+              <label><input type="checkbox" id="capability-app" value="app" autocomplete="off" disabled><strong>Otoji App</strong><span>通过 UIA 无障碍树输入与朗读</span><small>即将推出</small></label>
+              <button type="button" data-connect="app" aria-label="连接 Otoji App" aria-haspopup="dialog" aria-controls="connector-guide">连接</button>
+            </div>
+            <div class="capability-entry">
+              <label><input type="checkbox" id="capability-script" value="script" autocomplete="off" checked><strong>Userscript</strong><span>跨标签页输入与朗读</span><small>可用</small></label>
+              <button type="button" data-connect="script" aria-label="连接 Userscript" aria-haspopup="dialog" aria-controls="connect-popup">连接</button>
+            </div>
+            <div class="capability-entry">
+              <label><input type="checkbox" id="capability-extension" value="extension" autocomplete="off" disabled><strong>Extension</strong><span>跨标签页输入与朗读</span><small>即将推出</small></label>
+              <button type="button" data-connect="extension" aria-label="连接 Extension" aria-haspopup="dialog" aria-controls="connector-guide">连接</button>
+            </div>
+            <div class="capability-entry">
+              <label><input type="checkbox" id="capability-mcp" value="mcp" autocomplete="off" disabled><strong>MCP</strong><span>连接 MCP 客户端</span><small>即将推出</small></label>
+              <button type="button" data-connect="mcp" aria-label="连接 MCP" aria-haspopup="dialog" aria-controls="connector-guide">连接</button>
+            </div>
+            <div class="capability-entry">
+              <label><input type="checkbox" id="capability-webhooks" value="webhooks" autocomplete="off" disabled><strong>Webhooks</strong><span>连接外部服务</span><small>即将推出</small></label>
+              <button type="button" data-connect="webhooks" aria-label="连接 Webhooks" aria-haspopup="dialog" aria-controls="connector-guide">连接</button>
+            </div>
+            <p class="capability-note">可多选，全部取消则仅在本页记录。4 输入与投送、5 回信朗读目前支持 Userscript。Extension 和 Otoji App 暂未开放。</p>
+          </div>
+          <span id="connect-hint" role="status">4、5 区需要收发连接。请安装并启用 Userscript。</span>
+        </div>
+        <section id="route-word-panel" popover="auto" aria-labelledby="route-word-title" data-no-dictation data-no-reading>
+          <button type="button" popovertarget="route-word-panel" popovertargetaction="hide" aria-label="关闭热词建议">×</button>
+          <strong id="route-word-title"></strong>
+          <p id="route-word-note"></p>
+          <div id="route-word-list"></div>
+        </section>
+        <div class="step" id="command-settings" role="group" aria-label="语音指令与反馈">
+          <div class="delivery-cell">
+            <label><small>4a1</small><input id="command-input" checked type="checkbox" autocomplete="off">语音指令</label><button type="button" class="route-terms" id="terms-4a1" popovertarget="route-word-panel" aria-label="4a1 热词建议">词 0</button>
+            <button id="adapter-config" type="button" aria-label="配置语音指令" aria-haspopup="dialog" aria-controls="adapter-dialog" aria-expanded="false">配置</button>
+          </div>
+          <div class="delivery-cell">
+            <label><small>4a2</small><input id="command-echo" type="checkbox" autocomplete="off" checked>回显</label><button type="button" class="route-terms" id="terms-4a2" popovertarget="route-word-panel" aria-label="4a2 热词建议">词 0</button>
+            <label><input id="command-speak" checked type="checkbox" autocomplete="off">播报确认口令</label>
+          </div>
+        </div>
+        <div class="step" id="named-settings" role="group" aria-label="指名投送与发送">
+          <div class="delivery-cell">
+            <label><small>4b1</small><input id="named-input" checked type="checkbox" autocomplete="off">指名投送</label><button type="button" class="route-terms" id="terms-4b1" popovertarget="route-word-panel" aria-label="4b1 热词建议">词 0</button>
+          </div>
+          <select id="name-style" aria-label="指名投送自动命名">
+            <option value="zh">四字中文</option>
+            <option value="kana">随机 6 位假名</option>
+            <option value="en">Random 3 words</option>
+          </select>
+          <div class="delivery-cell naming-actions">
+            <button type="button" id="naming-help" aria-label="自动命名说明" aria-expanded="false" aria-controls="naming-tip">?</button>
+            <button id="wake-config" type="button" aria-label="配置指名投送" aria-haspopup="dialog" aria-controls="wake-dialog" aria-expanded="false">配置</button>
+          </div>
+          <div class="delivery-cell naming-send">
+            <label><small>4b2</small><input id="named-send" checked type="checkbox" autocomplete="off">发送</label><button type="button" class="route-terms" id="terms-4b2" popovertarget="route-word-panel" aria-label="4b2 热词建议">词 0</button>
+            <button type="button" id="telegram-open" aria-haspopup="dialog" aria-controls="telegram-guide">电报手册</button>
+          </div>
+          <p id="naming-tip" hidden>自动命名用常用字词组成少见组合，例如「竹猫星桥」「ソラネコカギ」「peach tiger bell」。会避开常用词、热词和近期笔记中出现的组合。只影响新绑定，可在配置中或悬停标签改名。</p>
+        </div>
+        <div class="step" id="delivery-settings" role="group" aria-labelledby="delivery-focus">
+          <div class="delivery-cell"><label><small>4c1</small><input id="auto-input" type="checkbox" autocomplete="off" checked>自动输入</label><button type="button" class="route-terms" id="terms-4c1" popovertarget="route-word-panel" aria-label="4c1 热词建议">词 0</button></div>
+          <label class="timing">停顿 <input type="number" id="endpoint-ms" min="100" max="1500" step="20" value="200" autocomplete="off" aria-label="停顿断句时长（毫秒）"> 毫秒</label>
+          <div class="delivery-cell"><label><small>4c2</small><input id="phrase-send" checked type="checkbox" autocomplete="off" aria-describedby="delivery-note">口令发送</label><button type="button" class="route-terms" id="terms-4c2" popovertarget="route-word-panel" aria-label="4c2 热词建议">词 0</button></div>
+          <label class="timing send-phrase">口令 <input id="send-phrase" value="立即发送" autocomplete="off" minlength="4" maxlength="32" spellcheck="false" aria-describedby="send-phrase-note"></label>
+          <div class="delivery-cell"><label><small>4c3</small><input id="local-polish" type="checkbox" autocomplete="off" aria-describedby="delivery-note">延时发送</label><button type="button" class="route-terms" id="terms-4c3" popovertarget="route-word-panel" aria-label="4c3 热词建议">词 0</button></div>
+          <label class="timing">写入后 <input id="send-delay" type="number" min="500" max="5000" step="100" value="1500" autocomplete="off" aria-label="写入后发送延迟（毫秒）"> 毫秒</label>
+          <small id="send-phrase-note">句末说出口令即可发送。指名发送已听写的草稿时，说「输入框名＋立即发送」。近音只提示，不发送。</small>
+        </div>
+        <p id="delivery-note">自动发送需要空白聊天框和明确的发送按钮。输入变化会重新计时。</p>
+        <hr class="reply-divider">
+        <div class="step" id="reply-step">
+          <label><small>5a</small><input id="reply-reading" checked type="checkbox" autocomplete="off">回信朗读</label>
+          <select id="reply-mode" aria-label="回信朗读模式">
+            <option value="auto">自动发现</option>
+            <option value="rules">仅手动规则</option>
+          </select>
+          <button type="button" id="reply-config" aria-haspopup="dialog" aria-expanded="false" aria-controls="reply-dialog">配置</button>
+        </div>
+        <div class="step">
+          <label for="reply-priority"><small>5b</small>朗读打断</label>
+          <select id="reply-priority" aria-describedby="reply-policy">
+            <option value="interrupt">打断</option>
+            <option value="queue" selected>排队</option>
+            <option value="insert">插队</option>
+          </select>
+        </div>
+        <div id="latency"></div>
+      </div>
+      <label class="switch route-sound" data-no-dictation>
+        <input type="checkbox" id="focus-time" autocomplete="off" checked>按说话时的焦点写回
+      </label>
+      <p id="resource-note" role="status" hidden></p>
+      <label class="switch route-sound" data-no-dictation>
+        <input type="checkbox" id="route-sound" autocomplete="off" checked>提示音（切换输入目标、激活语音命令、写入文字）
+      </label>
+    </div>
+    <div class="layout">
+      <section class="panel" aria-labelledby="state">
+        <div class="line">
+          <span class="status"><b></b><span id="state" role="status" aria-live="polite">麦克风已关闭</span></span>
+          <div id="routing-live" hidden>
+            <button type="button" id="routing-hold" hidden>按住说话</button>
+            <button type="button" id="routing-resume" hidden>恢复听写</button>
+          </div>
+          <span class="chip" id="echo">回声消除待检测</span>
+        </div>
+        <div class="monitor" aria-hidden="true">
+          <div id="wave"></div>
+        </div>
+        <div class="controls">
+          <button id="toggle" disabled aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg>
+            <span id="action">开启麦克风</span>
+          </button>
+          <button type="button" id="resume-audio" hidden>继续录音</button>
+          <p id="detail">可直接开麦记录，跨网页输入需安装用户脚本。</p>
+        </div>
+      </section>
+
+    </div>
+    <section class="try log-panel" aria-labelledby="log-title">
+      <div class="line">
+        <div class="log-heading"><h2 id="log-title">笔记</h2><span id="log-count">0 句</span></div>
+        <div class="note-actions">
+          <label class="replay-save" title="开麦期间持续保存在此浏览器，包括休眠时的声音。关麦留空，取消勾选可停止保存。"><input id="replay-save" type="checkbox" checked autocomplete="off">本地录音</label>
+          <button type="button" id="replay-open" aria-haspopup="dialog">回放</button>
+          <button type="button" id="notes-mode" aria-pressed="false">详情</button>
+          <button type="button" id="notes-copy">复制</button>
+          <button type="button" id="log-clear" disabled>清空</button>
+        </div>
+      </div>
+      <div id="notes-options" popover class="model-menu" data-no-dictation data-no-reading>
+        <strong>重复短句过滤</strong>
+        <p>笔记和语音输入会省略密集重复的短句。保留单独的简短回答，指令按原话识别。原始听写见「详情」，已发送的消息不变。</p>
+        <button type="button" id="notes-clean" disabled>清理旧笔记</button>
+        <small>清理后可在笔记中按 Ctrl / ⌘ + Z 撤销。</small>
+      </div>
+      <p class="log-note">可直接编辑，悬停查看详情。<span id="notes-storage">笔记自动保存到此浏览器，清空时删除。</span></p>
+      <textarea id="notes" aria-label="笔记" data-no-dictation data-no-reading autocomplete="off" spellcheck="false" placeholder="开始说话，或直接打字…"></textarea>
+      <section id="translation-pane" hidden data-no-dictation data-no-reading>
+        <button type="button" id="translation-copy">复制译文</button>
+        <div id="translation-output" dir="auto" tabindex="0" aria-label="译文" aria-live="polite"></div>
+      </section>
+      <div id="notes-mirror" aria-hidden="true" data-no-dictation data-no-reading></div>
+      <p id="log-empty">等待听写</p>
+      <div id="log-list" data-no-dictation role="region" tabindex="0" aria-label="笔记详情" hidden></div>
+      <p id="log-notice" role="status" aria-live="polite"></p>
+    <section class="note-test">
+      <div class="line"><h2><label for="test">试写一下</label></h2><span>不会自动发送</span></div>
+      <textarea id="test" disabled rows="2" placeholder="点此试写，或选中文字后说话替换。" autocomplete="off" spellcheck="false"></textarea>
+    </section>
+    </section>
+    <div id="words-settings">
+    <section class="try" id="vocabulary" hidden>
+      <div class="line"><h2><label for="words">识别热词</label></h2><span id="count">0 个自定义词</span></div>
+      <input type="text" id="words" maxlength="1024" autocomplete="off" spellcheck="false" data-no-dictation
+        placeholder="用逗号分隔，如 Otoji，随页听写">
+      <label class="switch"><input type="checkbox" id="context" checked>从网页及无障碍标签提取人名和罕见词</label>
+      <div class="choices" id="choices" hidden>
+        <label>词表范围
+          <select id="scope" data-no-dictation>
+            <option value="site" selected>自动 · 按权重</option>
+            <option id="scope-page-label" value="page">激活页</option>
+            <option value="viewport">可见区域</option>
+          </select>
+        </label>
+        <label>按词频取前 <input type="number" id="top" value="128" min="1" max="128" data-no-dictation> 个</label>
+        <p id="active-page-title" hidden></p>
+        <p id="scope-info"></p>
+        <div id="word-matrix" hidden>
+          <table aria-label="按页面状态和来源调整热词权重">
+            <thead><tr><th scope="col">状态</th><th scope="col">同页</th><th scope="col">同源</th><th scope="col">跨域</th><th scope="col">跨 App</th><th scope="col">跨端</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">激活</th>
+                <td><button type="button" id="word-weight-0"></button></td>
+                <td><button type="button" id="word-weight-1"></button></td>
+                <td><button type="button" id="word-weight-2"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+              <tr><th scope="row">可见</th>
+                <td><button type="button" id="word-weight-3"></button></td>
+                <td><button type="button" id="word-weight-4"></button></td>
+                <td><button type="button" id="word-weight-5"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+              <tr><th scope="row">后台</th>
+                <td><button type="button" id="word-weight-6"></button></td>
+                <td><button type="button" id="word-weight-7"></button></td>
+                <td><button type="button" id="word-weight-8"></button></td>
+                <td><button type="button" disabled title="需安装并连接 Otoji App">关</button></td>
+                <td><button type="button" disabled title="需连接 Otoji App 并开启设备同步">关</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>点击切换强度（关 ×0、弱 ×1、中 ×2、强 ×4）。按加权词频总和取前 K 个词。</p>
+          <p id="word-privacy">自定义词和权重保存在当前浏览器。跨域可能引入其他网站的私密词语，开启后持续生效。</p>
+          <p>跨 App（含其他浏览器配置）需安装并连接 Otoji App。跨端（如手机）还需开启设备同步，暂未开放。</p>
+        </div>
+      </div>
+      <details id="binding-hints" hidden><summary id="binding-count"></summary>
+        <p id="binding-list" class="hint" data-no-dictation></p>
+        <p class="hint">按可见性排序。浏览器 Qwen 最多提示前 16 个名字（96 个词元），服务端 Qwen 按提示长度截取。SenseVoice 仅做识别后匹配。</p>
+      </details>
+      <p class="hint" id="budget">无需手填。输入框名优先，其次自定义词，合计最多 128 个词、1024 个字符。</p>
+    </section>
+    </div>
+    <section id="polish-settings" data-no-dictation></section>
+    <section class="try send-settings" data-no-dictation>
+      <div class="line"><h2>锁定聊天框</h2><span id="send-state" role="status">自动发送已关闭</span></div>
+      <label class="line" for="lock-level">锁定范围
+        <select id="lock-level" autocomplete="off">
+          <option value="0">0 · 不锁定，跟随输入焦点</option>
+          <option value="1">1 · 本页有焦点时写入</option>
+          <option value="2" selected>2 · 本页有焦点时写入并发送</option>
+          <option value="3">3 · 此浏览器配置有焦点时</option>
+          <option value="4">4 · 始终投递，包括浏览器在后台时</option>
+        </select>
+      </label>
+      <p class="hint" id="send-hint">双击空输入框锁定，Esc 解除。定稿后写入，仅在有明确发送按钮时自动发送。自动发送会等待润稿和翻译完成，失败则保留草稿。</p>
+      <p class="hint" id="lock-note"></p>
+    </section>
+    <section class="try" id="wake-settings" data-no-dictation>
+      <div class="line"><h2>唤醒词</h2><button id="wake-clear" type="button">清空绑定</button></div>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-enabled" checked>优先处理语音指令和指名投送</label>
+      <label class="switch"><input type="checkbox" autocomplete="off" id="wake-send" checked disabled>指名发送</label>
+      <p class="hint">说出名字，听到提示音后继续说。用「立即发送」「完毕完毕」或「over over」结束。关闭 4b2 只写草稿。刷新目标页可能断开绑定。</p>
+      <label class="line">投送结束词 <input id="wake-end" value="完毕完毕" maxlength="12" size="8" autocomplete="off"></label>
+      <label class="line">英文呼叫名 <input id="wake-name" value="Otoji" maxlength="16" size="8" pattern="[A-Za-z]{2,16}" autocomplete="off"></label>
+      <p class="hint">点击名字可改名，× 解绑。也可以悬停输入框标记操作。</p><p id="wake-bindings">暂无绑定</p><p class="hint" role="status" id="wake-status"></p>
+    </section>
+    <section id="adapter-settings" class="try" data-no-dictation data-no-reading>
+      <div class="command-phrases">
+        <label>OTOJI 唤名<input id="command-prefix" autocomplete="off" value="小音小音" minlength="4" maxlength="32" required></label>
+        <span>环境名（可选）<br>＋ 指令</span>
+        <label>执行口令<input id="command-end" autocomplete="off" value="立即执行" minlength="4" maxlength="32" required></label>
+      </div>
+      <p id="command-validation" role="status">前缀和执行口令各至少 4 个字，空格不计。</p>
+      <p id="command-state" role="status">等待唤名</p>
+      <p class="command-examples"><strong id="command-example">小音小音发送草稿立即执行</strong><br><span id="command-feedback-example">小音小音发送反馈按钮太小立即执行</span><br><span id="command-target-example">小音小音 原神 启动 立即执行</span></p>
+      <p>先叫「小音小音」，再说环境名、参数和指令，最后说执行口令确认。环境名可用标签页标题或已绑定的输入框名。省略时使用当前焦点。发送草稿、清除草稿只操作未经修改的 OTOJI 草稿。</p>
+      <p><a href="https://otoji.org/feedback" target="_blank" rel="noreferrer">发送反馈</a>只会在执行口令定稿后将反馈正文投递到管理团队的私密 Slack 频道。请在 12 秒内说完，勿含隐私或密钥。</p>
+      <p>内置指令 · 发送反馈 / 发送草稿 / 清除草稿 / 绑定 / 解绑 / 绑定选区朗读 / 列表 / 帮助</p>
+      <div class="line wake-chat-head">
+        <h3 id="wake-chat-title">指令记录</h3>
+        <button type="button" id="wake-chat-clear">清空对话</button>
+      </div>
+      <div id="wake-chat" role="log" aria-labelledby="wake-chat-title" aria-live="polite" tabindex="0"></div>
+      <details class="wake-help">
+        <summary>更多指令示例</summary>
+        <p>开启网页朗读后选中文字，说「小音小音绑定选区朗读立即执行」或「Otoji Otoji 绑定选区朗读 over」。</p>
+        <p>英文连叫两次呼叫名，以 over 结束。例如「Otoji Otoji, bind input box tata, over」。</p>
+        <p>绑定 小林 / bind Xiaolin　解绑 小林 / unbind Xiaolin</p>
+        <p>列表 / list　取消 / cancel　帮助 / help</p>
+      </details>
+      <h3>自定义指令</h3>
+      <p>命令仅在对应网站生效，来源须包含协议和非默认端口。可添加「启动」等别名，或绑定到已审查的脚本。</p>
+      <input id="wake-adapters" type="hidden" value="{}">
+      <form id="adapter-form" autocomplete="off">
+        <label>网站来源<input id="adapter-origin" type="url" required maxlength="256" spellcheck="false" placeholder="https://example.com:8443"></label>
+        <label>命令别名<input id="adapter-alias" required maxlength="32" placeholder="查一下"></label>
+        <label>动作<select id="adapter-action">
+          <option value="help">帮助</option>
+          <option value="bind">绑定</option>
+          <option value="unbind">解绑</option>
+          <option value="list">列表</option>
+          <option value="cancel">取消</option>
+          <option value="read selection">绑定选区朗读</option>
+          <option value="script">JavaScript</option>
+        </select></label>
+        <div id="adapter-script" hidden>
+          <p id="adapter-warning">仅在说出对应命令时运行。脚本可读取和修改目标网页，请先审查代码，仅启用可信脚本。</p>
+          <textarea id="adapter-code" maxlength="4096" rows="4" aria-label="JavaScript 代码" aria-describedby="adapter-warning" spellcheck="false" placeholder="document.title = args"></textarea>
+          <label class="switch"><input type="checkbox" id="adapter-enabled">我已审查，启用此脚本</label>
+          <details class="wake-help">
+            <summary>脚本参数和示例</summary>
+            <p>填写 JavaScript 函数体，可用 await，不支持导入模块。TypeScript 仅支持兼容 JavaScript 的语法。</p>
+            <p><code>args</code> 是命令后的语音文字，<code>input</code> 是当前可听写的输入框或 null，<code>document</code> 是目标网页。例：<code>document.title = args</code></p>
+            <p><code>otoji.mic.off()</code> 关闭麦克风。<code>otoji.sleep()</code> 也会停止收音，需手动重新开启。<code>await otoji.sleep(300)</code> 只等待 300 毫秒。</p>
+            <p>执行一次命令后，将当前网页的普通和唤醒词草稿转成大写。自动发送和终端不受影响。</p>
+            <pre>otoji.input.transform(text =&gt; text.toUpperCase())</pre>
+          </details>
+        </div>
+        <div class="adapter-actions">
+          <button id="adapter-save" type="submit">添加</button>
+          <button id="adapter-cancel" type="button" hidden>取消编辑</button>
+        </div>
+      </form>
+      <p role="status" id="adapter-status"></p>
+      <div id="adapter-list"></div>
+    </section>
+    <section id="reading-settings" class="try" data-no-dictation></section>
+
+  </main>
+  <dialog id="radio-dialog" aria-labelledby="radio-title" data-no-dictation data-no-reading>
+    <header><strong id="radio-title">Otoji 电台</strong><small>网络 · 高级</small><button id="radio-close">关闭</button></header>
+    <p>使用相同房间码加入电波。只向被点名的电台投送文字，不共享麦克风或笔记。</p>
+    <label for="radio-code">房间名 · 私密口令</label>
+    <div class="radio-row">
+      <input id="radio-code" type="password" autocomplete="new-password" maxlength="96" spellcheck="false" autocapitalize="none">
+      <button id="radio-show">显示</button><button id="radio-copy">复制</button>
+      <button id="radio-roll" aria-label="随机生成房间码">随机</button>
+    </div>
+    <small class="radio-help">建议随机生成。自设需 24–96 位可打印 ASCII，不含空格，大小写、数字、符号至少三类，避免连续或重复字符。</small>
+    <label for="radio-name">我的电台名 · Peer 前缀</label>
+    <div class="radio-row">
+      <input id="radio-name" autocomplete="off" maxlength="32" spellcheck="false">
+      <button id="radio-rename" aria-label="随机生成电台名">随机</button>
+      <button id="radio-join">加入电波</button>
+    </div>
+    <div class="radio-row"><span id="radio-status" role="status">未加入</span><b id="radio-count"></b></div>
+    <div id="radio-notice" role="status"></div>
+    <section id="radio-inbox" hidden>
+      <div id="radio-peers"></div>
+      <label><input id="radio-voice" type="checkbox" checked> 语音指名投送</label>
+      <p>开麦后说「<b id="radio-example">星河灯塔，明天见。</b>」定稿即发送。消息仅在电台内接收，不执行指令。焦点在网页输入框时需启用指名投送，并使用 1.19.35 以上脚本。</p>
+      <div id="radio-messages" role="log" aria-label="本次电波消息"></div>
+      <div class="radio-row">
+        <select id="radio-dest" aria-label="接收电台"><option value="">等待电台上线</option></select>
+        <input id="radio-draft" aria-label="电台消息" maxlength="2000" placeholder="输入消息" autocomplete="off">
+        <button id="radio-send">投送</button>
+      </div>
+    </section>
+    <details><summary>隐私与连接</summary><p>加入时连接 otoji.org 信令和 STUN。信令可见派生房间标识和连接元数据。WebRTC 直连可能向同房成员暴露 IP。仅与可信的人分享口令，名称由成员自行填写，不代表真实身份。</p><p>关闭面板仍在线。退出清除本次消息，刷新后需重新加入。部分网络无法直连。</p></details>
+  </dialog>
+  <dialog id="connector-guide" aria-labelledby="connector-title" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="connector-title"></h2>
+      <button type="button" id="connector-close" autofocus>关闭</button>
+    </div>
+    <section data-guide="app" hidden>
+      <h3>本机语音识别 · Metal</h3>
+      <p>先在这台 Mac 上启动 Otoji Native。连接后，在语音识别矩阵中选择「本机 App」下的 Metal。音频仅送往本机 127.0.0.1，Whisper Small 使用端口 17866。Qwen3-ASR 0.6B BF16、0.6B Q4、1.7B Q4 分别使用 17869、17870、17871。仅显示已连接的模型。</p>
+      <button id="native-connect" type="button">连接本机 App</button>
+      <span id="native-status" role="status"></span>
+      <p>桌面 App 的 UIA 输入与朗读尚未开放。安装命令行工具不会启用这两项功能。</p>
+      <h3>安装 Otoji 命令行工具</h3>
+      <p>安装 Node.js 后，在终端运行</p>
+      <code>npm i -g otoji</code>
+      <div class="connector-links">
+        <a href="https://github.com/snomiao/otoji#cli" target="_blank" rel="noopener noreferrer">安装说明</a>
+        <a href="https://github.com/snomiao/otoji/releases" target="_blank" rel="noopener noreferrer">查看发布与下载</a>
+      </div>
+      <p>v0.2.4 未提供独立桌面安装包。</p>
+      <h3>已有本机听写服务</h3>
+      <p>仅打开可信的本机回环地址。新标签页需要单独开麦。</p>
+      <form id="connector-local">
+        <label for="connector-url">本机听写页地址</label>
+        <input type="url" id="connector-url" required autocomplete="off" spellcheck="false" value="http://127.0.0.1:17860/" aria-describedby="connector-error">
+        <button type="submit">在新标签页打开</button>
+        <span id="connector-error" role="alert"></span>
+      </form>
+    </section>
+    <section data-guide="extension" hidden>
+      <p>浏览器扩展尚未开放安装。现在可使用 Userscript 在其他标签页输入与朗读。</p>
+      <button type="button" id="connector-script">查看用户脚本安装步骤</button>
+    </section>
+    <section data-guide="mcp" hidden>
+      <p>暂未提供 MCP 客户端连接。当前无需配置服务地址或访问令牌。</p>
+    </section>
+    <section data-guide="webhooks" hidden>
+      <p>暂未开放 Webhooks。听写内容不会通过 Webhook 发送到外部服务。</p>
+    </section>
+  </dialog>
+      <section id="connect-popup" class="guide" role="dialog" popover data-no-dictation data-no-reading aria-labelledby="guide-title">
+        <div class="line">
+          <h2 id="guide-title">连接网页</h2>
+          <button type="button" popovertarget="connect-popup" popovertargetaction="hide">关闭</button>
+        </div>
+        <div id="typed-test" role="group" aria-labelledby="typed-label">
+          <label id="typed-label" for="typed-command">手动测试 · 无需开麦</label>
+          <p id="typed-guide"></p>
+          <div id="typed-targets" aria-label="可投送的输入框"></div>
+          <div class="typed-row">
+            <input id="typed-command" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+              maxlength="2048" enterkeyhint="send" aria-describedby="typed-guide typed-warning typed-status" disabled>
+            <button id="typed-submit" type="button" disabled>执行</button>
+          </div>
+          <p id="typed-warning">按 Enter 或点执行会真正触发指令或投送，可能发送消息。请勿输入密钥。</p>
+          <p role="status" id="typed-status"></p>
+        </div>
+        <div class="script-versions" aria-live="polite">
+          <div id="script-version"></div>
+          <div id="loader-version" hidden></div>
+        </div>
+        <p class="setup-tip">先启用 Tampermonkey 或 Violentmonkey，再安装脚本。</p>
+        <div class="installs">
+          <a id="install" href="./tab-dictation.user.js">安装用户脚本</a>
+          <a id="dev" href="./tab-dictation.dev.user.js" hidden>开发版加载器</a>
+        </div>
+        <p id="edition" hidden>开发版加载成功后优先使用，支持热更新。</p>
+      </section>
+  <footer><span id="identity">OTOJI.org v1.19.80</span><button type="button" id="refresh-app" hidden>立即更新</button><button type="button" id="about-button" popovertarget="about">关于</button>
+    <button type="button" id="live-open" aria-haspopup="dialog">实时字幕</button>
+    <button id="chain-open" type="button" aria-controls="chain-dialog" aria-haspopup="dialog">接入应用</button>
+    <span id="service-badges" role="status" aria-label="已启用的处理位置">
+      <span id="service-local" hidden>纯本地</span>
+      <span id="service-lan" hidden>LAN</span>
+      <span id="service-official" hidden>官方服务器</span>
+      <span id="service-byok" hidden>BYOK</span>
+    </span>
+    <button type="button" id="access-open" aria-haspopup="dialog" aria-controls="access-panel" hidden>自部署</button>
+  </footer>
+  <dialog id="access-panel" aria-labelledby="access-heading" data-no-dictation data-no-reading>
+    <div class="line">
+      <h2 id="access-heading">自部署 · 访问管理</h2>
+      <form method="dialog"><button aria-label="关闭访问管理" autofocus>关闭</button></form>
+    </div>
+    <p id="access-host"></p>
+    <p id="access-message" role="status"></p>
+    <button id="access-retry" type="button" hidden>重新连接</button>
+    <fieldset id="access-body" hidden>
+      <div class="line">
+        <strong id="access-identity"></strong>
+        <button type="button" id="access-logout" hidden>退出登录</button>
+      </div>
+      <p id="access-rights"></p>
+      <button type="button" id="access-download" hidden>缓存 SenseVoice · 228 MB</button>
+      <form id="access-login" method="post">
+        <label>用户名<input autocomplete="username" required maxlength="64" spellcheck="false" autocapitalize="none"></label>
+        <label>密码<input autocomplete="current-password" type="password" required maxlength="1024"></label>
+        <button type="submit">登录</button>
+      </form>
+      <div id="access-admin" hidden>
+        <h3>开放范围</h3>
+        <div id="access-policies"></div>
+        <h3>用户账号</h3>
+        <div id="access-accounts"></div>
+        <form id="access-add" method="post" autocomplete="off">
+          <label>用户名<input required maxlength="64" spellcheck="false" autocapitalize="none"></label>
+          <label>新密码<input type="password" required minlength="8" maxlength="1024" autocomplete="new-password" placeholder="至少 8 个字符"></label>
+          <button type="submit">保存账号</button>
+        </form>
+      </div>
+    </fieldset>
+  </dialog>
+  <dialog id="chain-dialog" aria-labelledby="chain-title" data-no-dictation data-no-reading>
+    <form method="dialog"><strong id="chain-title">接入应用</strong><button aria-label="关闭接入应用">关闭</button></form>
+    <div class="chain-bar">
+      <select id="chain-part" aria-label="配置分区"><option value="dictation">听写 · dictation</option><option value="ext">指令与朗读 · ext</option></select>
+      <div id="chain-formats" role="group" aria-label="导出格式">
+        <button type="button" data-format="js">JS</button><button type="button" data-format="json">JSON</button><button type="button" data-format="yaml">YAML</button>
+      </div>
+    </div>
+    <label id="chain-embed-row"><input type="checkbox" id="chain-embed"> 嵌入应用内运行</label>
+    <p id="chain-summary"></p>
+    <textarea id="chain-code" readonly wrap="off" spellcheck="false" aria-label="配置或接入代码"></textarea>
+    <div class="chain-bar">
+      <button id="chain-copy" type="button">复制代码</button><button id="chain-save" type="button">下载</button>
+      <button id="chain-run" type="button">▶ 在线运行</button>
+      <button id="chain-sdk" type="button">下载 SDK</button><button id="chain-import" type="button">导入 JSON</button>
+      <input hidden type="file" id="chain-file" accept=".json,application/json">
+    </div>
+    <p id="chain-status" role="status"></p>
+    <div id="chain-confirm" hidden>
+      <p>只导入可信配置。应用后可能改变自动输入、口令发送、延时发送和朗读行为。不会自动开麦。</p>
+      <button type="button" id="chain-apply">确认应用</button><button type="button" id="chain-discard">取消导入</button>
+    </div>
+    <details id="chain-info"><summary>安装与配置范围</summary>
+      <code>npm install ./otoji-browser.tgz</code>
+      <p>在按钮点击事件中调用示例，打开 OTOJI 并确认配置。嵌入式听写还需要同源模型运行文件。扩展宿主需提供编辑器和存储适配器。</p>
+      <p id="chain-omitted"></p>
+    </details>
+  </dialog>
+  <dialog id="play-window" aria-label="在线运行" data-no-reading data-no-dictation>
+    <form method="dialog"><span>OTOJI · Playground</span><button aria-label="关闭在线运行">关闭</button></form>
+    <iframe title="Otoji 在线示例" allow="microphone 'self'" referrerpolicy="no-referrer"></iframe>
+  </dialog>
+  <aside id="about" popover aria-label="关于 OTOJI" data-no-dictation data-no-reading>
+    <button type="button" popovertarget="about" popovertargetaction="hide" aria-label="关闭关于">×</button>
+    <img src="./icon-512.png" alt="" width="80" height="80">
+    <h2>OTOJI · 音字</h2>
+    <p>叫我「小音小音」。在当前页开启麦克风，向其他标签页听写。</p>
+    <p>请勿口述密码或支付信息。</p>
+    <a href="https://github.com/snomiao/otoji" target="_blank" rel="noopener noreferrer">GitHub</a>
+  </aside>
+</body>
+</html>

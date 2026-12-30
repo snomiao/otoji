@@ -1,0 +1,45 @@
+*{box-sizing:border-box}
+:root{font:14px/1.45 system-ui,sans-serif;color:#16392f;background:#f4f7f4}
+body{margin:0}
+button{font:inherit;color:inherit;cursor:pointer;border:1px solid #dae4df;background:white;padding:7px 12px;border-radius:9px;white-space:nowrap}
+button:hover:enabled{background:#ebf6ef;border-color:#96b5aa}
+button:disabled{opacity:.6;cursor:default}
+button.primary,nav [aria-pressed=true]{background:#176447;border-color:#176447;color:white}
+button.primary:hover:enabled,nav [aria-pressed=true]:hover:enabled{background:#124e39}
+main{max-width:1480px;margin:auto;padding:clamp(12px,2vw,24px);display:flex;flex-direction:column;gap:14px;height:100dvh;min-height:450px}
+header,nav,footer,.bar,.tabs{display:flex;gap:8px;align-items:center}
+header{justify-content:space-between}
+header b{font-size:19px;letter-spacing:-.5px}
+header span{color:#89ab9c;margin:0 3px}
+nav{overflow-x:auto;scrollbar-width:thin;flex-shrink:0}
+nav button{flex:1;text-align:left;padding:10px 12px;font-weight:600}
+nav small{margin-right:8px;font:12px monospace;opacity:.7}
+.workspace{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;flex:1;min-height:0}
+.workspace>section{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;background:white;border:1px solid #dbe6de;border-radius:14px}
+.bar{padding:10px 14px;border-bottom:1px solid #dde6e0}
+.bar span{font-size:12px;margin-right:auto;color:#547164}
+.bar button{font-size:13px;padding:6px 10px}
+.editor .sp-code-editor{flex:1;min-height:0;overflow:auto;--sp-font-mono:ui-monospace,monospace}
+.editor .cm-scroller{font-size:13px!important;line-height:1.6!important}
+.result iframe{border:0;flex:1;width:100%;min-height:0}
+.hint{margin:0;padding:8px 14px;color:#426454;background:#f0f8f3;font-size:12px;overflow-wrap:anywhere}
+footer{flex-wrap:wrap;gap:6px}
+footer small{flex:1;min-width:200px;line-height:1.6;color:#53675e;margin-left:6px}
+footer button{font-size:13px}
+.tabs{display:none}
+.detached .workspace{grid-template-columns:1fr}
+.detached{max-width:760px}
+@media(max-width:760px){
+ main{gap:8px;font-size:13px;padding:8px}
+ header b{font-size:16px}
+ .tabs{display:flex}
+ .tabs button{flex:1;padding:4px}
+ main[data-tab=preview] .editor,main[data-tab=code] .result{display:none}
+ main[data-tab=preview] .tabs button:last-child,main[data-tab=code] .tabs button:first-child{color:#176447;background:#def1e6}
+ .workspace{grid-template-columns:1fr}
+ nav button{padding:7px 10px}
+ footer b{display:none}
+ footer button{font-size:11px;padding:5px 6px;flex:1}
+ footer small{flex-basis:100%;font-size:11px}
+ .bar{padding:7px 9px}
+}
