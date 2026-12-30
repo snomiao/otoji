@@ -47,7 +47,12 @@ or retention. Oversized, malformed or unterminated output fails visibly. Final
 text is checked again before append. Events retain immutable source/session
 identity, including late finals from a replaced mic reader.
 
-`source-transcripts.jsonl` is an append-only local journal opened with mode0600
+The extra journal is disabled by default. To keep both sources in one file,
+enable it in Settings or set `"source_journal": true` in `config.json` and
+restart the tray. This option is read once at startup. Disabling it and
+restarting stops appends and leaves any existing file in place.
+
+`source-transcripts.jsonl` is an append-only local journal opened with mode 0600
 and no symlink following. Each final record carries `source` (`mic` or `sys`),
 `session`, a shared monotonic `epoch_ns`, receipt `observed_ns`,
 `observed_input_frames`, `sample_rate`, event `kind`, optional `segment_id`, and

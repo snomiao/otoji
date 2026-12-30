@@ -152,6 +152,7 @@ Each datagram is one ASCII command (trimmed, case-insensitive). There is no repl
 | `on` / `off` | Turn otoji on / off; no-op if it already is |
 | `ptt-start` | Start a push-to-talk segment. Turns otoji on first if needed; the segment starts once `otoji listen` accepts it (dropped after 20 s) |
 | `ptt-end` | End the segment |
+| `sys-on` / `sys-off` | Start or stop local system audio transcription on macOS 13+ |
 | `settings` | Open the settings window |
 
 ```bash
@@ -171,6 +172,15 @@ into a supported editor. This requires Accessibility access and is off by
 default. Both the hotkey and an external `ptt-start` can trigger insertion.
 Wake words and continuous transcription cannot. See the
 [editor checks and limitations](docs/DICTATION-COMMITS.md).
+
+## System audio and optional transcript history (experimental, macOS)
+
+System capture starts only through the tray menu or `sys-on` and requires
+existing screen capture permission. For an additional, persistent local
+history of **both microphone and system text**, enable the transcript
+journal in Settings and restart the tray. It defaults to off. The file
+`<data dir>/source-transcripts.jsonl` grows until you remove it. Existing
+mic notes are independent. See [dual streams](docs/DUAL-SOURCE-STREAMS.md).
 
 ## Wake word (macOS app)
 

@@ -47,6 +47,10 @@ pub struct OtojiConfig {
     #[serde(default)]
     pub ptt_cursor: bool,
 
+    /// Keep an extra local journal of mic and system transcripts for this tray session.
+    #[serde(default)]
+    pub source_journal: bool,
+
     /// Wake word (otoji-tray): while otoji is on, hearing the keyword starts a
     /// push-to-talk segment that ends after ~1.2 s of silence (8 s cap).
     /// Off by default. Uses the tray's own mic stream — no second mic open.
@@ -256,6 +260,7 @@ impl Default for OtojiConfig {
             ptt_polish_model: String::new(),
             ptt_hotkey: default_ptt_hotkey(),
             ptt_cursor: false,
+            source_journal: false,
             wake_word: false,
             wake_keyword: String::new(),
             wake_threshold: default_wake_threshold(),
@@ -337,6 +342,15 @@ mod migration_tests {
         assert!(!old.ptt_cursor);
         let enabled: OtojiConfig = serde_json::from_str(r#"{"ptt_cursor":true}"#).unwrap();
         assert!(enabled.ptt_cursor);
+    }
+
+    #[test]
+    fn source_journal_requires_opt_in() {
+        assert!(!OtojiConfig::default().source_journal);
+        let old: OtojiConfig = serde_json::from_str("{}").unwrap();
+        assert!(!old.source_journal);
+        let enabled: OtojiConfig = serde_json::from_str(r#"{"source_journal":true}"#).unwrap();
+        assert!(enabled.source_journal);
     }
 
     #[test]

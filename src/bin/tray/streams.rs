@@ -47,10 +47,13 @@ fn inboxes() -> &'static [Mutex<Option<Inbox>>; 2] {
     BOXES.get_or_init(|| [Mutex::new(None), Mutex::new(None)])
 }
 #[derive(Clone)]
-struct Journal(Arc<Mutex<std::fs::File>>);
+struct Journal(Option<Arc<Mutex<std::fs::File>>>);
 impl Journal {
     fn open() -> Result<Self, String> {
         use std::os::unix::fs::OpenOptionsExt;
+        if !otoji::config::load().source_journal {
+            return Ok(Self(None));
+        }
         let mut options = std::fs::OpenOptions::new();
         options
             .create(true)
@@ -59,16 +62,18 @@ impl Journal {
             .custom_flags(libc::O_NOFOLLOW);
         options
             .open(otoji::notes::data_dir().join("source-transcripts.jsonl"))
-            .map(|f| Self(Arc::new(Mutex::new(f))))
+            .map(|f| Self(Some(Arc::new(Mutex::new(f)))))
             .map_err(|_| "Source transcript journal unavailable".into())
     }
 }
 impl Retention for Journal {
     fn append(&mut self, record: &Record) -> Result<(), String> {
+        let Some(file) = &self.0 else {
+            return Ok(());
+        };
         let mut line = serde_json::to_vec(record).map_err(|_| "Source record encoding failed")?;
         line.push(b'\n');
-        self.0
-            .lock()
+        file.lock()
             .unwrap()
             .write_all(&line)
             .map_err(|_| "Source record write failed".into())
