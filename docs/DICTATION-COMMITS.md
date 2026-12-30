@@ -1,5 +1,10 @@
 # Correlated dictation attempts
 
+Cursor output is off by default. Enable the PTT insertion checkbox in the
+macOS settings or set `"ptt_cursor": true` in the tray's `config.json`.
+Without that opt-in the tray skips the editor snapshot and native input
+entirely. Toggling this option affects the next explicit PTT start.
+
 A dictation trigger freezes one target through an injected adapter and allocates
 a stable segment ID. Only a matching `mic` `ptt_final` may consume that target.
 Continuous/system finals, partials and upgrades never type. An old/missing ID

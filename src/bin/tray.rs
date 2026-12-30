@@ -437,9 +437,15 @@ mod tray_macos {
             }
             "set_config" => {
                 if let Some(cfg_val) = parsed.get("cfg") {
-                    if let Ok(cfg) =
+                    if let Ok(mut cfg) =
                         serde_json::from_value::<otoji::config::OtojiConfig>(cfg_val.clone())
                     {
+                        // Saving the form must preserve the file-only trigger settings.
+                        let current = otoji::config::load();
+                        cfg.ptt_hotkey = current.ptt_hotkey;
+                        cfg.wake_word = current.wake_word;
+                        cfg.wake_keyword = current.wake_keyword;
+                        cfg.wake_threshold = current.wake_threshold;
                         let old_variant = active_stt_variant();
                         otoji::config::save(&cfg);
                         eval_settings_js("window.handleSetConfig()");
@@ -1867,7 +1873,7 @@ mod tray_macos {
                     }
                     PTT_EXPLICIT.store(explicit, Ordering::SeqCst);
                     PTT_CURSOR_ARMED.store(false, Ordering::SeqCst);
-                    if explicit {
+                    if explicit && otoji::config::load().ptt_cursor {
                         let trigger = cursor::begin_and_start(|id| {
                             *PTT_SEGMENT_ID.lock().unwrap() = Some(id.to_owned());
                             set_on(true);
