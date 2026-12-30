@@ -150,6 +150,10 @@
       <span></span>
     </div>
     <div class="cb-row">
+      <input type="checkbox" id="ptt_cursor">
+      <label for="ptt_cursor">PTT の確定テキストをフォーカス中のエディタに入力（実験的）</label>
+    </div>
+    <div class="cb-row">
       <input type="checkbox" id="stt_correction">
       <label for="stt_correction">LLM 誤り訂正 (AI で STT エラーを修正)</label>
     </div>
@@ -519,6 +523,7 @@
       stt_engine:              v('stt_engine').value,
       sherpa_model_variant:    v('sherpa_model_variant').value,
       kokoro_model_variant:    v('kokoro_model_variant').value,
+      ptt_cursor:              v('ptt_cursor').checked,
       stt_correction:          v('stt_correction').checked,
       ptt_polish_provider:     v('ptt_polish_provider').value,
       ptt_polish_model:        v('ptt_polish_model').value,
@@ -560,6 +565,7 @@
     if (cfg.stt_engine) v('stt_engine').value = cfg.stt_engine;
     if (cfg.sherpa_model_variant) v('sherpa_model_variant').value = cfg.sherpa_model_variant;
     if (cfg.kokoro_model_variant) v('kokoro_model_variant').value = cfg.kokoro_model_variant;
+    v('ptt_cursor').checked = cfg.ptt_cursor === true;
     v('stt_correction').checked = cfg.stt_correction || false;
     if (cfg.ptt_polish_provider) v('ptt_polish_provider').value = cfg.ptt_polish_provider;
     v('ptt_polish_model').value = cfg.ptt_polish_model || '';
