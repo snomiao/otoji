@@ -6,6 +6,33 @@ import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { rguiAlias, rguiAliases } from "./rgui-alias";
 import { dictationPages } from "./dictation.build";
+import { buildMicUserscript, bundleMicUserscript, micDevelopmentLoader } from "./userscript/build";
+
+const micDistribution: Plugin = {
+  name: "mic-distribution",
+  async closeBundle() { await buildMicUserscript(url("./dist")); },
+  configureServer(server) {
+    let cached: Promise<string> | undefined;
+    server.watcher.on("all", (_event, path) => {
+      if (/[\\/]mic[\\/]|[\\/]src[\\/]|[\\/]userscript[\\/]build\.ts$/.test(path)) cached = undefined;
+    });
+    server.middlewares.use(async (request, response, next) => {
+      const path = request.url?.split("?")[0];
+      if (path !== "/mic.user.js" && path !== "/mic/loader.user.js") { next(); return; }
+      response.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      response.setHeader("Cache-Control", "no-store");
+      try {
+        const body = path === "/mic/loader.user.js" ? micDevelopmentLoader()
+          : await (cached ??= bundleMicUserscript().catch((error) => { cached = undefined; throw error; }));
+        response.end(body);
+      } catch (error) {
+        server.config.logger.error(`Mic userscript build failed: ${error instanceof Error ? error.message : "unknown error"}`);
+        response.statusCode = 500;
+        response.end("// Mic userscript build failed; check the development server output.");
+      }
+    });
+  },
+};
 
 // onnxruntime-web ships a ~26MB wasm that Vite would emit into dist/. We load
 // the wasm from the jsdelivr CDN at runtime (ort.env.wasm.wasmPaths), so the
@@ -61,6 +88,7 @@ export default defineConfig({
     copyEditor,
     graphRoutes,
     dictationPages,
+    micDistribution,
     VitePWA({
       // Keep sw.js at the old URL so installed root workers can update.
       // Only new /graph/ clients register this worker.
@@ -89,8 +117,8 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
         navigateFallback: "/graph/index.html",
         navigateFallbackAllowlist: [/^\/graph(?:\/|\?|$)/],
-        navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
-        globIgnores: ["index.html", "play/**", "editor/**", "auth/**", "dictation/**"], // Standalone pages load their own assets.
+        navigateFallbackDenylist: [/^\/signal(?:\/|$)/, /^\/editor(?:\/|$)/, /^\/dictation(?:\/|\?|$)/, /^\/mic(?:\/|\?|$)/, /\/[^/?]+\.[^/?]+(?:\?.*)?$/],
+        globIgnores: ["index.html", "play/**", "editor/**", "auth/**", "dictation/**", "mic/**", "mic.user.js"], // Standalone pages load their own assets.
         // NOTE: no huggingface.co route here on purpose — HF `resolve` URLs
         // 302 to cdn-lfs, and a CacheFirst replay of a redirected response
         // makes the SECOND fetch throw "Failed to fetch" (hit live). Model
@@ -125,7 +153,7 @@ export default defineConfig({
       transformIndexHtml: {
         order: "post",
         handler(html: string, context: {path:string}) {
-          return context.path.startsWith("/play/")
+          return context.path.startsWith("/play/") || context.path.startsWith("/mic/")
             ? html.replace('<script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>', "")
                   .replace('<link rel="manifest" href="/manifest.webmanifest">', "")
             : html;
@@ -137,7 +165,7 @@ export default defineConfig({
   // rgui source lives outside web/ (submodule / sibling worktree); let the dev
   // server read it.
   server: { fs: { allow: [url("."), url("../tab-dictation/public"), url("../cli"), url("../packages/voiceprint-web/src"), dirname(rguiAlias)] } },
-  build: { outDir: "dist", sourcemap: true, rollupOptions: { input: [url("./graph/index.html"), url("./play/index.html")] } },
+  build: { outDir: "dist", sourcemap: true, rollupOptions: { input: [url("./graph/index.html"), url("./play/index.html"), url("./mic/index.html"), url("./mic/settings/index.html")] } },
   test: {
     environment: "jsdom",
     globals: true,
