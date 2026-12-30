@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.3.0] - 2026-12-30
+
+### Bug Fixes
+- Resolve saved rules before consuming fast send receipts *(dictation)*
+- Guard TTS overlap without stopping mic or disabling barge-in *(dictation)*
+- Expand two confirmed messages into a scoped reply rule *(dictation)*
+- Acknowledge queued controls before input EOF *(dictation)*
+- Scope controls and gate explicit test capture *(tray)*
+- Show cancellation when PTT is released before startup *(tray)*
+- Preserve and disclose the polishing charge basis *(mic)*
+- Align polishing limits and refusals with account API *(mic)*
+- Route polishing through account-billed Workers AI *(mic)*
+- Restore locked tool executable metadata *(web)*
+
+### CI
+- Pin native Linux build to Ubuntu 24.04
+- Pin native Linux build to Ubuntu 24.04
+- Quote the offline tray test filter
+
+### Documentation
+- Describe automatic reply rules and playback limits *(dictation)*
+
+### Features
+- Retain independent guarded mic and system streams *(tray)*
+- Wire guarded PID-targeted mic dictation attempts *(tray)*
+- Correlate PTT finals and consume target commits once *(dictation)*
+- Add standalone dictation userscript and setup pages *(mic)*
+- Native macOS `say` provider *(tts)*
+- External control socket and opt-in wake word *(tray)*
+
+### Style
+- Format Rust sources for CI
+
 ## [0.2.7] - 2026-12-29
 
 ### Performance
