@@ -1,23 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Peer } from "../net/signaling";
-
-// Local graph node/edge types (the graph is rendered by @snomiao/rgui, not React
-// Flow). `data` mirrors the old React Flow node data payload the code reads/writes.
-type Node = {
-  id: string;
-  type?: string;
-  position: { x: number; y: number };
-  data: Record<string, any>;
-  selected?: boolean;
-};
-type Edge = {
-  id: string;
-  source: string;
-  sourceHandle?: string;
-  target: string;
-  targetHandle?: string;
-  selected?: boolean;
-};
+import { createNodeLookup, indexInputs, useLayoutBatch, type EditorNode as Node, type EditorEdge as Edge } from "./graph-edits";
 import { MultiSignalingClient } from "../net/multi-signaling";
 import { envTrackers, capTrackers, urlTrackers, appendTrackers, dedupeTrackers } from "../lib/trackers";
 import { loadApproved, saveApproved, vetTracker } from "../lib/tracker-trust";
@@ -445,13 +428,15 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
   const edgesRef = useRef(edges);
   nodesRef.current = nodes;
   edgesRef.current = edges;
+  const findNode = useMemo(() => createNodeLookup(nodesRef), []);
+  const inputs = useMemo(() => indexInputs(edges), [edges]);
   const roomRef = useRef(room);
   roomRef.current = room.trim(); // canonical room key (join/load/save must agree)
 
   // After a graph-generation commit, snap every node to rgui's main grid. Runs
   // AFTER RguiGraphView's setGraph effect (child effects flush before parent), so
   // the viewer already holds the new nodes. snapGraph fires onNodeMoveEnd /
-  // onNodeResizeEnd per changed node (otoji's normal broadcast path); it's
+  // onNodeResizeEnd per changed node, batched into one room update. It's
   // idempotent so it can't loop. NOTE: rgui's snapGraph re-snaps HEIGHTS but
   // leaves `scale` alone, so it skews the aspect of a shift-rescaled node
   // (scale≠1) — only run it on freshly GENERATED graphs (all scale-1), never
@@ -546,12 +531,12 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
   // the smallest online deviceId; with no online devices known (local mode) it's ours.
   const ownsNodeHere = useCallback(
     (nodeId: string): boolean => {
-      const dv = (nodesRef.current.find((n) => n.id === nodeId)?.data as any)?.device as string | null;
+      const dv = (findNode(nodeId)?.data as any)?.device as string | null;
       const online = onlineRef.current;
       const owner = dv || (online.length ? [...online].sort()[0] : null);
       return owner == null || owner === myDeviceId;
     },
-    [myDeviceId],
+    [findNode, myDeviceId],
   );
 
   // Tell the room which non-owned node previews we want streamed to us. By
@@ -721,15 +706,19 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
     sigRef.current?.patchGraph(fromRF(ns, es, versionRef.current));
   }, []);
 
+  const layoutBatch = useLayoutBatch(nodesRef, edgesRef, setNodes, broadcast);
   const applyRemote = useCallback(
     (g: VoiceGraph | null) => {
       if (!g) return;
       versionRef.current = Math.max(versionRef.current, g.version ?? 0);
       const rf = toRF(g);
+      layoutBatch.cancel();
+      nodesRef.current = rf.nodes;
+      edgesRef.current = rf.edges;
       setNodes(rf.nodes);
       setEdges(rf.edges);
     },
-    [setNodes, setEdges],
+    [layoutBatch, setNodes, setEdges],
   );
 
   // Re-home live signaling when the APPROVED tracker set changes. Keyed on
@@ -1982,15 +1971,15 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
 
   // rgui has no inline node widgets — every node gets a config-controls overlay
   // (device + per-type config) that rgui glues to the node and auto-hides when
-  // the node isn't readable-sized. Stable identity; reads the latest node state.
+  // the node isn't readable-sized. Index incoming edges once for all overlays.
   const renderNodeOverlay = useCallback((id: string) => {
-    const n = nodesRef.current.find((x) => x.id === id);
+    const n = findNode(id);
     if (!n) return null;
     const vt = (n.data as any).voiceType as NodeType;
     const visual = vt === "camera" || vt === "screen-share" || vt === "vision-model" || vt === "qwen-image" || vt === "depth-field" || vt === "hand-space" || vt === "spatial-renderer" || vt === "image-match" || vt === "ar-notes" || vt === "url";
     const controls = controlNodeId === id;
-    const modelEdge = edgesRef.current.find((edge) => edge.target === id && (edge.targetHandle ?? "in") === "model");
-    const modelSource = modelEdge ? nodesRef.current.find((candidate) => candidate.id === modelEdge.source) : undefined;
+    const incoming = inputs.get(id);
+    const modelSource = incoming?.modelSource != null ? findNode(incoming.modelSource) : undefined;
     const modelSourceConfig = (modelSource?.data as any)?.config as Record<string, unknown> | undefined;
     const controlledModel = [modelSourceConfig?.ref, modelSourceConfig?.model, modelSourceConfig?.apiModel]
       .find((value) => typeof value === "string" && value.trim()) as string | undefined;
@@ -2004,12 +1993,12 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       voiceType: vt,
       device: ((n.data as any).device ?? null) as string | null,
       config: (n.data as any).config as Record<string, unknown> | undefined,
-      connectedInputs: edgesRef.current.filter((edge) => edge.target === id).map((edge) => edge.targetHandle ?? "in"),
+      connectedInputs: incoming?.handles ?? [],
       controlledModel,
       controlledBackend,
     };
     return <NodeInspector node={node} controls={controls || !visual} />;
-  }, [controlNodeId]);
+  }, [controlNodeId, findNode, inputs]);
 
   const deviceNameOf = useCallback(
     (id: string | null) => (id ? devices.find((d) => d.deviceId === id)?.name ?? id.slice(0, 6) : "unassigned"),
@@ -2020,31 +2009,8 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
   // graph (then broadcast to the room). Mirrors the React Flow handlers.
   const rguiHandlers = useMemo<RguiHandlers>(
     () => ({
-      onNodeMoveEnd: (id, pos) => {
-        if (!nodesRef.current.some((n) => n.id === id)) return;
-        const next = nodesRef.current.map((n) => (n.id === id ? { ...n, position: { x: pos.x, y: pos.y } } : n));
-        nodesRef.current = next;
-        setNodes(next);
-        broadcast(next, edgesRef.current);
-      },
-      // Corner-grip resize (plain drag) / rescale (shift toggles mid-drag).
-      // rgui hands back the grid-snapped {w,h,scale}; persist verbatim so the
-      // box survives re-maps and syncs to the room like a move does.
-      onNodeResizeEnd: (id, size) => {
-        if (!nodesRef.current.some((n) => n.id === id)) return;
-        const next = nodesRef.current.map((n) =>
-          n.id === id
-            ? {
-                ...n,
-                position: size.x != null && size.y != null ? { x: size.x, y: size.y } : n.position,
-                data: { ...n.data, size: { w: size.w, h: size.h }, scale: size.scale === 1 ? undefined : size.scale },
-              }
-            : n,
-        );
-        nodesRef.current = next;
-        setNodes(next);
-        broadcast(next, edgesRef.current);
-      },
+      onNodeMoveEnd: layoutBatch.onNodeMoveEnd,
+      onNodeResizeEnd: layoutBatch.onNodeResizeEnd,
       isValidConnection: (from, to) =>
         canConnect(fromRF(nodesRef.current, edgesRef.current, 0), from.node, from.port, to.node, to.port),
       onConnect: (from, to) => {
@@ -2072,11 +2038,11 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       // Right-click opens the node actions menu and reveals that node's inline
       // controls (device assignment + per-type settings).
       onNodeContextMenu: (id, screen, ids) => {
-        if (!nodesRef.current.some((n) => n.id === id)) return;
+        if (!findNode(id)) return;
         // rgui passes the whole selection when the pressed node is part of a
         // multi-selection (right-click AND touch long-press): one shared menu
         // with only the actions that apply to every selected node.
-        const all = (ids ?? [id]).filter((x) => nodesRef.current.some((n) => n.id === x));
+        const all = (ids ?? [id]).filter((x) => findNode(x));
         if (all.length > 1) {
           setSelected(all);
           setControlNodeId(null);
@@ -2088,7 +2054,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
         setNodeMenu({ nodeId: id, x: screen.x, y: screen.y });
       },
       onSelectionChange: (ids) => {
-        const localIds = ids.filter((id) => nodesRef.current.some((n) => n.id === id));
+        const localIds = ids.filter((id) => findNode(id));
         setSelected(localIds);
         if (localIds.length !== 1 || localIds[0] !== controlNodeId) setControlNodeId(null);
       },
@@ -2150,7 +2116,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       },
       onCanvasPaste: (world, dt) => void addClipboardNodesAt(dt, world),
     }),
-    [setNodes, setEdges, broadcast, addNode, addTemplate, addClipboardNodesAt, allTemplates, removeEdge, controlNodeId, smartLinkPairs, smartLinkNodeOptions, applySmartLink, devices],
+    [layoutBatch, findNode, setNodes, setEdges, broadcast, addNode, addTemplate, addClipboardNodesAt, allTemplates, removeEdge, controlNodeId, smartLinkPairs, smartLinkNodeOptions, applySmartLink, devices],
   );
 
   // Edges whose signal lacks a duplicable wire format and crosses devices.
@@ -2207,7 +2173,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       draw: (ctx: CanvasRenderingContext2D, rect: { width: number; height: number }, view?: { k: number }) => {
         const live = liveRef.current;
         const k = view?.k ?? 1;
-        const graphNode = nodesRef.current.find((n) => n.id === id);
+        const graphNode = findNode(id);
         const displayMode = displayModeOf((graphNode?.data as any)?.config);
         // overlay (controls) visible above minScale 0.5 → keep to the bottom
         // strip; full-bleed screen-share has no control zone, use it all
@@ -2346,10 +2312,10 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
         }
       },
     };
-  }, []);
+  }, [findNode]);
 
   const groupSelection = useCallback((ids: string[]) => {
-    const selectedIds = ids.filter((id) => nodesRef.current.some((node) => node.id === id));
+    const selectedIds = ids.filter((id) => findNode(id));
     if (selectedIds.length < 2) return;
     const graph = fromRF(nodesRef.current, edgesRef.current, versionRef.current);
     const rgNodes = voiceGraphToRgui(graph, { nodeBody }).nodes;
@@ -2375,7 +2341,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
     broadcast(next, edgesRef.current);
     setSelected(selectedIds);
     // Ungroup by dragging any child away; rgui splits the pseudo block on drag.
-  }, [broadcast, nodeBody, setNodes]);
+  }, [broadcast, findNode, nodeBody, setNodes]);
 
   const nodeBusy = useCallback((node: { id: string; type: NodeType }) => liveRef.current.getBusy(node.id), []);
   const nodeRemote = useCallback((node: { id: string; type: NodeType }) => {
@@ -2712,7 +2678,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
         // (stt transcript, translation, sink output …) in signal-flow order.
         // rgui hands the draw the actual available height, so rows adapt —
         // tight blocks show the label + wave, roomy blocks show everything.
-        const vtOf = (id: string) => (nodesRef.current.find((x) => x.id === id)?.data as any)?.voiceType as NodeType | undefined;
+        const vtOf = (id: string) => (findNode(id)?.data as any)?.voiceType as NodeType | undefined;
         const micIds = rgNodes.map((n) => n.id).filter((id) => { const t = vtOf(id); return t === "mic-vad" || t === "mic-raw"; });
         // image-preview members: their frames are the fast-changing part that
         // says what the block is handling, so they survive the contraction
@@ -2793,7 +2759,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       }
       const rg = rgNodes[0];
       if (!rg) return null;
-      const n = nodesRef.current.find((x) => x.id === rg.id);
+      const n = findNode(rg.id);
       const vt = (n?.data as any)?.voiceType as NodeType | undefined;
       const cfg = ((n?.data as any)?.config ?? {}) as Record<string, any>;
       const rows: [string, string][] = [["on", deviceNameOf((n?.data as any)?.device ?? null)]];
@@ -2804,7 +2770,7 @@ function Editor({ initialRoom, local, federationDemo }: { initialRoom?: string; 
       else if (vt === "camera" || vt === "screen-share") rows.push(["fps", String(cfg.fps ?? DEFAULT_CAMERA_FPS)]);
       return { kind: "kv", rows };
     },
-    [deviceNameOf],
+    [deviceNameOf, findNode],
   );
 
   const openNodeMenu = useCallback((nodeId: string, x: number, y: number) => setNodeMenu({ nodeId, x, y }), []);
